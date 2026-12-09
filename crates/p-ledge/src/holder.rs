@@ -1167,9 +1167,9 @@ mod tests {
         let dir = TestDir::new("holder-drop");
         let (client, holder) = crate::testing::holder_in_thread(&dir.path().join("keys"));
         drop(client);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !holder.is_finished() {
-            assert!(Instant::now() < deadline, "the holder thread still runs 5 s after its client was dropped");
+            assert!(Instant::now() < deadline, "the holder thread still runs 60 s after its client was dropped");
             thread::sleep(Duration::from_millis(10));
         }
     }

@@ -17,7 +17,7 @@ use p_act::sign::{ApprovalKind, ApprovalTrust, PublicKey, verify_approval};
 use p_act::{Document, Request};
 use serde_json::{Value, json};
 
-use crate::approvals_tests::{Lab, Svc, approval, hold, refusal, yes};
+use crate::approvals_tests::{Lab, Svc, approval, dialogs, hold, refusal, settle, yes};
 use crate::broker_link::{BrokerLink, End, RegisterError, Session, SessionConfig, backoff};
 use crate::broker_state::Withdrawal;
 use crate::control::Code;
@@ -443,7 +443,8 @@ fn a_withdrawal_by_an_administrator_refuses_what_waits_and_what_comes() {
     let (waiting, waiting_sig) = w.lab.make(&agent, &["w"], crate::approvals_tests::INTERNAL);
     let mut svc: Svc = w.lab.connect();
     svc.submit(&waiting, &waiting_sig);
-    thread::sleep(Duration::from_millis(400));
+    // Its dialog is up: pledge holds it under its delegation.
+    settle(|| dialogs(&w.lab) == 1);
     // The administrator withdraws the delegation.
     let mut withdrawn = w.content();
     withdrawn.certificates = content.certificates.clone();
@@ -500,9 +501,10 @@ fn a_request_from_the_broker_is_answered_on_the_connection_and_cancel_closes_its
     let (waiting, _) = w.lab.make(&agent, &["y"], crate::approvals_tests::INTERNAL);
     let submit = p_act::exchange::Submit::new(waiting.clone(), &sig_for(&w, &waiting)).expect("submit");
     w.feed(&ToPledge::Exchange(Box::new(Message::Submit(submit)))).expect("submit");
-    thread::sleep(Duration::from_millis(400));
+    settle(|| dialogs(&w.lab) == 1);
     w.feed(&ToPledge::Exchange(Box::new(Message::Cancel(p_act::exchange::Cancel { request: waiting.hash() }))))
         .expect("cancel");
+    settle(|| w.lab.results().iter().any(|(r, _)| r == "cancelled"));
     thread::sleep(Duration::from_millis(500));
     assert!(w.written().is_empty(), "no answer follows a cancel");
     assert!(w.lab.results().iter().any(|(r, _)| r == "cancelled"));
@@ -513,7 +515,8 @@ fn sig_for(w: &W, request: &Request) -> String {
 }
 
 pub(crate) fn wait_for_line(w: &W) -> Vec<u8> {
-    w.out.recv_timeout(Duration::from_secs(10)).expect("a line on the link")
+    // A guard, not a measure: the line is what is waited for.
+    w.out.recv_timeout(Duration::from_secs(60)).expect("a line on the link")
 }
 
 #[test]
@@ -1044,10 +1047,11 @@ fn entering_not_ready_closes_what_came_through_the_broker_without_answer_or_stor
     let (local, local_sig) = w.lab.make(&agent, &["s"], crate::approvals_tests::INTERNAL);
     let mut svc = w.lab.connect();
     svc.submit(&local, &local_sig);
-    thread::sleep(Duration::from_millis(500));
+    settle(|| dialogs(&w.lab) == 2);
     let _ = w.written();
     say_not_ready(&mut w, NotReadyReason::Directory);
-    thread::sleep(Duration::from_millis(700));
+    settle(|| w.lab.entries().iter().any(|e| e["result"] == "closed"));
+    thread::sleep(Duration::from_millis(200));
     assert!(w.written().is_empty(), "no answer for what was closed");
     let closed: Vec<Value> = w.lab.entries().into_iter().filter(|e| e["result"] == "closed").collect();
     assert_eq!(closed.len(), 1, "one entry per closed request: {closed:?}");
@@ -1133,6 +1137,13 @@ fn refused_sign_ins(code: p_act::exchange::ErrorCode, in_ready: bool) -> (Lab, u
     });
     let cfg = SessionConfig { person: "jan".into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
     let link = crate::broker_link::start(&lab.rig.shared, cfg, connect);
+    // The refusal is recorded and told; then the time in which a second attempt after 1 s would have come.
+    let names = ["broker-signin-refused", "broker-signin-blocked", "broker-superseded"];
+    settle(|| {
+        lab.rig.record().iter().any(|e| names.iter().any(|name| e["event"] == *name))
+            && lab.rig.shown().iter().any(|s| s.starts_with("tell "))
+            && link.status().last_failure.is_some()
+    });
     thread::sleep(Duration::from_millis(2500));
     link.stop();
     (lab, attempts.load(std::sync::atomic::Ordering::SeqCst), link)

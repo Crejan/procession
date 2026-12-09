@@ -361,7 +361,7 @@ pub(crate) struct Svc {
 
 impl Svc {
     pub(crate) fn new(stream: UnixStream) -> Self {
-        stream.set_read_timeout(Some(Duration::from_secs(15))).expect("timeout");
+        stream.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
         let lines = LineReader::new(stream.try_clone().expect("clone"));
         Self { stream, lines }
     }
@@ -396,7 +396,7 @@ impl Svc {
             Ok(Some(Message::Answer(answer))) => Some(answer),
             _ => None,
         };
-        self.stream.set_read_timeout(Some(Duration::from_secs(15))).expect("timeout");
+        self.stream.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
         answer
     }
 
@@ -1137,13 +1137,14 @@ fn the_deadline_passing_with_the_dialog_open_closes_it_and_answers_expired() {
     let mut lab = Lab::new();
     let agent = lab.default_agent();
     lab.rig.dialogs.push(hold());
-    let (call, call_sig) = lab.call(&agent, &[], 2);
+    // The deadline is a real one, in whole seconds: far enough that signing and submitting on a busy machine end before it.
+    let (call, call_sig) = lab.call(&agent, &[], 8);
     let (request, sig) = lab.request(&call, &call_sig, INTERNAL, "svc");
     let started = std::time::Instant::now();
     let answer = lab.connect().ask(&request, &sig);
     assert!(matches!(answer.outcome, Result_::Expired(p_act::exchange::By::Pledge)), "{answer:?}");
-    // Closed by the deadline, not held: generous for a loaded machine, below the 15 s an answer is waited for.
-    assert!(started.elapsed() < Duration::from_secs(12));
+    // Closed by the deadline, not held: generous for a loaded machine, below the 60 s an answer is waited for.
+    assert!(started.elapsed() < Duration::from_secs(40));
     assert_eq!(lab.results(), [("expired".to_owned(), None)]);
     assert!(lab.rig.shared.approvals.answers.answer(&request.hash().to_string(), now()).is_none());
     assert!(
@@ -1495,9 +1496,10 @@ fn an_entry_pledge_cannot_use_is_unavailable_an_event_and_not_kept() {
 // received, lost, and where a cancel becomes an expiry
 // ---------------------------------------------------------------------------
 
-/// Polls until `done` holds or 20 seconds have passed; the assertions after it say what is missing.
+/// Polls until `done` holds or 60 seconds have passed (room for a busy machine; it returns as soon as `done` holds);
+/// the assertions after it say what is missing.
 pub(crate) fn settle(mut done: impl FnMut() -> bool) {
-    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
     while !done() && std::time::Instant::now() < end {
         thread::sleep(Duration::from_millis(20));
     }
@@ -1567,7 +1569,7 @@ fn a_submitter_gone_seconds_before_the_deadline_cancels_one_gone_one_second_befo
     let mut results = Vec::new();
     // The first leaves as soon as pledge holds it, long before its deadline: under load, reading a request can take
     // seconds, and a fixed point near the 2 s boundary would then be crossed.
-    for (deadline_in, gone_before) in [(30_i64, 30_i64), (4, 1), (2, -1)] {
+    for (deadline_in, gone_before) in [(30_i64, 30_i64), (10, 1), (8, -1)] {
         lab.rig.dialogs.push(hold());
         let (call, call_sig) = lab.call(&agent, &[], deadline_in);
         let gone_at = call.deadline().unix() - gone_before;

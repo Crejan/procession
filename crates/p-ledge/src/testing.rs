@@ -196,7 +196,7 @@ impl Gate {
         let (state, timeout) = self
             .0
             .1
-            .wait_timeout_while(self.state(), std::time::Duration::from_secs(20), |s| s.waiting < n)
+            .wait_timeout_while(self.state(), std::time::Duration::from_secs(60), |s| s.waiting < n)
             .expect("gate");
         assert!(!timeout.timed_out() || state.waiting >= n, "{} at the gate, not {n}", state.waiting);
     }

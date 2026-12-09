@@ -827,18 +827,23 @@ pub(crate) mod tests {
             let Some(program) = scripted() else { return };
             let dialogs = ProcessDialogs::new(program);
             let begun = Instant::now();
+            let (up, is_up) = std::sync::mpsc::channel();
             thread::scope(|scope| {
                 let first = scope.spawn(|| {
-                    dialogs.ask_request(&description("first [hold]"), &Wait::up_to(Duration::from_millis(600)))
+                    let wait = Wait::up_to(Duration::from_secs(5));
+                    dialogs.show_request(&description("first [hold]"), &wait, &|| {
+                        let _ = up.send(());
+                    })
                 });
-                thread::sleep(Duration::from_millis(150));
+                // The second is asked once the first is on the screen, not after a time in which it should be.
+                is_up.recv_timeout(Duration::from_secs(60)).expect("the first is shown");
                 // Gives up at its own deadline, behind the first.
                 let waited =
                     dialogs.ask_request(&description("second [decline]"), &Wait::up_to(Duration::from_millis(100)));
                 assert_eq!(waited, Outcome::Timeout, "answered while another dialog was open");
                 // Has the time to wait for its turn.
                 assert_eq!(dialogs.ask_request(&description("third [decline]"), &minute()), Outcome::Answer(false));
-                assert!(begun.elapsed() >= Duration::from_millis(600), "shown beside the first");
+                assert!(begun.elapsed() >= Duration::from_secs(5), "shown beside the first");
                 assert_eq!(first.join().expect("thread"), Outcome::Timeout);
             });
         }

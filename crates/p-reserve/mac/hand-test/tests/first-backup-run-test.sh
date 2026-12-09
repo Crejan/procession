@@ -160,6 +160,12 @@ state="$HOME/Library/Application Support/p-reserve"
 [ -e "$state/repository-password" ] || : > "$state/repository-password"
 if [ -e "$T/app-restores" ]; then cp "$HOME/preserve-hand-test-source/keep.txt" "$HOME/preserve-app-restored.txt"; fi
 if [ -e "$T/app-signal" ]; then
+  # Once the script has noted the app's pid: only what it noted is ended when it is interrupted.
+  n=0
+  until grep -q "^$$ " "$HOME/procession-archives/hand-checks/first-backup.state/pids" 2> /dev/null || [ "$n" -ge 600 ]; do
+    sleep 0.1; n=$((n + 1))
+  done
+  # And a moment more, in which the script comes to the wait for what the person's press does.
   sleep 1
   # The script's shell alone: a signal to its group would end the app too, and show nothing.
   pkill -"$(cat "$T/app-signal")" -f "^$SHELL_UNDER_TEST $T/repo/crates/p-reserve/mac/hand-test/first-backup-run.sh"
@@ -171,6 +177,13 @@ stub "$STUBS/open" <<'STUB'
 #!/bin/sh
 echo "open $*" >> "$CALLS"
 "$2/Contents/MacOS/preserve-app" < /dev/null > /dev/null 2>&1 &
+# Back once the app has done what it does at its start: the script looks for it right after.
+n=0
+while [ "$n" -lt 600 ]; do
+  [ -e "$HOME/Library/Application Support/p-reserve/repository-password" ] &&
+    { [ ! -e "$T/app-restores" ] || [ -s "$HOME/preserve-app-restored.txt" ]; } && break
+  sleep 0.1; n=$((n + 1))
+done
 STUB
 # The clipboard: after the script's marker, the first look finds what the app copied, the next finds it taken off.
 stub "$STUBS/pbcopy" <<'STUB'
@@ -249,7 +262,14 @@ for p in appsetup first asks schedule account pruned app appaccess refusals rela
 done
 check "the record names the commit as the session reads it" 'grep -q "^HEAD: $(git -C "$REPO" rev-parse HEAD)$" "$(record)"'
 no_password_written() { [ ! -e "$T/leaked" ] && ! grep -rq "$SECRET" "$HOME" "$TMPDIR" "$T/out" "$T/target" "$T/darwin" "$CALLS"; }
-no_app() { ! pgrep -f "$SYS/Applications/preserve.app/Contents/MacOS/preserve-app" > /dev/null 2>&1; }
+# A kill is not waited for: an app that was ended may take a moment to be gone.
+no_app() {
+  gone=0
+  while pgrep -f "$SYS/Applications/preserve.app/Contents/MacOS/preserve-app" > /dev/null 2>&1; do
+    [ "$gone" -lt 600 ] || return 1
+    sleep 0.1; gone=$((gone + 1))
+  done
+}
 check "with preserve's app wanted, the app makes the password and preserve is not asked to show it" \
   'grep -q "^ok        setup_shows_no_key_line_and_the_password_once: preserve made the password" "$(record)" && ! grep -q "^preserve target-from-site" "$CALLS"'
 check "the password is in no file of the run, nor in its output" 'no_password_written'

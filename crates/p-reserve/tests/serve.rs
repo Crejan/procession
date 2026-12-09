@@ -14,7 +14,8 @@ use p_reserve_core::Pair;
 use p_reserve_core::marker::{Job, JobKind, MarkerDir};
 use serde_json::{Value, json};
 
-const WAIT: Duration = Duration::from_secs(20);
+/// A guard on waits that follow their event, engine jobs on a busy machine included.
+const WAIT: Duration = Duration::from_secs(60);
 
 /// The target of the declared pair. A Mac's preserve takes no `[[target]]`: there it is the site's, and what these
 /// tests ask of the daemon neither opens it nor asks pledge. The jobs against a repository are not run there; the

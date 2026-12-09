@@ -422,7 +422,7 @@ fn exit_codes_the_time_limit_and_bad_output_end_as_the_contract_says() {
     assert!(why.contains("time limit"), "{why}");
     assert!(started.elapsed() < Duration::from_secs(30));
     let child: i32 = std::fs::read_to_string(w.path("child")).unwrap().trim().parse().unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     while alive(child) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }

@@ -74,7 +74,7 @@ fn agent(socket: &Path, key: &Path) -> Reaped {
     let started = Instant::now();
     // The path is there before `ssh-agent` listens on it, and `ssh-add` does not try again: wait until it answers.
     while UnixStream::connect(socket).is_err() {
-        assert!(started.elapsed() < Duration::from_secs(10), "ssh-agent did not listen on its socket");
+        assert!(started.elapsed() < Duration::from_secs(60), "ssh-agent did not listen on its socket");
         thread::sleep(Duration::from_millis(50));
     }
     run(Command::new("ssh-add").arg(key).env("SSH_AUTH_SOCK", socket));

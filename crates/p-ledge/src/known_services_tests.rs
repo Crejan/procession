@@ -672,6 +672,7 @@ fn the_persons_file_and_an_entry_that_agree_and_the_file_alone_verify_a_request(
 // ---------------------------------------------------------------------------
 
 fn no_answer(w: &W, hash: &str) {
+    crate::approvals_tests::settle(|| w.lab.rig.shared.approvals.holders(hash) == Some(1));
     thread::sleep(Duration::from_millis(300));
     assert!(w.written().is_empty(), "not judged before the entry");
     assert_eq!(w.lab.rig.shared.approvals.holders(hash), Some(1), "held");

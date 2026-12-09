@@ -506,7 +506,7 @@ async fn an_answer_that_is_not_for_this_person_or_not_held_changes_nothing() {
     assert_eq!(jan.recv_type().await, "submit");
     // eva's pledge answers for jan's request: ignored
     eva.send(&answer_line(hash_of(&submit), Outcome::Declined)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_logged(&w, 1).await;
     assert_eq!(w.broker.held_count(), 1);
     assert_eq!(w.log.entries().iter().map(|e| e.result.as_str()).collect::<Vec<_>>(), ["ignored:answer"]);
     jan.send(&answer_line(hash_of(&submit), Outcome::Refused(Refused::Pledge(PledgeReason::Ceiling)))).await;
@@ -633,14 +633,19 @@ async fn a_line_that_is_not_finished_in_time_and_a_silent_pledge_are_told_so() {
     let mut p = open_pledge_on(&w.broker, BINDING, quick).await;
     assert_eq!(p.recv_type().await, "challenge");
     assert_eq!(p.recv().await["error"], "timeout");
-    // a pledge that signs in and then says nothing: closed; with pings it stays
-    let mut p = open_pledge_on(&w.broker, BINDING, quick).await;
+    // a pledge that signs in and then says nothing: closed; with pings it stays. A broker of its own: the signing and
+    // the pings take what a busy machine takes, and only the silence is short.
+    let staying = Timeouts { silence: Duration::from_secs(3), ..Timeouts::default() };
+    let w = World::with(Settings::default(), staying);
+    let mut p = open_pledge_on(&w.broker, BINDING, staying).await;
     p.connect_as("jan", &w.jan_connection).await;
+    // Pings 1 s apart, for longer than the silence that would close it.
     for _ in 0..4 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         p.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+        assert_eq!(p.recv_type().await, "pong");
     }
-    let mut quiet = open_pledge_on(&w.broker, BINDING, quick).await;
+    let mut quiet = open_pledge_on(&w.broker, BINDING, staying).await;
     quiet.connect_as("eva", &w.eva_connection).await;
     assert_eq!(quiet.recv().await["error"], "timeout");
     quiet.expect_closed().await;
@@ -876,20 +881,27 @@ async fn a_withdrawal_of_an_unknown_delegation_and_of_another_persons_cannot_be_
 
 #[tokio::test]
 async fn a_slow_check_does_not_leave_a_request_held_past_its_deadline() {
-    // The signature work takes longer than the test's whole wait: the request is held only after the clock has
+    // The signature work stands until the test lets it go on: the request is held only after the clock has
     // moved on past its deadline. (This is the race of `at_the_deadline_the_service_is_told_expired` made
     // certain: it is not a matter of how loaded the machine is.)
-    let w = World::with_crypto(Settings::default(), Timeouts::default(), |inner| {
-        std::sync::Arc::new(SlowCrypto { inner, delay: Duration::from_millis(600) })
+    let gate = std::sync::Arc::new(Gate::default());
+    let checks = gate.clone();
+    let w = World::with_crypto(Settings::default(), Timeouts::default(), move |inner| {
+        std::sync::Arc::new(SlowCrypto { inner, delay: Duration::ZERO, gate: Some(checks) })
     });
     let mut pledge = open_pledge(&w).await;
     pledge.connect_as("jan", &w.jan_connection).await;
     register(&w, &mut pledge).await;
     let mut service = open_service(&w);
     service.send(&submit_line(&w.submit(1, 60))).await;
-    tokio::time::sleep(Duration::from_millis(100)).await; // the check is still running
+    let started = std::time::Instant::now();
+    while !gate.entered.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(started.elapsed() < Duration::from_secs(30), "the check never began");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     w.clock.advance(61);
     w.broker.sweep().await; // nothing is held yet to sweep
+    gate.open.store(true, std::sync::atomic::Ordering::SeqCst);
     // the check ends after the deadline: the broker must answer now, not leave the request for a sweep that may
     // be a second away (or, here, never comes)
     let answer = service_answer(&mut service).await;

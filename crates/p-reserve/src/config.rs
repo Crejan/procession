@@ -940,6 +940,7 @@ mod tests {
         let config = load(&text).unwrap().unwrap();
         assert_eq!(config.target("t").unwrap().reachable(), Some(true));
         drop(listener);
+        until_refused(port);
         assert_eq!(config.target("t").unwrap().reachable(), Some(false));
     }
 
@@ -999,6 +1000,16 @@ mod tests {
         assert!(refused.contains("a source is a snapshot"), "{refused}");
     }
 
+    /// A child that another test is starting holds a copy of every descriptor until its exec: a dropped listener may
+    /// take a connection for a moment more.
+    fn until_refused(port: u16) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            assert!(std::time::Instant::now() < end, "port {port} still takes connections");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn on_a_mac_the_target_gate_asks_the_server_that_pledge_names_now() {
         let dir = tempfile::tempdir().unwrap();
@@ -1009,6 +1020,7 @@ mod tests {
         let config = Config::load(&write(dir.path(), "", 0o600), &mac).unwrap().unwrap();
         assert_eq!(config.reachable("site"), Some(true));
         drop(listener);
+        until_refused(port);
         assert_eq!(config.reachable("site"), Some(false));
         pledge.says(Err(Without::NoBackup));
         assert_eq!(config.reachable("site"), None, "without an answer it cannot be told, and the gate waits");

@@ -638,8 +638,10 @@ mod tests {
         let _ = s.flush();
     }
 
+    /// The transport of the tests that expect something of the peer: its limits are guards, not measures, so that a peer
+    /// thread that starts late on a busy machine is not a silent one.
     fn quick() -> HttpTransport {
-        HttpTransport::new(None).with_timeouts(Duration::from_millis(600), Duration::from_secs(5))
+        HttpTransport::new(None).with_timeouts(Duration::from_secs(30), Duration::from_secs(30))
     }
 
     #[test]
@@ -763,7 +765,8 @@ mod tests {
             return;
         };
         let started = std::time::Instant::now();
-        let r = quick().post(&service(&f.url), &request(), &CancelToken::default());
+        let impatient = quick().with_timeouts(Duration::from_millis(600), Duration::from_secs(30));
+        let r = impatient.post(&service(&f.url), &request(), &CancelToken::default());
         assert!(matches!(r, Err(TransportError::Lost(_))), "{r:?}");
         assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     }

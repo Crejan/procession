@@ -214,7 +214,7 @@ fn email_notifier_hands_rendered_mail_to_the_mailer() {
     assert!(n.throttled());
     n.tick(at(T0), &cpus("8-15")).unwrap();
     n.notify(&Event::Intervention(ev("alice", "ctl", Action::Restrict, true, T0))).unwrap();
-    let mail = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mail = rx.recv_timeout(Duration::from_secs(60)).unwrap();
     assert_eq!(mail.to, "alice@example.org");
     assert!(mail.subject.ends_with("was restricted"));
     assert!(mail.body.contains("taskset -c 8-15"));

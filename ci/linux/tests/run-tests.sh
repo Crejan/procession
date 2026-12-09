@@ -862,6 +862,7 @@ cargo_tests() {
     /cargo test/ {
       cmd = $0
       while (cmd ~ /\\$/) { sub(/\\$/, "", cmd); getline nxt; cmd = cmd nxt }
+      if (cmd ~ /--no-run/) next
       sub(/ *\|\|.*/, "", cmd); gsub(/[[:space:]]+/, " ", cmd); sub(/^ /, "", cmd)
       print cmd
     }' "$1"
@@ -905,6 +906,41 @@ has "a step that failed without a failed test is named" "$T/v3.out" "no failed t
 printf 'overlay-run of x\n==== run 1 of 1\n     Running unittests src/lib.rs (target/debug/deps/p_ledge-0123abcd)\ntest a ... ok\ntest result: ok. 1 passed; 0 failed\n' > "$T/v4"
 sh "$OVL" --summarize "$T/v4" > "$T/v4.out"; same "a run cut short is red" "$?" 1
 has "a run cut short says so" "$T/v4.out" "the run did not reach the end of its two test steps"
+# The verdict of repeats: every failed test with its rate and what its panic said, and a series' preamble belongs to no run.
+PANICBODY='     Running unittests src/lib.rs (target/debug/deps/p_act-0123abcd)
+test reload::waits ... FAILED
+
+successes:
+
+---- reload::quiet stdout ----
+thread '"'"'reload::quiet'"'"' (7) panicked at src/quiet.rs:1:1:
+expected by the test
+
+failures:
+
+---- reload::waits stdout ----
+thread '"'"'reload::waits'"'"' (8) panicked at crates/p-act/src/reload.rs:42:5:
+assertion `left == right` failed: said once
+  left: 3
+
+failures:
+    reload::waits
+
+test result: FAILED. 0 passed; 1 failed'
+rm -f "$T/v5"
+echo "==== series 1: repeats 1 to 2, CPUs 0,1" >> "$T/v5"
+mklog "$T/v5" 1 3 101 0 "$PANICBODY"; mklog "$T/v5" 2 3 0 0 "$GOODBODY"
+echo "==== series 2: repeats 3 to 3, CPUs 2,3" >> "$T/v5"; echo "STOP: a line before the first repeat of a series" >> "$T/v5"
+mklog "$T/v5" 3 3 101 0 "$PANICBODY"
+sh "$OVL" --summarize "$T/v5" > "$T/v5.out"; same "repeats with a failed test are red" "$?" 1
+has "a_failed_repeat_is_listed_with_its_rate_and_its_panic_line" "$T/v5.out" "FAILED p_act reload::waits: in 2 of 3: crates/p-act/src/reload.rs:42:5: assertion \`left == right\` failed: said once"
+hasnot "a passing test's panic is no failure" "$T/v5.out" "expected by the test"
+has "the repeat between two red ones is green" "$T/v5.out" "RUN 2: green"
+printf '==== run 1 of 1\n     Running unittests src/lib.rs (target/debug/deps/p_act-0a)\ntest hangs has been running for over 60 seconds\nSTEP workspace-tests rc=124 seconds=2400\nSTEP engine-tests rc=0 seconds=7\n' > "$T/v6"
+sh "$OVL" --summarize "$T/v6" > "$T/v6.out"; same "a step ended at its limit is red" "$?" 1
+has "the test that did not end is named" "$T/v6.out" "a test step was ended at its time limit; still running: hangs"
+refuse "overlay-run.sh refuses --jobs without --repeat" sh "$OVL" --jobs 2
+refuse "overlay-run.sh refuses --repeat beside --times" sh "$OVL" --repeat 2 --times 2
 # What the namespace makes, on a real kernel: a --no-tests run clones the commit and tests nothing. Skipped where this
 # account cannot make a user namespace; the strict switch OVERLAY_RUN_REQUIRE=1 turns that into a failure.
 # The stand-in uname above says Darwin: this part runs with the real one.
@@ -923,6 +959,7 @@ if [ "$(PATH=$REALPATH uname -s)" = Linux ] && [ -n "${HOME:-}" ] && [ -d "$HOME
     hasnot "no TMPDIR of the agent" "$OLOG" "TMPDIR"
     has "the commit is cloned" "$OLOG" "commit: $(git -C "$CI" rev-parse HEAD)"
     has "the open-file limits are printed" "$OLOG" "open files: soft"
+    has "nothing of the guest's /usr/local is in the run" "$OLOG" "/usr/local/bin: restic "
     gone "a run leaves no directory of its own but the log" "$OSTATE"/run.*
     present "the log stays" "$OLOG"
   else

@@ -529,8 +529,9 @@ fn a_client_that_sends_no_hello_or_no_request_is_closed_within_the_header_window
     let tls = Arc::new(TlsServer::load(&files.tls()).unwrap());
     let rt = runtime();
     let (service, _log, _rig) = demo();
-    // A window of 400 ms (10 s in production): handshake and head together.
-    let limits = Limits { header_timeout: Duration::from_millis(400), ..Limits::default() };
+    // A window of 5 s (10 s in production): handshake and head together. A client that is to be served has to get both
+    // done inside it, on a busy machine too; nothing can stand for this limit.
+    let limits = Limits { header_timeout: Duration::from_secs(5), ..Limits::default() };
     let on = listen(&rt, service, tls, limits);
     rt.block_on(async {
         // No hello at all: the server closes the connection.
@@ -542,8 +543,12 @@ fn a_client_that_sends_no_hello_or_no_request_is_closed_within_the_header_window
         })
         .await;
         assert!(matches!(closed, Ok(Ok(0) | Err(_))), "closed, not left open: {closed:?}");
-        // Window 400 ms: a generous bound (a loaded machine is slow), far below the 20 s the wait above allows.
-        assert!(started.elapsed() < Duration::from_secs(8), "closed at the window, not later: {:?}", started.elapsed());
+        // Window 5 s: a generous bound (a loaded machine is slow), below the 20 s the wait above allows.
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "closed at the window, not later: {:?}",
+            started.elapsed()
+        );
         // A handshake that completes and then silence: closed too (the head is what is not sent).
         let stream = tokio::net::UnixStream::connect(&on.socket).await.unwrap();
         let mut tls = client(&authority.root_pem, &tls13(), None)

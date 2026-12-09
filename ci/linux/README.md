@@ -521,6 +521,7 @@ offered.
 sh ci/linux/overlay-run.sh                       # HEAD of this checkout, once, on 4 CPUs (GitHub's runner has 4)
 sh ci/linux/overlay-run.sh --cpus 2 --times 3    # three runs in a row, on 2 CPUs
 sh ci/linux/overlay-run.sh COMMIT                # any commit of this checkout
+sh ci/linux/overlay-run.sh --candidate           # 20 repeats of the tests on 2 busy CPUs: before a release candidate
 sh ci/linux/overlay-run.sh --summarize LOG       # the verdict of a log again
 sh ci/linux/overlay-run.sh --help
 ```
@@ -558,6 +559,37 @@ The two cargo commands in `overlay-run.sh` are the same text as in `ci/package/b
 `overlay_run_runs_the_test_commands_of_build_in_container_in_its_order` in `ci/linux/tests/run-tests.sh` holds them together.
 The full sweep (`ci/sweep/sweep.sh`) has the step `overlay-run`: one run on 4 CPUs. The landing check does not run it.
 
+### Repeats on busy CPUs
+
+A test that waits on the clock fails once in many runs, and only where the machine is slow. Runs with idle CPUs beside them
+do not find it: eight such runs of one commit were green, and the same commit failed on GitHub's runner.
+
+```
+sh ci/linux/overlay-run.sh --candidate                             # --cpus 2 --repeat 20 --jobs 4 --load 1
+sh ci/linux/overlay-run.sh --repeat 10 --cpus 4 --jobs 2 --load 1  # the same on 4 CPUs, 10 repeats
+```
+
+`--repeat N` builds the test programs once, in a root of its own (`cargo test --no-run` with the features of each of the two
+commands), and then runs the two test commands N times. `--jobs J` spreads the repeats over J roots at once. Each of them sees
+the build's files below its own layer, with the times cargo compares, so cargo finds everything fresh, links the programs of the
+feature set it is asked for into `target/debug` again and runs them; nothing compiles. Each root has CPUs of its own (J times
+`--cpus` in all), its own network and process table, and only one build runs. Before each repeat the processes the one before
+left are ended (the log names them) and `/tmp` and the home of the root are emptied, as the container's one run finds them.
+A red repeat does not end the series, and a test command that does not end is ended after `--step-limit` seconds.
+
+`--load K` models a runner whose neighbours take its time: K busy loops pinned to every CPU of the roots, so that with
+`--load 1` a test gets about half of a CPU, and one writer that has 64 MiB written through to the disk of the state directory
+about once a second. The script starts and ends both; each also ends by itself when the script is gone.
+
+The verdict has one line `FAILED binary test: in K of N: file:line: message` for every test that failed, with the first panic
+of its first failure, then the `RESULT` line. With `--candidate` the line before it is
+`the_release_test_set_stays_green_over_twenty_repeats_on_two_busy_cpus: PASS` or `FAIL`.
+
+**The condition of a release candidate.** `--candidate` is green on the commit that is to be tagged: TIMES_CANDIDATE
+The full sweep keeps its one run on 4 CPUs; the repeats are not part of it (they are the step before a candidate, not before
+every rollout), and not part of the landing check. On a red repeat the test is mended by its cause: a wait follows the event
+it waits for, and a longer limit is only for what no event can say.
+
 ### What this run shows, and what only GitHub's runner shows
 
 It shows what depends on: the file system being an overlayfs (the root, `/tmp`, the checkout and its `target`, the home); a new
@@ -575,7 +607,8 @@ It does **not** show, and only GitHub's runner shows, or a person on the Mac:
   overlay2 (it has no `userxattr`, and its upper layer is on the runner's disk), the runner's disk and CPU: the number of CPUs
   is the runner's, their speed and the load of other builders on the guest's are not, so a test that fails only when slow may
   pass here and fail there.
-- The image's packages. This run takes the guest's own Debian 13 (its `ssh`, `ssh-keygen`, `sshd`, `node`, `python3`, `git`,
+- The image's packages. This run takes nothing of the guest's `/usr/local` (the image has nothing of its own there; the
+  guest has `gc`, `bd` and `dolt`, so that p-orter's city test would run here and is skipped there), and takes the guest's own Debian 13 (its `ssh`, `ssh-keygen`, `sshd`, `node`, `python3`, `git`,
   `gcc`) with a restic copied in; the image is Debian trixie of the day it was built, with `sudo`, `rsyslog` and whatever its
   `apt-get` took then, and builds the toolchain with rustup at the version of `ci/linux/run.sh`; the guest's is the one in
   `~/.rustup`. A program the guest has and the image has not (or the other way: `sudo`, `visudo`, `rsyslogd` are not in the

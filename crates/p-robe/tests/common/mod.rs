@@ -398,9 +398,9 @@ impl Pledge {
         let started = Instant::now();
         for socket in ["agent.sock", "control.sock", "service.sock"] {
             while UnixStream::connect(sockets.join(socket)).is_err() {
-                // If it has already gone, say so at once, with what it wrote; else after 10 seconds.
+                // If it has already gone, say so at once, with what it wrote; else after 60 seconds.
                 let exited = child.try_wait().ok().flatten();
-                if exited.is_some() || started.elapsed() > Duration::from_secs(10) {
+                if exited.is_some() || started.elapsed() > Duration::from_secs(60) {
                     start_failed(
                         &mut child,
                         &lines,

@@ -18,7 +18,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
 
 use common::{Dir, PATIENCE, PLEDGE, Server, ServerOnTerminal, end, finish, pty_usable, run, spawn, text};
 use p_ledge::holder::ChildHolder;
@@ -416,9 +415,19 @@ fn ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped() {
             .arg(&config)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null()),
+            .stderr(Stdio::piped()),
     );
-    thread::sleep(Duration::from_millis(500));
+    // sshd says when it listens; ssh must not be started before that.
+    let said = daemon.stderr.take().expect("stderr of sshd");
+    let (up, listening) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(said)).map_while(Result::ok) {
+            if line.contains("Server listening on") {
+                let _ = up.send(());
+            }
+        }
+    });
+    listening.recv_timeout(PATIENCE).expect("sshd listens");
     let user = std::env::var("USER").expect("USER");
     let mut ssh = server.with_agent("ssh");
     ssh.args(["-F", "/dev/null", "-p", &port.to_string(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"])

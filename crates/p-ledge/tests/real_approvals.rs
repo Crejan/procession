@@ -269,12 +269,7 @@ fn the_same_bytes_get_the_same_answer_after_pledge_is_restarted() {
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
-    for _ in 0..100 {
-        if UnixStream::connect(sockets.join("service.sock")).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    common::wait_until_bound(&sockets, || None).expect("pledge serve again");
     let mut service = Service::connect(&server);
     let (_, again) = service.ask(&c, &s, Rating::HARMLESS);
     let Outcome::Approved(again) = again.outcome else { panic!("approved again") };
@@ -399,12 +394,7 @@ fn a_kill_with_a_dialog_open_leaves_received_and_the_next_start_records_lost() {
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
-    for _ in 0..100 {
-        if UnixStream::connect(sockets.join("service.sock")).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    common::wait_until_bound(&sockets, || None).expect("pledge serve again");
     // `history --verify` exits 0 (the chain holds) and shows received, then lost, for the same request.
     let history = server.history();
     let hash = request.hash().to_string();

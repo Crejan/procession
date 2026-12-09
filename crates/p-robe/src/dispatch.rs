@@ -920,12 +920,13 @@ mod tests {
     fn a_call_with_call_waits_for_the_lock_and_says_how_long() {
         let dir = crate::testdir::new("locks");
         let held = lock::take(&dir, "jan").unwrap();
+        // Held much longer than the bound below, so that a late start of the wait still meets it.
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(millis(300));
+            std::thread::sleep(millis(2000));
             drop(held);
         });
         let started = Instant::now();
-        let outcome = call_waiting(&Memory::default(), &dir, &sudo("jan"), &["--call", CALL, "sys", "kit"], secs(5));
+        let outcome = call_waiting(&Memory::default(), &dir, &sudo("jan"), &["--call", CALL, "sys", "kit"], secs(60));
         releaser.join().unwrap();
         assert_eq!(outcome.rc, 0, "{:?}", outcome.lines);
         assert!(started.elapsed() >= millis(250));
@@ -955,11 +956,11 @@ mod tests {
         assert_eq!(outcome.rc, RC_BUSY);
         assert!(started.elapsed() >= millis(380));
         assert!(outcome.out.is_empty() && outcome.lines.len() == 1);
-        assert!(
-            outcome.lines[0].starts_with("event=busy ") && outcome.lines[0].contains("identity-busy: waited 0.4"),
-            "{:?}",
-            outcome.lines
-        );
+        assert!(outcome.lines[0].starts_with("event=busy "), "{:?}", outcome.lines);
+        // At least the time asked; how much more it was is the machine's.
+        let waited = outcome.lines[0].split("identity-busy: waited ").nth(1).and_then(|rest| rest.split('s').next());
+        let waited: f64 = waited.expect("it says how long").parse().expect("seconds");
+        assert!(waited >= 0.4, "{:?}", outcome.lines);
         assert!(outcome.lines[0].contains(&format!(" call={CALL}")));
     }
 
@@ -979,9 +980,10 @@ mod tests {
         // even though the lock is freed a moment later.
         let dir = crate::testdir::new("locks");
         let held = lock::take(&dir, "jan").unwrap();
-        let soon = until(unix_now() + 1);
+        // Two to three seconds ahead (whole seconds): the dispatcher is at the lock before it, on a busy machine too.
+        let soon = until(unix_now() + 3);
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(millis(1500));
+            std::thread::sleep(millis(4500));
             drop(held);
         });
         let started = Instant::now();

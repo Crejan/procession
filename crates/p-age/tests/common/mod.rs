@@ -302,9 +302,10 @@ impl Client {
 
     /// The next line, or `None` when the peer closed. Fails the test after five seconds.
     pub async fn recv_raw(&mut self) -> Option<Vec<u8>> {
-        tokio::time::timeout(Duration::from_secs(5), self.lines.read(None))
+        // A guard, not a measure: the line is what is waited for, on a busy machine too.
+        tokio::time::timeout(Duration::from_secs(30), self.lines.read(None))
             .await
-            .expect("no line in 5 s")
+            .expect("no line in 30 s")
             .unwrap_or(None)
     }
 
@@ -475,11 +476,27 @@ pub async fn page(config: &Path, args: &[&str]) -> (i32, String, String) {
 pub struct SlowCrypto {
     pub inner: Arc<dyn p_age::crypto::Crypto>,
     pub delay: Duration,
+    /// The check of a request also stands here until the test lets it go on.
+    pub gate: Option<Arc<Gate>>,
+}
+
+#[derive(Default)]
+pub struct Gate {
+    pub entered: std::sync::atomic::AtomicBool,
+    pub open: std::sync::atomic::AtomicBool,
 }
 
 impl p_age::crypto::Crypto for SlowCrypto {
     fn verify_request(&self, r: &p_act::Request, sig: &str, k: &PublicKey) -> Result<(), p_age::crypto::CryptoError> {
         std::thread::sleep(self.delay);
+        if let Some(gate) = &self.gate {
+            use std::sync::atomic::Ordering::SeqCst;
+            gate.entered.store(true, SeqCst);
+            let end = std::time::Instant::now() + Duration::from_secs(60);
+            while !gate.open.load(SeqCst) && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         self.inner.verify_request(r, sig, k)
     }
     fn verify_call(

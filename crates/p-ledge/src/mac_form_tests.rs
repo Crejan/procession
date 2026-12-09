@@ -18,7 +18,7 @@ use crate::approvals_tests::{INTERNAL, Lab, Material, approval, dialogs, hold, r
 use crate::config::Config as Settings;
 use crate::control::Client;
 use crate::dialog::{Description, Dialogs, Outcome, Wait};
-use crate::dialog_process::{ProcessDialogs, impatient};
+use crate::dialog_process::{GRACE, ProcessDialogs, impatient};
 use crate::holder::{KeyType, Protection};
 use crate::holder_double::{Script, ScriptedHolder, Step};
 use crate::holders::Holders;
@@ -82,7 +82,8 @@ fn held(lab: &Lab, protection: Protection) -> Vec<String> {
 }
 
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(15);
+    // A guard, not a measure: room for a busy machine.
+    let end = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < end, "not within 15 seconds: {what}");
         std::thread::sleep(Duration::from_millis(10));
@@ -239,9 +240,10 @@ const SHOWING: &str = r"printf '\000\000\000\005\003\000\000\000\002'";
 #[test]
 fn no_touch_approves_a_request_whose_dialog_died_or_never_said_that_it_shows() {
     let trap = Trap::new();
-    // A shell stands in for the dialog program.
-    let shown_by = |script: &'static str| {
-        impatient(PathBuf::from("/bin/sh"), &["-c", script], Duration::from_millis(300), trap.rest())
+    // A shell stands in for the dialog program. A short time to show only where the window is not to come: where it is,
+    // a shell that is slow to start must not run into it.
+    let shown_within = |script: &'static str, within: Duration| {
+        impatient(PathBuf::from("/bin/sh"), &["-c", script], within, trap.rest())
     };
     // The holder would say yes at once: it is never asked.
     for (how, script) in [
@@ -249,20 +251,22 @@ fn no_touch_approves_a_request_whose_dialog_died_or_never_said_that_it_shows() {
         ("it never says that it shows", "exec /bin/sleep 10"),
         ("it says what the page does not know", r"printf '\000\000\000\001\011'; exec /bin/sleep 10"),
     ] {
-        let (ended, prompts, unasked) = trap.run(shown_by(script), &what("a request"), Step::Yes);
+        let without = shown_within(script, Duration::from_millis(300));
+        let (ended, prompts, unasked) = trap.run(without, &what("a request"), Step::Yes);
         assert!(matches!(ended, OneStep::Failed(_)), "{how}: {ended:?}");
         assert_eq!((prompts, unasked), (0, 1), "{how}: a prompt was raised without the dialog");
     }
-    // Up, then gone: the prompt that was raised with it is stopped.
-    let gone: &'static str = Box::leak(format!("{SHOWING}; /bin/sleep 1; exit 3").into_boxed_str());
+    // Up, then gone: the prompt that was raised with it is stopped. The window stays for the time a slow machine needs to
+    // raise the prompt beside it; nothing says here that it is up.
+    let gone: &'static str = Box::leak(format!("{SHOWING}; /bin/sleep 5; exit 3").into_boxed_str());
     let begun = Instant::now();
-    let (ended, prompts, unasked) = trap.run(shown_by(gone), &what("a request"), Step::Hold);
+    let (ended, prompts, unasked) = trap.run(shown_within(gone, GRACE), &what("a request"), Step::Hold);
     assert!(matches!(ended, OneStep::Failed(_)), "{ended:?}");
     assert_eq!((prompts, unasked), (1, 0), "the prompt comes with the dialog");
     assert!(begun.elapsed() < Duration::from_secs(20), "the prompt stayed after its dialog had gone");
     // Up and staying: the touch is the yes.
     let stays: &'static str = Box::leak(format!("{SHOWING}; exec /bin/sleep 10").into_boxed_str());
-    let (ended, prompts, _) = trap.run(shown_by(stays), &what("a request"), Step::Yes);
+    let (ended, prompts, _) = trap.run(shown_within(stays, GRACE), &what("a request"), Step::Yes);
     assert!(matches!(ended, OneStep::Signed(_)), "{ended:?}");
     assert_eq!(prompts, 1);
 }
@@ -422,17 +426,18 @@ mod swift {
     fn no_touch_approves_a_request_whose_swift_dialog_died_or_never_said_that_it_shows() {
         let Some((_, dialog)) = programs() else { return };
         let trap = Trap::new();
-        let shown_by = || impatient(dialog.clone(), &[], Duration::from_millis(300), trap.rest());
+        let shown_within = |within: Duration| impatient(dialog.clone(), &[], within, trap.rest());
         for step in ["die", "mute", "no such step"] {
-            let (ended, prompts, unasked) = trap.run(shown_by(), &what(&format!("a request [{step}]")), Step::Yes);
+            let without = shown_within(Duration::from_millis(300));
+            let (ended, prompts, unasked) = trap.run(without, &what(&format!("a request [{step}]")), Step::Yes);
             assert!(matches!(ended, OneStep::Failed(_)), "{step}: {ended:?}");
             assert_eq!((prompts, unasked), (0, 1), "{step}: a prompt was raised without the dialog");
         }
         // It says that it shows and is gone at once: whether or not the prompt came up, nothing is signed.
-        let (ended, prompts, unasked) = trap.run(shown_by(), &what("a request [die-shown]"), Step::Hold);
+        let (ended, prompts, unasked) = trap.run(shown_within(GRACE), &what("a request [die-shown]"), Step::Hold);
         assert!(matches!(ended, OneStep::Failed(_)), "{ended:?}");
         assert_eq!(prompts + unasked, 1);
-        let (ended, ..) = trap.run(shown_by(), &what("a request [hold]"), Step::Yes);
+        let (ended, ..) = trap.run(shown_within(GRACE), &what("a request [hold]"), Step::Yes);
         assert!(matches!(ended, OneStep::Signed(_)), "{ended:?}");
     }
 }

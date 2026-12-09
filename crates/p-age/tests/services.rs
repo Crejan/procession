@@ -367,7 +367,7 @@ async fn one_host_has_a_bounded_part_of_the_list_and_signature_work_for_entries_
     assert_eq!(send(&w, &e.of(&w, &name(0), &keys[0], 0)).await, "kept", "one that is in it is renewed");
 
     let slow = World::with_crypto(Settings::default(), Timeouts::default(), |inner| {
-        Arc::new(SlowCrypto { inner, delay: Duration::from_millis(1500) })
+        Arc::new(SlowCrypto { inner, delay: Duration::from_millis(1500), gate: None })
     });
     let e = Entries::new(&slow);
     let message = EntryMessage::of(&e.probe(&slow, 0));

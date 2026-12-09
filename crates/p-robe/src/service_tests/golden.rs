@@ -549,6 +549,8 @@ fn golden_the_tools_listing_with_the_mark_in_meta() {
 
 struct Stream {
     parts: Vec<String>,
+    /// The keepalive comments written so far: pledge approves once there are enough of them.
+    seen: Seen,
 }
 
 impl ResponseWriter for Stream {
@@ -562,6 +564,9 @@ impl ResponseWriter for Stream {
     }
 
     fn body(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if String::from_utf8_lossy(bytes).contains(": keepalive") {
+            self.seen.one_more();
+        }
         self.parts.push(format!("body {:?}", String::from_utf8_lossy(bytes)));
         Ok(())
     }
@@ -570,8 +575,8 @@ impl ResponseWriter for Stream {
 #[test]
 fn golden_the_stream_of_a_call_that_waits() {
     let pki = Pki::new();
-    let pledge =
-        FakePledge::start(&pki.host_pub, Plan::ApproveAfter(Duration::from_millis(600), pki.automatic.clone()));
+    let seen = Seen::default();
+    let pledge = FakePledge::start(&pki.host_pub, Plan::ApproveWhen(seen.clone(), 3, pki.automatic.clone()));
     let fixtures = fixtures();
     let fixture = fixtures.iter().find(|f| f.spec.name == "kit").unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -587,14 +592,14 @@ fn golden_the_stream_of_a_call_that_waits() {
     service.actions.runner = Box::new(Canned(Mutex::new(ok(0))));
     let service = service.with_clock(clock_from_fixed());
     let mcp = Mcp::new(&service).with_keepalive(Duration::from_millis(100));
-    let mut out = Stream { parts: Vec::new() };
+    let mut out = Stream { parts: Vec::new(), seen };
     mcp.serve(
         &post(&tool_call_body("sys_kit", &[], &fixture.call, &fixture.sig, Some("tok"))),
         &AtomicBool::new(false),
         &mut out,
     );
     // **Masked:** how many comments there are depends on how fast the machine is; a run of them is shown as one line
-    // with the least number the test may rely on (it waits 600 ms at 100 ms).
+    // with the least number the test may rely on (pledge answers once it has been written).
     let mut text = String::new();
     let mut comments = 0;
     let flush = |text: &mut String, comments: &mut usize| {

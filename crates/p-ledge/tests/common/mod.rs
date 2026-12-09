@@ -20,7 +20,7 @@ mod short_dir;
 pub const PLEDGE: &str = env!("CARGO_BIN_EXE_pledge");
 
 /// The longest a test waits for a process or for what a terminal shows.
-pub const PATIENCE: Duration = Duration::from_secs(20);
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A directory of a test's own, removed when dropped; its path is short enough for pledge's sockets below it.
 pub struct Dir(PathBuf);
@@ -134,7 +134,7 @@ impl Server {
 
     /// Waits for a line of the server's output (stdout, stderr) that starts with `prefix`.
     pub fn wait_for(&self, prefix: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
@@ -280,15 +280,16 @@ fn prepare(
 
 /// Waits until `pledge serve` has bound all three sockets: it binds them one after the other, and a command that
 /// runs between the first and the last finds "not running". `ended` says whether it has ended meanwhile.
-fn wait_until_bound(sockets: &Path, mut ended: impl FnMut() -> Option<ExitStatus>) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+pub fn wait_until_bound(sockets: &Path, mut ended: impl FnMut() -> Option<ExitStatus>) -> Result<(), String> {
+    // A guess for a start on a busy machine with a slow disk; a server that has ended is told at once.
+    let deadline = Instant::now() + 3 * PATIENCE;
     for socket in ["agent.sock", "control.sock", "service.sock"] {
         while UnixStream::connect(sockets.join(socket)).is_err() {
             if let Some(status) = ended() {
                 return Err(format!("pledge serve did not bind {socket}: ended with {status}"));
             }
             if Instant::now() >= deadline {
-                return Err(format!("pledge serve did not bind {socket}: still running after 10 s"));
+                return Err(format!("pledge serve did not bind {socket}: still running after {:?}", 3 * PATIENCE));
             }
             thread::sleep(Duration::from_millis(50));
         }

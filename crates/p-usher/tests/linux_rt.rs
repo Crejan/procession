@@ -195,8 +195,10 @@ fn a_starved_canary_gets_its_fifo_hog_demoted() {
     hog.join().unwrap();
     canaries.stop(starved);
 
-    let kinds: Vec<WatchdogKind> = events.iter().map(|e| e.kind).collect();
-    assert_eq!(kinds.get(..2), Some(&[WatchdogKind::Starvation, WatchdogKind::Demoted][..]), "{events:#?}");
-    assert_eq!(events[1].subject().map(|o| o.tid), Some(hog_tid));
+    // A starvation, then the demotion. Not necessarily the first two events: a kernel that gives the canary a slice
+    // between the two thresholds ends one episode and begins another.
+    let demoted = events.iter().position(|e| e.kind == WatchdogKind::Demoted).expect("a demotion");
+    assert!(events[..demoted].iter().any(|e| e.kind == WatchdogKind::Starvation), "{events:#?}");
+    assert_eq!(events[demoted].subject().map(|o| o.tid), Some(hog_tid), "{events:#?}");
     assert_eq!(policy, Some(Policy::Other));
 }

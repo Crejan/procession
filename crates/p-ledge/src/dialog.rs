@@ -440,6 +440,23 @@ mod tests {
         }
     }
 
+    /// Counts the reads: the terminal asks for more only after it has handed over what it read before.
+    struct Reads(std::os::unix::net::UnixStream, Arc<std::sync::atomic::AtomicUsize>);
+    impl std::io::Read for Reads {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.read(buffer)
+        }
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn second() -> Wait<'static> {
         Wait::up_to(Duration::from_secs(1))
     }
@@ -509,19 +526,22 @@ mod tests {
     #[test]
     fn an_interactive_terminal_discards_lines_typed_before_the_dialog() {
         let (mut writer, reader) = std::os::unix::net::UnixStream::pair().expect("pair");
-        let terminal = Terminal::new(reader, Capture::default(), true);
+        let (reads, capture) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Capture::default());
+        let terminal = Terminal::new(Reads(reader, Arc::clone(&reads)), capture.clone(), true);
         writer.write_all(b"y\n").expect("write");
-        thread::sleep(Duration::from_millis(100));
+        until("the stray line is read", || reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         assert_eq!(
             terminal.presence("p", &what(), &Wait::up_to(Duration::from_millis(100))),
             Outcome::Timeout,
             "the stray y did not answer"
         );
         let typed = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(150));
+            // Once the second dialog shows: what came before its prompt is discarded.
+            until("the second prompt", || capture.text().matches("program: p\n").count() == 2);
             writer.write_all(b"y\n").expect("write");
         });
-        assert_eq!(terminal.presence("p", &what(), &second()), Outcome::Answer(true), "typed while the dialog is open");
+        let minute = Wait::up_to(Duration::from_secs(60));
+        assert_eq!(terminal.presence("p", &what(), &minute), Outcome::Answer(true), "typed while the dialog is open");
         typed.join().expect("thread");
     }
 
@@ -536,10 +556,10 @@ mod tests {
             let (terminal, cancelled) = (Arc::clone(&terminal), Arc::clone(&cancelled));
             thread::spawn(move || {
                 let is_cancelled = || cancelled.load(Ordering::SeqCst);
-                terminal.ask_request(&what(), &Wait { timeout: Duration::from_secs(5), cancelled: &is_cancelled })
+                terminal.ask_request(&what(), &Wait { timeout: Duration::from_secs(120), cancelled: &is_cancelled })
             })
         };
-        thread::sleep(Duration::from_millis(100));
+        until("the first dialog shows", || !capture.text().is_empty());
         // A second dialog waits behind the first, and gives up at its own deadline.
         let started = Instant::now();
         assert_eq!(terminal.ask_request(&what(), &Wait::up_to(Duration::from_millis(200))), Outcome::Timeout);

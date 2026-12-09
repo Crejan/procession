@@ -148,14 +148,14 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(300));
         // Zero is no wait.
         assert_eq!(take_waiting(&dir, "jan", Duration::ZERO).unwrap_err(), Fault::Busy);
-        // Freed during the wait: taken.
+        // Freed during the wait: taken. The clock starts before the releaser does: the bound holds however late either runs.
+        let started = Instant::now();
         let releaser = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             drop(held);
         });
-        let started = Instant::now();
-        assert!(matches!(take_waiting(&dir, "jan", Duration::from_secs(5)).unwrap(), Taken::Held(_)));
-        assert!(started.elapsed() >= Duration::from_millis(150));
+        assert!(matches!(take_waiting(&dir, "jan", Duration::from_secs(60)).unwrap(), Taken::Held(_)));
+        assert!(started.elapsed() >= Duration::from_millis(200));
         releaser.join().unwrap();
         // What is not a wait's business is refused at once: a symlink, no directory.
         std::os::unix::fs::symlink(dir.join("x"), dir.join("eva.lock")).unwrap();

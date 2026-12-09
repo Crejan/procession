@@ -914,7 +914,7 @@ async fn a_uid_over_its_connection_cap_is_dropped_until_one_of_its_connections_c
     }
     assert!(session().await.is_none(), "a session over the cap of its uid is dropped");
     held.pop().unwrap().close(None).await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(_ws) = session().await {
             break;

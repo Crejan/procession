@@ -109,7 +109,7 @@ impl Sshd {
         let server = Sshd { port, daemon, known_hosts: at("known_hosts"), key: at("user_key"), user };
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(started.elapsed() < Duration::from_secs(10), "sshd did not listen on {port}");
+            assert!(started.elapsed() < Duration::from_secs(60), "sshd did not listen on {port}");
             thread::sleep(Duration::from_millis(50));
         }
         Ok(server)

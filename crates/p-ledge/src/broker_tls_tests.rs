@@ -161,7 +161,8 @@ impl Site2 {
 }
 
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(15);
+    // A guard, not a measure: room for a busy machine.
+    let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end {
         if f() {
             return;

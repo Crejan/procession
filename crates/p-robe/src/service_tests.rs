@@ -599,24 +599,44 @@ fn declined_refused_and_expired_by_pledge_reach_the_agent_as_the_coarse_list_and
     assert!(rig.ran().is_empty(), "nothing ran: {:?}", rig.ran());
 }
 
+/// A call that nothing answers in time: it waits until `reached` holds, then the service's clock is moved past its
+/// deadline, so that no step of a test races a deadline in real seconds. The call is still unanswered at that moment: the
+/// service does not say `expired` before the deadline the call carries.
+fn expired_once(rig: &Arc<Rig>, ahead: &Arc<AtomicI64>, reached: impl Fn() -> bool) -> Sent {
+    let sent = Arc::new(sign(&CallSpec { secs: 60, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
+    let waiting = {
+        let (rig, sent) = (rig.clone(), sent.clone());
+        std::thread::spawn(move || rig.outcome(&sent))
+    };
+    let started = Instant::now();
+    while !reached() {
+        assert!(started.elapsed() < Duration::from_secs(60), "not reached: {:?}", rig.log);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!waiting.is_finished(), "answered before the deadline: {:?}", rig.log);
+    ahead.store(120, Ordering::SeqCst);
+    assert_eq!(waiting.join().unwrap(), Outcome::Expired);
+    ahead.store(0, Ordering::SeqCst);
+    Arc::into_inner(sent).unwrap()
+}
+
 #[test]
 fn with_no_answer_the_call_expires_at_its_deadline_by_our_own_clock_and_nothing_runs() {
-    let rig = Rig::new(Plan::Silent);
-    let sent = sign(&CallSpec { secs: 2, ..spec(&rig.pki.jan_agent, "sys kit", &[]) });
-    assert_eq!(rig.outcome(&sent), Outcome::Expired);
-    // What this shows: the service does not answer `expired` before the deadline the call carries. The
-    // clock is read as the service reads it (whole seconds since the epoch); no wall time is measured.
-    assert!(now_unix() >= deadline_of(&sent), "answered expired before the deadline {}", deadline_of(&sent));
+    let ahead = Arc::new(AtomicI64::new(0));
+    let rig = Arc::new(Rig::new(Plan::Silent).with_clock_ahead(&ahead));
+    expired_once(&rig, &ahead, || rig.pledge.count("submit") == 1);
     assert!(rig.ran().is_empty());
     rig.pledge.wait_for("closed");
 }
 
 #[test]
 fn an_approval_that_arrives_after_the_deadline_is_worth_nothing() {
-    let rig = Rig::new(Plan::Silent);
-    rig.pledge.set(Plan::ApproveAfter(Duration::from_secs(3), rig.pki.confirmed.clone()));
-    let sent = sign(&CallSpec { secs: 2, ..spec(&rig.pki.jan_agent, "sys kit", &[]) });
-    assert_eq!(rig.outcome(&sent), Outcome::Expired);
+    let ahead = Arc::new(AtomicI64::new(0));
+    let rig = Arc::new(Rig::new(Plan::Silent).with_clock_ahead(&ahead));
+    let late = Seen::default();
+    rig.pledge.set(Plan::ApproveWhen(late.clone(), 1, rig.pki.confirmed.clone()));
+    expired_once(&rig, &ahead, || rig.pledge.count("submit") == 1);
+    late.one_more();
     std::thread::sleep(Duration::from_millis(1500));
     assert!(rig.ran().is_empty(), "nothing started after the deadline");
 }
@@ -746,7 +766,9 @@ fn a_restart_with_identifiers_on_disk_does_not_forget_them() {
 #[test]
 fn when_the_agent_goes_away_the_request_is_cancelled_and_an_approval_that_comes_later_runs_nothing() {
     let rig = Arc::new(Rig::new(Plan::Silent));
-    rig.pledge.set(Plan::ApproveAfter(Duration::from_millis(800), rig.pki.confirmed.clone()));
+    // The approval comes when the test says: after the call has ended.
+    let later = Seen::default();
+    rig.pledge.set(Plan::ApproveWhen(later.clone(), 1, rig.pki.confirmed.clone()));
     let sent = Arc::new(rig.jan("sys kit", &[]));
     let cancel = Arc::new(AtomicBool::new(false));
     let waiting = {
@@ -756,6 +778,7 @@ fn when_the_agent_goes_away_the_request_is_cancelled_and_an_approval_that_comes_
     rig.pledge.wait_for("submit");
     cancel.store(true, Ordering::SeqCst);
     assert_eq!(waiting.join().unwrap(), Handled::Cancelled);
+    later.one_more();
     rig.pledge.wait_for("cancel");
     std::thread::sleep(Duration::from_millis(1200));
     assert!(rig.ran().is_empty(), "nothing ran");
@@ -766,23 +789,26 @@ fn when_the_agent_goes_away_the_request_is_cancelled_and_an_approval_that_comes_
 
 #[test]
 fn an_answer_with_an_unknown_result_is_no_answer_and_the_wait_goes_on() {
-    let rig = Rig::new(Plan::UnknownThen(None));
+    let ahead = Arc::new(AtomicI64::new(0));
+    let rig = Arc::new(Rig::new(Plan::UnknownThen(None)).with_clock_ahead(&ahead));
     rig.pledge.set(Plan::UnknownThen(Some(rig.pki.confirmed.clone())));
     assert_eq!(word(&rig.outcome(&rig.jan("sys kit", &[]))), "done");
     assert!(rig.log_has("no answer"), "{:?}", rig.log);
     rig.pledge.set(Plan::UnknownThen(None));
-    let sent = sign(&CallSpec { secs: 2, ..spec(&rig.pki.jan_agent, "sys kit", &[]) });
-    assert_eq!(rig.outcome(&sent), Outcome::Expired, "an unknown result alone does not end the wait");
+    let unknown = || rig.log.lock().unwrap().iter().filter(|line| line.contains("no answer")).count();
+    let before = unknown();
+    // An unknown result alone does not end the wait: it ends at the deadline.
+    expired_once(&rig, &ahead, || unknown() > before);
 }
 
 #[test]
 fn an_answer_for_a_request_the_service_is_not_waiting_on_is_dropped_and_nothing_is_acted_on() {
-    let rig = Rig::new(Plan::Silent);
+    let ahead = Arc::new(AtomicI64::new(0));
+    let rig = Arc::new(Rig::new(Plan::Silent).with_clock_ahead(&ahead));
     // A valid approval, but of another request's bytes, arrives for another hash: dropped and logged.
     rig.pledge.set(Plan::Foreign { key: rig.pki.confirmed.clone(), then_own: false });
-    let sent = sign(&CallSpec { secs: 2, ..spec(&rig.pki.jan_agent, "sys kit", &[]) });
-    assert_eq!(rig.outcome(&sent), Outcome::Expired, "the foreign answer did not end the wait");
-    assert!(rig.log_has("a message for a request not held: ignored"), "{:?}", rig.log);
+    // The foreign answer does not end the wait: it ends at the deadline.
+    expired_once(&rig, &ahead, || rig.log_has("a message for a request not held: ignored"));
     assert!(rig.ran().is_empty(), "nothing ran on it");
     // The same, and then the real approval: only that one is acted on, once.
     rig.pledge.set(Plan::Foreign { key: rig.pki.confirmed.clone(), then_own: true });
@@ -1044,7 +1070,9 @@ fn a_call_whose_dispatcher_waits_past_the_deadline_for_the_lock_is_expired_and_n
     rig.pledge.set(confirmed(&rig));
     // Something else holds the identity's lock for longer than the call has left.
     let held = crate::lock::take(&rig.dispatcher_dir.path().join("locks"), "probe").unwrap();
-    let sent = sign(&CallSpec { secs: 3, ..spec(&rig.pki.jan_agent, "sys kit", &[]) });
+    // The dispatcher reads the real clock: no event can stand for this deadline. Far enough that signing, the approval and
+    // the dispatcher's start on a busy machine end before it, and nearer than the dispatcher's own wait for the lock (10 s).
+    let sent = sign(&CallSpec { secs: 9, ..spec(&rig.pki.jan_agent, "sys kit", &[]) });
     assert_eq!(rig.outcome(&sent), Outcome::Expired);
     // Expired at the deadline (the wait for the lock was cut there), not before it.
     assert!(now_unix() >= deadline_of(&sent), "expired before the deadline");

@@ -9,6 +9,8 @@
 # the guest", for what this run shows and what only GitHub's runner shows.
 #
 #   sh ci/linux/overlay-run.sh [--cpus N] [--times N] [COMMIT]
+#   sh ci/linux/overlay-run.sh --candidate [COMMIT]  the condition of a release candidate: 20 repeats of the tests on 2 busy CPUs
+#   sh ci/linux/overlay-run.sh --repeat N [--jobs J] [--load K] [--cpus N] [COMMIT]
 #   sh ci/linux/overlay-run.sh --summarize LOG       the verdict of a log this script wrote, in its words
 #   sh ci/linux/overlay-run.sh --help
 #
@@ -19,7 +21,13 @@
 # build of the workspace is some 20 GB, and GitHub's container has a disk too.
 #
 # Exit code: 0 every run green; 1 a run red; 2 it could not start (a STOP line says why). The last line of the log and of the
-# output is `RESULT green: ...` or `RESULT red: ...`, with every test that failed and in how many runs.
+# output is `RESULT green: ...` or `RESULT red: ...`, with every test that failed and in how many runs. Above it, one line
+# `FAILED binary test: in K of N: where it panicked and what it said` per failed test.
+#
+# --repeat N builds once, in a root of its own, and then runs the two test commands N times without building again, in J roots
+# at once (--jobs) that all see that build below them, each pinned to CPUs of its own. A red repeat does not end the series.
+# --load K puts K busy loops on every CPU of the series and one writer on the disk of STATE beside them: a runner whose
+# neighbours take its time. The script starts and ends this load itself.
 set -u
 # pivot_root and ip lie in /usr/sbin, which not every PATH has.
 PATH=$PATH:/usr/sbin:/sbin
@@ -34,6 +42,12 @@ run_engine_tests() {
   echo "== cargo test -p p-reserve-core -p p-reserve --locked --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output"
   PRESERVE_TESTS_STRICT=1 PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve-core -p p-reserve --locked --offline \
     --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output
+}
+
+# What the two commands above build before they run a test, built once for all the repeats of --repeat.
+build_tests() {
+  cargo test --workspace --locked --offline --no-run &&
+    cargo test -p p-reserve-core -p p-reserve --locked --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-run
 }
 
 stop() { echo "STOP: $*"; exit 2; }
@@ -57,8 +71,20 @@ summarize() {
       sub(/^.*deps\//, "", s); sub(/\).*$/, "", s); sub(/-[0-9a-f]+$/, "", s)
       return s
     }
-    /^==== run [0-9]+ of [0-9]+/ { flush_bin(); bin = ""; run = $3 + 0; total = $5 + 0; seen[run] = 1; next }
+    /^==== run [0-9]+ of [0-9]+/ { flush_bin(); bin = ""; block = ""; run = $3 + 0; total = $5 + 0; seen[run] = 1; next }
+    /^==== series / { flush_bin(); bin = ""; block = ""; run = 0; next }
     run == 0 { next }
+    # The captured output of a test: the first panic in the block of a failed one, and the line that says what it was.
+    /^---- .* stdout ----$/ {
+      n = $0; sub(/^---- /, "", n); sub(/ stdout ----$/, "", n)
+      block = bin " " n; want = 0
+      if (!((run, block) in failed_in_run) || (block in why)) block = ""
+      next
+    }
+    block != "" && want { why[block] = substr(at ": " $0, 1, 400); block = ""; want = 0; next }
+    block != "" && / panicked at / { at = $0; sub(/^.* panicked at /, "", at); sub(/:$/, "", at); want = 1; next }
+    block != "" && /^Error: / { why[block] = substr($0, 1, 400); block = ""; next }
+    / has been running for over / { slow[run] = slow[run] " " $2 }
     /^ *Running / { flush_bin(); bin = binname($0); pending = 1; next }
     /^ *Doc-tests / { flush_bin(); bin = "doc-tests " $2; pending = 1; next }
     /^test result:/ { pending = 0; next }
@@ -89,6 +115,7 @@ summarize() {
         if (nfail[r] > 0) for (i = 1; i <= nfail[r]; i++) line = line (line == "" ? "" : "; ") fname[r, i]
         if (ncrash[r] > 0) for (i = 1; i <= ncrash[r]; i++) line = line (line == "" ? "" : "; ") crashed[r, i] " (the test binary ended without a result)"
         w = steprc[r, "workspace-tests"]; e = steprc[r, "engine-tests"]
+        if ((w == 124 || w == 137 || e == 124 || e == 137)) line = line (line == "" ? "" : "; ") "a test step was ended at its time limit; still running:" slow[r]
         if (line == "" && stopped[r] != "") line = stopped[r]
         if (line == "" && (timedout[r] != "")) line = timedout[r]
         if (line == "" && (w == "" || e == "")) line = "the run did not reach the end of its two test steps"
@@ -103,6 +130,7 @@ summarize() {
         if (line != "") reds++
       }
       if (reds == 0) { printf "RESULT green: %d of %d runs green\n", green, total; exit 0 }
+      for (k in count) printf "FAILED %s: in %d of %d: %s\n", k, count[k], total, (k in why ? why[k] : "no panic line in the log")
       msg = ""
       for (k in count) msg = msg (msg == "" ? "" : "; ") k " in " count[k] " of " total
       for (r = 1; r <= total; r++) if (ncrash[r] > 0) for (i = 1; i <= ncrash[r]; i++) msg = msg (msg == "" ? "" : "; ") crashed[r, i] " (binary without a result, run " r ")"
@@ -118,8 +146,10 @@ summarize() {
 # the account as overlays of their own, /proc, /dev and /sys, the bundle and this script; then pivot_root, drop every
 # capability and run the builder part on the CPUs it was given.
 ns_part() {
-  [ "$#" = 8 ] || stop "usage: --ns RUN REALHOME CPULIST HOSTNAME RESTIC SELF NOTESTS (run by the script itself)"
-  RUN=$2 REALHOME=$3 CPULIST=$4 HOSTNAME_NEW=$5 RESTIC=$6 SELF=$7 NOTESTS=$8
+  [ "$#" = 13 ] || stop "usage: --ns RUN REALHOME CPULIST HOSTNAME RESTIC SELF MODE BASE FIRST COUNT TOTAL STEPLIMIT (run by the script itself)"
+  RUN=$2 REALHOME=$3 CPULIST=$4 HOSTNAME_NEW=$5 RESTIC=$6 SELF=$7 MODE=$8 BASE=$9
+  shift 9
+  FIRST=$1 COUNT=$2 TOTAL=$3 STEPLIMIT=$4
   mnt() { mount "$@" || stop "mount $* failed"; }
   mk() { mkdir -p "$@" || stop "cannot make $*"; }
   # overlay NAME LOWER TARGET: the layers of NAME are upper and work under $RUN/o/NAME.
@@ -152,13 +182,21 @@ ns_part() {
 
   R=$RUN/root
   mk "$R"
-  overlay root "$S" "$R"
+  # A series sees what the build wrote below it (the checkout with its target, with the times cargo compares): nothing is
+  # built again, and nothing a series writes reaches the build or another series.
+  BELOW= CARGOBELOW=
+  if [ "$BASE" != - ]; then BELOW=$BASE/o/root/upper: CARGOBELOW=$BASE/o/cargo/upper:; fi
+  overlay root "$BELOW$S" "$R"
   # /usr, read-only, with the one program the image has and the guest has not: restic, for the engine's tests. The guest's /usr
   # is the top layer, so that the directory itself is the system's (root's), not the account's.
   mk "$RUN/o/usr/layer/local/bin"
   cp "$RESTIC" "$RUN/o/usr/layer/local/bin/restic" || stop "cannot copy $RESTIC"
   chmod 0755 "$RUN/o/usr/layer/local/bin/restic" || stop "cannot chmod restic"
   mnt -t overlay overlay -o "lowerdir=/usr:$RUN/o/usr/layer,userxattr" "$R/usr"
+  # The image has nothing of its own in /usr/local but what is put there for it. The guest has: gc, bd and dolt, with which a
+  # test that GitHub's run skips would run here for minutes.
+  mnt --bind "$RUN/o/usr/layer/local" "$R/usr/local"
+  mnt -o remount,bind,ro "$R/usr/local"
   # /etc: the guest's below, with the account builder (1000), a name for the host, UTC as the time zone (the image has no
   # /etc/localtime: the guest's is Europe/Berlin), and /etc/ld.so.preload with the library of ci/linux/overlay-idshim.c, which
   # every program of the run then loads, also one that a test starts with an empty environment. Neither the account that started
@@ -181,7 +219,7 @@ ns_part() {
   # has what `cargo fetch` would have fetched: the account's own, read from below, never written.
   overlay rustup "$REALHOME/.rustup" "$R/opt/rust/rustup"
   mnt --bind "$REALHOME/.cargo/bin" "$R/opt/rust/cargo/bin"
-  overlay cargo "$REALHOME/.cargo" "$R/work/cargo-home"
+  overlay cargo "$CARGOBELOW$REALHOME/.cargo" "$R/work/cargo-home"
   mnt -t proc proc "$R/proc"
   mnt --rbind /sys "$R/sys"
   mnt -t tmpfs -o mode=0755,size=1m tmpfs "$R/dev"
@@ -214,8 +252,42 @@ ns_part() {
     env -i HOME=/home/builder USER=builder LOGNAME=builder SHELL=/bin/bash \
       PATH=/opt/rust/cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games \
       RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/work/cargo-home \
-    sh /ci/overlay-run.sh --builder "$NOTESTS"
+    sh /ci/overlay-run.sh --builder "$MODE" "$FIRST" "$COUNT" "$TOTAL" "$STEPLIMIT"
   exit $?
+}
+
+# -- the repeats of a series --------------------------------------------------------------------------------------------------
+# Each repeat starts as the container's one run does: nothing in /tmp or the home of an earlier repeat, no process of one. All
+# of it lies in this root's own layers; the checks before the delete say that this is the root made above and nothing else.
+fresh_dirs() {
+  [ -f /ci/overlay-run.sh ] && [ "$(id -un)" = builder ] && [ "$(stat -f -c %T /tmp)" = overlayfs ] ||
+    stop "not in the root of a run: nothing is deleted"
+  left=0
+  for p in /proc/[0-9]*; do
+    p=${p#/proc/}
+    [ "$p" != 1 ] && [ "$p" != "$$" ] && [ -r "/proc/$p/cmdline" ] || continue
+    cmd=$(tr '\0' ' ' < "/proc/$p/cmdline" 2> /dev/null)
+    [ -n "$cmd" ] || continue
+    case "$cmd" in "tr "*) continue ;; esac
+    if kill -KILL "$p" 2> /dev/null; then left=$((left + 1)); echo "left running by the repeat before, ended: $cmd"; fi
+  done
+  chmod -R u+rwX /tmp /home/builder 2> /dev/null
+  find /tmp /home/builder -mindepth 1 -delete 2> /dev/null
+}
+series_part() {  # series_part FIRST COUNT TOTAL STEPLIMIT
+  i=$1
+  last=$(($1 + $2 - 1))
+  while [ "$i" -le "$last" ]; do
+    fresh_dirs
+    echo "==== run $i of $3"
+    for step in workspace-tests engine-tests; do
+      t0=$(date +%s)
+      timeout -k 30 "$4" sh /ci/overlay-run.sh --step "$step"
+      rc=$?
+      echo "STEP $step rc=$rc seconds=$(($(date +%s) - t0))"
+    done
+    i=$((i + 1))
+  done
 }
 
 # -- as builder, in the root made above ---------------------------------------------------------------------------------------
@@ -223,7 +295,7 @@ ns_part() {
 # log shows what it ran on. No cargo fetch (it needs the network), no wheel, no package.sh.
 builder_part() {
   exec 2>&1
-  NOTESTS=${2:-}
+  MODE=${2:-}
   [ "$(id -u)" != 0 ] || stop "the builder part runs as builder, not as root"
   # su - builder runs pam_umask: Debian gives an account whose own group has its name a group-writable umask.
   umask 002
@@ -239,6 +311,13 @@ builder_part() {
     echo "file system of $d: $(stat -f -c %T "$d")"
   done
   echo "environment: $(env | sed 's/=.*//' | sort | tr '\n' ' ')"
+  echo "/usr/local/bin: $(ls /usr/local/bin | tr '\n' ' ')"
+  if [ "$MODE" = series ]; then
+    COMMIT=$(git rev-parse --verify HEAD) || stop "the build left no checkout"
+    echo "commit: $COMMIT, as built"
+    series_part "$3" "$4" "$5" "$6"
+    exit 0
+  fi
   echo "== the commit, from $BUNDLE"
   git -c init.defaultBranch=build init -q . || stop "git init failed"
   git bundle verify -q "$BUNDLE" || stop "$BUNDLE is not a git bundle this checkout can take"
@@ -253,8 +332,15 @@ builder_part() {
   # shellcheck disable=SC3045
   echo "open files: soft $(ulimit -n), hard $(ulimit -Hn)"
   echo "== cargo fetch --locked, wheel.sh --fetch: not run, they need the network (cargo runs offline from the registry)"
-  if [ "$NOTESTS" = 1 ]; then echo "--no-tests: the root is made, the commit is cloned, no test runs"; exit 0; fi
-  if [ "$NOTESTS" = 2 ]; then echo "== --exec"; sh /ci/exec.sh; echo "exit code $?"; exit 0; fi
+  if [ "$MODE" = 1 ]; then echo "--no-tests: the root is made, the commit is cloned, no test runs"; exit 0; fi
+  if [ "$MODE" = 2 ]; then echo "== --exec"; sh /ci/exec.sh; echo "exit code $?"; exit 0; fi
+  if [ "$MODE" = build ]; then
+    t0=$(date +%s)
+    build_tests
+    rc=$?
+    echo "STEP build rc=$rc seconds=$(($(date +%s) - t0))"
+    exit "$rc"
+  fi
   # Both test steps run, a red first one does not stop the second: a log shows every failure of a run. A step's end is a line
   # `STEP name rc=R seconds=S` that summarize reads.
   t0=$(date +%s)
@@ -273,6 +359,14 @@ builder_part() {
 case "${1:-}" in
   --ns) ns_part "$@"; exit 2 ;;
   --builder) builder_part "$@"; exit 2 ;;
+  --step)
+    exec 2>&1
+    case "${2:-}" in
+      workspace-tests) run_workspace_tests ;;
+      engine-tests) run_engine_tests ;;
+      *) stop "usage: --step workspace-tests|engine-tests (run by the script itself)" ;;
+    esac
+    exit $? ;;
   --summarize)
     [ "$#" = 2 ] && [ -f "$2" ] || stop "usage: sh overlay-run.sh --summarize LOG"
     summarize "$2"
@@ -284,13 +378,20 @@ usage() {
   cat <<'EOF'
 usage: sh ci/linux/overlay-run.sh [--cpus N | --cpu-list LIST] [--times N] [--state DIR] [--restic FILE] [--limit SECONDS]
                                   [--keep] [--no-tests | --exec COMMAND] [--repo DIR] [COMMIT]
+       sh ci/linux/overlay-run.sh --candidate [COMMIT]
+       sh ci/linux/overlay-run.sh --repeat N [--jobs J] [--load K] [--cpus N] [--step-limit SECONDS] [COMMIT]
        sh ci/linux/overlay-run.sh --summarize LOG
+  --candidate       --cpus 2 --repeat 20 --jobs 4 --load 1: what a release candidate has to pass
+  --repeat N        build once, then run the two test commands N times without building again; a red one does not end it
+  --jobs J          spread the repeats over J roots at once, each on CPUs of its own (default 1)
+  --load K          K busy loops on every CPU of the runs, and a writer on the disk of the state directory (default 0)
+  --step-limit S    with --repeat: end a test command that takes longer (default 2400)
   --cpus N          pin the run to N CPUs, the highest numbered ones this process may use (default 4: GitHub's runner)
   --cpu-list LIST   pin the run to these CPUs instead (taskset's list, 8-11 or 2,5)
   --times N         run N times, one after the other, each in a new root (default 1)
   --state DIR       where the runs and the logs lie (default ~/.cache/procession-overlay-run; not a RAM disk)
   --restic FILE     the restic the engine's tests use (default: the one on the PATH)
-  --limit SECONDS   end a run that takes longer (default 7200: the workflow's 120 minutes)
+  --limit SECONDS   end a run that takes longer (default 7200: the workflow's 120 minutes); with --repeat, the build
   --keep            do not remove the directory of a run
   --no-tests        make the root and clone the commit, run no test (a look at what the tests would run in)
   --exec COMMAND    like --no-tests, then run COMMAND (a line for sh) in the checkout of /work/procession, as the tests would
@@ -300,6 +401,7 @@ EOF
 }
 
 REPO= CPUS=4 CPULIST= TIMES=1 STATE= RESTIC= LIMIT=7200 KEEP= COMMIT= NOTESTS=0 EXEC=
+REPEAT= JOBS=1 LOAD=0 STEPLIMIT=2400 CANDIDATE=
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
@@ -310,6 +412,11 @@ while [ $# -gt 0 ]; do
     --restic) [ $# -ge 2 ] || stop "--restic wants a file"; RESTIC=$2; shift 2 ;;
     --limit) [ $# -ge 2 ] || stop "--limit wants a number of seconds"; LIMIT=$2; shift 2 ;;
     --repo) [ $# -ge 2 ] || stop "--repo wants a directory"; REPO=$2; shift 2 ;;
+    --candidate) CANDIDATE=1 CPUS=2 REPEAT=20 JOBS=4 LOAD=1; shift ;;
+    --repeat) [ $# -ge 2 ] || stop "--repeat wants a number"; REPEAT=$2; shift 2 ;;
+    --jobs) [ $# -ge 2 ] || stop "--jobs wants a number"; JOBS=$2; shift 2 ;;
+    --load) [ $# -ge 2 ] || stop "--load wants a number"; LOAD=$2; shift 2 ;;
+    --step-limit) [ $# -ge 2 ] || stop "--step-limit wants a number of seconds"; STEPLIMIT=$2; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --no-tests) NOTESTS=1; shift ;;
     --exec) [ $# -ge 2 ] || stop "--exec wants a command"; EXEC=$2; NOTESTS=2; shift 2 ;;
@@ -320,6 +427,17 @@ done
 valid_count "$CPUS" || stop "--cpus wants a whole number above zero: $CPUS"
 valid_count "$TIMES" || stop "--times wants a whole number above zero: $TIMES"
 valid_count "$LIMIT" || stop "--limit wants a whole number above zero: $LIMIT"
+valid_count "$JOBS" || stop "--jobs wants a whole number above zero: $JOBS"
+valid_count "$STEPLIMIT" || stop "--step-limit wants a whole number above zero: $STEPLIMIT"
+[ "$LOAD" = 0 ] || valid_count "$LOAD" || stop "--load wants a whole number: $LOAD"
+if [ -n "$REPEAT" ]; then
+  valid_count "$REPEAT" || stop "--repeat wants a whole number above zero: $REPEAT"
+  [ "$TIMES" = 1 ] && [ "$NOTESTS" = 0 ] || stop "--repeat goes without --times, --no-tests and --exec"
+  [ "$JOBS" -le "$REPEAT" ] || JOBS=$REPEAT
+else
+  [ "$JOBS" = 1 ] || stop "--jobs goes with --repeat"
+fi
+[ "$JOBS" = 1 ] || [ -z "$CPULIST" ] || stop "--jobs picks the CPUs itself: no --cpu-list"
 [ "$(uname -s)" = Linux ] || stop "this runs on Linux only: it makes namespaces (system: $(uname -s))"
 for tool in unshare setpriv taskset pivot_root ip git awk timeout mktemp cp stat cc; do
   command -v "$tool" > /dev/null 2>&1 || stop "$tool is not installed"
@@ -345,17 +463,17 @@ case "$RESTIC" in /*) ;; *) stop "--restic wants an absolute path" ;; esac
 SHA=$(git -C "$REPO" rev-parse --verify --quiet "$COMMIT^{commit}") || stop "$COMMIT is not a commit of $REPO"
 OBJECTS=$(git -C "$REPO" rev-parse --path-format=absolute --git-path objects) || stop "cannot find the object store of $REPO"
 safe_path "the object store" "$OBJECTS"
-# The CPUs: the highest N of those this process may use.
+# The CPUs: the highest N of those this process may use; with --jobs J, the highest J*N, N for each root.
 if [ -z "$CPULIST" ]; then
   ALLOWED=$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)
-  CPULIST=$(printf '%s\n' "$ALLOWED" | awk -v n="$CPUS" -F, '{
+  CPULIST=$(printf '%s\n' "$ALLOWED" | awk -v n="$((CPUS * JOBS))" -F, '{
       for (i = 1; i <= NF; i++) {
         split($i, r, "-"); lo = r[1] + 0; hi = (r[2] == "" ? lo : r[2] + 0)
         for (c = lo; c <= hi; c++) all[++m] = c
       }
     }
     END { if (m < n) exit 1; s = ""; for (i = m - n + 1; i <= m; i++) s = s (s == "" ? "" : ",") all[i]; print s }') ||
-    stop "this process may use fewer than $CPUS CPUs ($ALLOWED)"
+    stop "this process may use fewer than $((CPUS * JOBS)) CPUs ($ALLOWED)"
 fi
 case "$CPULIST" in ''|*[!0-9,-]*) stop "a CPU list is numbers, commas and dashes: $CPULIST" ;; esac
 NCPU=$(taskset -c "$CPULIST" nproc) || stop "taskset cannot use the CPUs $CPULIST"
@@ -370,30 +488,73 @@ if ! unshare --user --map-user=1000 --map-group=1000 --keep-caps --mount --net -
 fi
 chmod -R u+rwX "$PROBE"; rm -rf "${PROBE:?}"
 
+# one_cpu_per_line LIST: taskset's list spread out, one CPU a line.
+one_cpu_per_line() {
+  printf '%s\n' "$1" | awk -F, '{ for (i = 1; i <= NF; i++) { split($i, r, "-"); hi = (r[2] == "" ? r[1] : r[2])
+    for (c = r[1] + 0; c <= hi + 0; c++) print c } }'
+}
+
 STAMP=$(date +%Y%m%d-%H%M%S)
-LOG=$STATE/logs/overlay-run.${SHA%"${SHA#????????????}"}.${NCPU}cpu.$STAMP.log
-CHILD=
-RUN=
+LOG=$STATE/logs/overlay-run.${SHA%"${SHA#????????????}"}.$((NCPU / JOBS))cpu.$STAMP.log
+CHILDREN=
+RUNS=
+LOADPIDS=
+LOADDIR=
+stop_load() {
+  for p in $LOADPIDS; do kill -TERM "$p" 2> /dev/null; done
+  for p in $LOADPIDS; do wait "$p" 2> /dev/null; done
+  LOADPIDS=
+  if [ -n "$LOADDIR" ]; then rm -rf "${LOADDIR:?}"; LOADDIR=; fi
+}
+# The logs of the series, whole or cut short, into the one log that stays.
+join_series() {
+  s=0
+  while [ "$s" -lt "$JOBS" ]; do
+    s=$((s + 1))
+    if [ -f "$LOG.series$s" ]; then cat "$LOG.series$s" >> "$LOG"; rm -f "$LOG.series$s"; fi
+  done
+}
+remove_run() { if [ -z "$KEEP" ]; then chmod -R u+rwX "$1" 2> /dev/null; rm -rf "${1:?}"; else echo "kept: $1"; fi; }
 cleanup() {
-  if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2> /dev/null; wait "$CHILD" 2> /dev/null; CHILD=; fi
-  if [ -n "$RUN" ] && [ -z "$KEEP" ]; then chmod -R u+rwX "$RUN" 2> /dev/null; rm -rf "${RUN:?}"; fi
-  RUN=
+  for p in $CHILDREN; do kill -TERM "$p" 2> /dev/null; done
+  for p in $CHILDREN; do wait "$p" 2> /dev/null; done
+  CHILDREN=
+  stop_load
+  join_series
+  for d in $RUNS; do [ ! -d "$d" ] || remove_run "$d"; done
+  RUNS=
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-{
-  echo "overlay-run of $SHA on $NCPU CPUs ($CPULIST), $TIMES run(s); state $STATE"
-  echo "host: $(uname -srm); cargo: $(cargo --version 2> /dev/null); restic: $RESTIC"
-} > "$LOG"
-echo "log: $LOG"
+# The load: a runner whose neighbours take its time. LOAD busy loops on every CPU of the runs, which the scheduler then shares
+# between them and the tests, and a writer that has 64 MiB written through to the disk of STATE about once a second. Each of
+# them ends by itself when this script is gone, also after a SIGKILL.
+# shellcheck disable=SC2016
+SPIN='while kill -0 "$1" 2> /dev/null; do i=0; while [ "$i" -lt 100000 ]; do i=$((i + 1)); done; done'
+# shellcheck disable=SC2016
+WRITE='while kill -0 "$1" 2> /dev/null; do dd if=/dev/zero of="$2/blob" bs=1M count=64 conv=fsync 2> /dev/null; sleep 1; done; rm -rf "${2:?}"'
+start_load() {
+  [ "$LOAD" != 0 ] || return 0
+  for c in $(one_cpu_per_line "$CPULIST"); do
+    k=0
+    while [ "$k" -lt "$LOAD" ]; do
+      k=$((k + 1))
+      taskset -c "$c" sh -c "$SPIN" overlay-load "$$" < /dev/null > /dev/null 2>&1 &
+      LOADPIDS="$LOADPIDS $!"
+    done
+  done
+  LOADDIR=$(mktemp -d "$STATE/load.XXXXXX") || stop "cannot make a directory in $STATE"
+  sh -c "$WRITE" overlay-load "$$" "$LOADDIR" < /dev/null > /dev/null 2>&1 &
+  LOADPIDS="$LOADPIDS $!"
+}
 
-i=0
-while [ "$i" -lt "$TIMES" ]; do
-  i=$((i + 1))
+# new_run: a directory RUN for one root, with what is mounted into it.
+new_run() {
   RUN=$(mktemp -d "$STATE/run.XXXXXX") || stop "cannot make a directory in $STATE"
+  RUNS="$RUNS $RUN"
   # The commit as a bundle, from a repository of its own that borrows the objects of the checkout: nothing in the checkout
   # changes, and any commit can be bundled, which `git bundle create FILE COMMIT` cannot do for want of a ref.
   mkdir "$RUN/b" && git init -q --bare "$RUN/b/r.git" || stop "cannot make a repository in $RUN"
@@ -405,26 +566,83 @@ while [ "$i" -lt "$TIMES" ]; do
   rm -rf "${RUN:?}/b"
   printf '%s\n' "$EXEC" > "$RUN/exec.sh"
   cc -shared -fPIC -O1 -o "$RUN/idshim.so" "$HERE/overlay-idshim.c" -ldl || stop "cannot make the library of ci/linux/overlay-idshim.c"
-  HOSTHEX=$(printf '%s' "$RUN$i" | cksum | awk '{ printf "%012x", $1 }')
-  echo "==== run $i of $TIMES" >> "$LOG"
-  echo "run $i of $TIMES: $(date +%T)"
-  start=$(date +%s)
-  timeout -k 30 "$LIMIT" unshare --user --map-user=1000 --map-group=1000 --keep-caps --mount --net --pid --fork --kill-child \
-    --uts --ipc --mount-proc sh "$SELF" --ns "$RUN" "$HOME" "$CPULIST" "$HOSTHEX" "$RESTIC" "$SELF" "$NOTESTS" \
-    < /dev/null >> "$LOG" 2>&1 &
+}
+# start_root LIMIT CPULIST LOG MODE BASE FIRST COUNT TOTAL: the root of RUN, in the background; its process is CHILD.
+start_root() {
+  hosthex=$(printf '%s' "$RUN" | cksum | awk '{ printf "%012x", $1 }')
+  timeout -k 30 "$1" unshare --user --map-user=1000 --map-group=1000 --keep-caps --mount --net --pid --fork --kill-child \
+    --uts --ipc --mount-proc sh "$SELF" --ns "$RUN" "$HOME" "$2" "$hosthex" "$RESTIC" "$SELF" "$4" "$5" "$6" "$7" "$8" "$STEPLIMIT" \
+    < /dev/null >> "$3" 2>&1 &
   CHILD=$!
-  wait "$CHILD"
-  rc=$?
-  CHILD=
-  [ "$rc" != 124 ] && [ "$rc" != 137 ] || echo "RUN-TIMEOUT: the run did not end within $LIMIT seconds and was ended" >> "$LOG"
-  echo "the run ended with exit code $rc after $(($(date +%s) - start)) seconds" >> "$LOG"
-  if [ -z "$KEEP" ]; then chmod -R u+rwX "$RUN" 2> /dev/null; rm -rf "${RUN:?}"; else echo "kept: $RUN"; fi
-  RUN=
-done
+  CHILDREN="$CHILDREN $CHILD"
+}
+
+{
+  echo "overlay-run of $SHA on $((NCPU / JOBS)) CPUs (of $CPULIST), ${REPEAT:+$REPEAT repeat(s) in $JOBS root(s)}${REPEAT:-$TIMES run(s)}; load $LOAD; state $STATE"
+  echo "host: $(uname -srm); cargo: $(cargo --version 2> /dev/null); restic: $RESTIC"
+} > "$LOG"
+echo "log: $LOG"
+
+if [ -z "$REPEAT" ]; then
+  start_load
+  i=0
+  while [ "$i" -lt "$TIMES" ]; do
+    i=$((i + 1))
+    new_run
+    echo "==== run $i of $TIMES" >> "$LOG"
+    echo "run $i of $TIMES: $(date +%T)"
+    start=$(date +%s)
+    start_root "$LIMIT" "$CPULIST" "$LOG" "$NOTESTS" - 1 1 1
+    wait "$CHILD"
+    rc=$?
+    CHILDREN=
+    [ "$rc" != 124 ] && [ "$rc" != 137 ] || echo "RUN-TIMEOUT: the run did not end within $LIMIT seconds and was ended" >> "$LOG"
+    echo "the run ended with exit code $rc after $(($(date +%s) - start)) seconds" >> "$LOG"
+    remove_run "$RUN"
+  done
+  stop_load
+else
+  new_run
+  BUILD=$RUN
+  echo "the build: $(date +%T)"
+  start_root "$LIMIT" "$CPULIST" "$LOG" build - 1 1 1
+  wait "$CHILD" || { CHILDREN=; tail -n 30 "$LOG"; echo "RESULT red: the build failed" | tee -a "$LOG"; exit 1; }
+  CHILDREN=
+  cpus=$(one_cpu_per_line "$CPULIST")
+  per=$((NCPU / JOBS))
+  first=1
+  s=0
+  start_load
+  while [ "$s" -lt "$JOBS" ]; do
+    count=$((REPEAT / JOBS))
+    [ "$s" -ge $((REPEAT % JOBS)) ] || count=$((count + 1))
+    list=$(printf '%s\n' "$cpus" | sed -n "$((s * per + 1)),$((s * per + per))p" | paste -s -d , -)
+    s=$((s + 1))
+    new_run
+    echo "==== series $s: repeats $first to $((first + count - 1)), CPUs $list" > "$LOG.series$s"
+    echo "series $s: repeats $first to $((first + count - 1)) on CPUs $list, $(date +%T), $LOG.series$s"
+    start_root "$((count * (2 * STEPLIMIT + 120)))" "$list" "$LOG.series$s" series "$BUILD" "$first" "$count" "$REPEAT"
+    first=$((first + count))
+  done
+  for p in $CHILDREN; do wait "$p"; done
+  CHILDREN=
+  stop_load
+  join_series
+  for d in $RUNS; do remove_run "$d"; done
+  RUNS=
+fi
 
 if [ "$NOTESTS" != 0 ]; then cat "$LOG"; echo "RESULT none: --no-tests, no test ran" | tee -a "$LOG"; exit 0; fi
 summarize "$LOG" > "$LOG.verdict"
 vrc=$?
-cat "$LOG.verdict" | tee -a "$LOG"
+{
+  sed '$d' "$LOG.verdict"
+  if [ -n "$CANDIDATE" ]; then
+    verdict=FAIL
+    [ "$vrc" != 0 ] || verdict=PASS
+    echo "the_release_test_set_stays_green_over_twenty_repeats_on_two_busy_cpus: $verdict"
+  fi
+  tail -n 1 "$LOG.verdict"
+} | tee -a "$LOG"
 rm -f "$LOG.verdict"
 exit "$vrc"

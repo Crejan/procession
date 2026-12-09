@@ -743,6 +743,8 @@ mod tests {
             return;
         }
         let mut s = Session::spawn(sh("printf 'partial'; sleep 30")).unwrap();
+        // The child has written before the short wait begins: how long it takes to start is the machine's.
+        assert!(Session::wait_ready(s.fd().unwrap(), SECONDS, false).unwrap());
         let started = Instant::now();
         let e = s.read_until("never", Duration::from_millis(500)).unwrap_err();
         assert_eq!(e, ReadError::Timeout { shown: "partial".into() });

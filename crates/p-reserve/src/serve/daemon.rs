@@ -1301,7 +1301,9 @@ mod tests {
     use crate::owner::YES_LASTS;
     use crate::owner::fake::Person;
 
-    const WAIT: Duration = Duration::from_secs(10);
+    /// How long a test waits for an event of the daemon, writes to disk included, before it gives up: a guard, not a
+    /// measure.
+    const WAIT: Duration = Duration::from_secs(60);
 
     /// A runner that stays in the engine until the test lets it out: `entered` says the engine was started, `go`
     /// ends it with a summary (`Ok`) or a failure (`Err`).

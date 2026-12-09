@@ -163,7 +163,8 @@ fn stop(rig: &Rig) {
 }
 
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(15);
+    // A guard, not a measure: room for a busy machine.
+    let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end {
         if f() {
             return;
@@ -485,7 +486,7 @@ fn a_question_whose_asker_has_gone_closes_and_makes_nothing() {
 fn say(stream: &mut UnixStream, name: &str, args: &Value) -> Value {
     let line = json!({"schema_version": 1, "type": "command", "ref": "1", "name": name, "args": args});
     stream.write_all(format!("{line}\n").as_bytes()).expect("write");
-    stream.set_read_timeout(Some(Duration::from_secs(15))).expect("timeout");
+    stream.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
     let mut reply = String::new();
     BufReader::new(&*stream).read_line(&mut reply).expect("a line within 15 s");
     serde_json::from_str(&reply).expect("json")
@@ -534,7 +535,7 @@ fn a_setup_as_a_job_goes_on_without_its_connection_reports_progress_and_is_cance
     // A front end that listens.
     let mut subscriber = connect(&rig);
     assert_eq!(say(&mut subscriber, "events.subscribe", &json!({}))["result"], "ok");
-    subscriber.set_read_timeout(Some(Duration::from_secs(15))).expect("timeout");
+    subscriber.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
     let mut listener = Events(BufReader::new(subscriber));
     // Another that asks for the setup as a job and leaves.
     let mut asker = connect(&rig);
