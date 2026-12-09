@@ -703,7 +703,9 @@ specifications:
     them on any address, TLS 1.3 only, without a client certificate: who
     calls is the signed call and nothing else. It reads the two files
     again every 60 seconds, so a renewal needs no restart; a pair that is
-    refused is logged and the one in use kept.
+    refused is not used and the one in use is kept. A refused reading is
+    made again 5 seconds later and only that one is logged: a replacement
+    is two writes, and a reading between them meets two halves.
   - **A service does not judge whether its own certificate is in its
     time.** It accepts a pair when the key matches the certificate; an
     expired certificate is refused by the signer, and the agent is told

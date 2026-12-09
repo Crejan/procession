@@ -6,6 +6,7 @@
 //! at the end over a real TCP listener (`PACT_REQUIRE_TCP=1` makes a skip a failure).
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::sync::atomic::AtomicUsize;
 use std::time::SystemTime;
 
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, SanType};
@@ -73,9 +74,13 @@ impl Files {
         self.dir.path().join("host.key")
     }
 
+    /// Writes beside and renames: a listener that reads meanwhile sees the old file or the new one, never one that is
+    /// empty or has the wrong mode.
     fn put(&self, path: &Path, text: &str, mode: u32) {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let beside = PathBuf::from(format!("{}.beside", path.display()));
+        std::fs::write(&beside, text).unwrap();
+        std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::rename(&beside, path).unwrap();
     }
 
     fn write(&self, pair: &Pair) {
@@ -401,11 +406,19 @@ fn a_new_valid_pair_is_used_for_new_connections_and_a_bad_one_is_logged_once_and
     let on = listen(&rt, service, Arc::clone(&tls), Limits::default());
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = Arc::clone(&lines);
-    // Read again every 50 ms here (60 s in production).
+    // Read again every 50 ms here (60 s in production), and no wait before the second reading of a refused pair; the
+    // counter says how often a reading was refused.
+    let refused_readings = Arc::new(AtomicUsize::new(0));
     rt.spawn({
         let tls = Arc::clone(&tls);
+        let counter = Arc::clone(&refused_readings);
         async move {
-            tls.keep_fresh(Duration::from_millis(50), move |line| sink.lock().unwrap().push(line.to_owned())).await
+            let settle = move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            };
+            let note = move |line: &str| sink.lock().unwrap().push(line.to_owned());
+            tls.keep_fresh_settling(Duration::from_millis(50), settle, note).await
         }
     });
     // A client of its own for every connection: one that kept its session would resume it, and a resumed handshake does not
@@ -430,15 +443,18 @@ fn a_new_valid_pair_is_used_for_new_connections_and_a_bad_one_is_logged_once_and
     let after = leaf(false);
     assert_ne!(before, after, "new connections see the new certificate");
     // A bad one (a key that is not the certificate's) is refused, said once, and the old pair is kept: this is a pair
-    // rustls refuses, however many times the files are read while it stays. (Writing a pair is two files, so a reading in
-    // between can refuse a half-written one and say so: the count starts from what was said before the bad key.)
+    // rustls refuses, however many times the files are read while it stays. (The two files of the pair before were renamed
+    // one after the other, and here nothing waits before the second reading, so that replacement may have been said too:
+    // the count starts from what was said before the bad key.)
     let refused =
         |lines: &Mutex<Vec<String>>| lines.lock().unwrap().iter().filter(|l| l.contains("was refused")).count();
     let before_bad = refused(&lines);
     files.put(&files.key(), &first.key_pem, 0o600);
     let sink = Arc::clone(&lines);
     wait("the refusal is logged", Box::new(move || refused(&sink) > before_bad));
-    std::thread::sleep(Duration::from_millis(400));
+    let read_so_far = refused_readings.load(Ordering::SeqCst);
+    let counter = Arc::clone(&refused_readings);
+    wait("it is read again, and again", Box::new(move || counter.load(Ordering::SeqCst) >= read_so_far + 3));
     assert_eq!(refused(&lines), before_bad + 1, "said once, not at every reading: {:?}", lines.lock().unwrap());
     assert!(lines.lock().unwrap().iter().any(|l| l.contains("tls_key") && l.contains("the old pair is kept")));
     assert_eq!(leaf(false), after, "the old pair is kept");
@@ -450,6 +466,40 @@ fn a_new_valid_pair_is_used_for_new_connections_and_a_bad_one_is_logged_once_and
         Box::new(move || sink.lock().unwrap().iter().filter(|l| l.contains("a new pair")).count() >= 2),
     );
     assert_eq!(leaf(false), before);
+}
+
+#[test]
+fn a_pair_caught_between_its_two_writes_is_read_again_and_not_called_refused() {
+    let authority = Authority::new();
+    let (old, new) = (authority.issue(false), authority.issue(false));
+    let files = Arc::new(Files::new(&old));
+    let tls = Arc::new(TlsServer::load(&files.tls()).unwrap());
+    // The first of the two writes: the certificate is the new pair's, the key still the old one's.
+    files.put(&files.cert(), &new.cert_pem, 0o644);
+    let rt = runtime();
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (said, said_rx) = std::sync::mpsc::channel();
+    rt.spawn({
+        let (tls, files, sink) = (Arc::clone(&tls), Arc::clone(&files), Arc::clone(&lines));
+        async move {
+            // The second write comes while the listener waits to read again.
+            let settle = move || {
+                files.put(&files.key(), &new.key_pem, 0o600);
+                std::future::ready(())
+            };
+            let note = move |line: &str| {
+                sink.lock().unwrap().push(line.to_owned());
+                let _ = said.send(());
+            };
+            tls.keep_fresh_settling(Duration::from_millis(10), settle, note).await
+        }
+    });
+    said_rx.recv_timeout(Duration::from_secs(20)).expect("the listener says what it did");
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["tls: the certificate and key on disk are a new pair, now used for new connections"]
+    );
+    assert_eq!(tls.reload(), Ok(false), "the new pair is the one in use");
 }
 
 #[test]

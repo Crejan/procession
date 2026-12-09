@@ -12,7 +12,9 @@
 //! TLS 1.3 only, no client certificate (the caller's identity is the signed call and nothing else), no ALPN.
 //!
 //! A pair that `rustls` refuses: at the start the start is refused, the message naming the member (`tls_cert` or `tls_key`);
-//! at a reload it is logged and the old pair is kept.
+//! at a reload the old pair is kept, the files are read once more [`SETTLE`] later, and what is refused then is logged.
+//! A replacement is two writes: a reading between them meets the certificate of one pair with the key of the other, or a
+//! file that is being written, and that state is over before anyone could act on a line about it.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,9 @@ use tokio_rustls::TlsAcceptor;
 
 /// How often both files are read again (the broker's rule for its own certificate).
 pub const RELOAD_EVERY: Duration = Duration::from_secs(60);
+
+/// How long a refused reading waits for the one that counts: long enough for the second write of a replacement.
+pub const SETTLE: Duration = Duration::from_secs(5);
 
 /// A certificate file and a key file are at most this large.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
@@ -172,9 +177,27 @@ impl TlsServer {
         Ok(changed)
     }
 
-    /// Reads the files again every `every`, until the future is dropped; `note` gets a line when a new pair is in use and a
-    /// line when a pair is refused (the same refusal again is not said again until it changes).
+    /// Reads both files again on a blocking thread; `None` if that thread did not end.
+    async fn reload_off_the_runtime(self: &Arc<Self>) -> Option<Result<bool, TlsError>> {
+        let server = Arc::clone(self);
+        tokio::task::spawn_blocking(move || server.reload()).await.ok()
+    }
+
+    /// Reads the files again every `every`, until the future is dropped; a refused reading is made once more [`SETTLE`]
+    /// later. `note` gets a line when a new pair is in use and a line when a pair is still refused then (the same refusal
+    /// again is not said again until it changes).
     pub async fn keep_fresh(self: &Arc<Self>, every: Duration, note: impl Fn(&str) + Send + Sync) {
+        self.keep_fresh_settling(every, || tokio::time::sleep(SETTLE), note).await;
+    }
+
+    /// [`TlsServer::keep_fresh`] with the wait before the second reading given by the caller, so that a test can finish a
+    /// replacement inside it.
+    pub(crate) async fn keep_fresh_settling<W: Future<Output = ()> + Send>(
+        self: &Arc<Self>,
+        every: Duration,
+        settle: impl Fn() -> W + Send + Sync,
+        note: impl Fn(&str) + Send + Sync,
+    ) {
         let mut last_refusal: Option<String> = None;
         let mut interval = tokio::time::interval(every);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -182,22 +205,25 @@ impl TlsServer {
         interval.tick().await;
         loop {
             interval.tick().await;
-            let server = Arc::clone(self);
-            let result = tokio::task::spawn_blocking(move || server.reload()).await;
+            let mut result = self.reload_off_the_runtime().await;
+            if matches!(result, Some(Err(_))) {
+                settle().await;
+                result = self.reload_off_the_runtime().await;
+            }
             match result {
-                Ok(Ok(true)) => {
+                Some(Ok(true)) => {
                     last_refusal = None;
                     note("tls: the certificate and key on disk are a new pair, now used for new connections");
                 }
-                Ok(Ok(false)) => last_refusal = None,
-                Ok(Err(e)) => {
+                Some(Ok(false)) => last_refusal = None,
+                Some(Err(e)) => {
                     let line = format!("tls: the pair on disk was refused ({e}); the old pair is kept");
                     if last_refusal.as_deref() != Some(line.as_str()) {
                         note(&line);
                         last_refusal = Some(line);
                     }
                 }
-                Err(_) => {}
+                None => {}
             }
         }
     }
