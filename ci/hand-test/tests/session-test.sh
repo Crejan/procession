@@ -37,6 +37,7 @@ echo one > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
 echo one > "$REPO/crates/p-ledge/mac/src/Holder.swift"
 echo one > "$REPO/crates/p-ledge/mac/Makefile"
 echo one > "$REPO/crates/p-ledge/src/backup.rs"
+echo one > "$REPO/crates/p-ledge/src/agents.rs"
 echo one > "$REPO/crates/p-ledge/src/control_rules.rs"
 echo one > "$REPO/crates/p-reserve-core/src/sftp.rs"
 echo one > "$REPO/ci/package/package.sh"
@@ -80,7 +81,9 @@ case $me in
     printf 'commit of this checkout: %s\nbundle: b; person noa, site lab, broker x, vpn 0, backup 1\nmac_backup_key_is_the_enrolled_bound_key: so\nbound_key_not_on_agent_sock: so\n== result\n%s\n' "$head" "$good" > "$R/setup-$stamp.log" ;;
   run)
     [ "$undo" = 0 ] || exit 0
-    printf 'commit of the run (HEAD): %s\n== result\n  | P24: as expected\n  | P28: as expected\n  | P29: as expected\ndifferences: 0\n' "$head" > "$R/installed-approval-$stamp.log" ;;
+    { printf 'commit of the run (HEAD): %s\n== result\n' "$head"
+      for n in $(echo "$steps" | tr ',' ' '); do echo "  | P$n: as expected"; done
+      echo "differences: 0"; } > "$R/installed-approval-$stamp.log" ;;
   window)
     { printf '+ git -C x rev-parse HEAD\n%s\n== summary, step by step\n1: as expected\n' "$head"
       for n in $(echo "$steps" | tr ',' ' '); do echo "$n: as expected"; done; } > "$R/window-$stamp.log" ;;
@@ -219,7 +222,7 @@ check "what needs nobody, then the person's block in the designer's order, then 
   'order "cargo build -p p-ledge --example dialog-ask" "make -C" "pty " "identity --phase build" "control --phase build" \
     "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "package --phase app" \
     "setup --tag release-test --bundle" \
-    "run --installed" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "app --phase look" "identity --phase check" "control --phase check" \
+    "run --installed --steps 24,28,29,30a" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "app --phase look" "identity --phase check" "control --phase check" \
     "sweep args=0"'
 check "pledge's app is built and checked while nobody is needed" 'order "app --phase build" "sudo -v" "app --phase look"'
 check "no part is given a commit it would find itself" '! grep -E "^(setup|window|run|package) .*--commit" "$CALLS"'
@@ -335,6 +338,22 @@ commit frame
 session "$T/yes" --list
 check "a changed frame of the app owes its two properties and no other of the app's code" \
   'grep -q "owed     pledge.s app compiles on a Mac" "$T/out" && grep -q "owed     pledge.s app as a person" "$T/out" && grep -q "covered  who a program is" "$T/out"'
+
+# -- the withdrawal while a request waits: its step alone where its code alone changed ------------------------------------------
+fresh
+session "$T/yes"
+echo two > "$REPO/crates/p-ledge/src/agents.rs"
+commit agents
+session "$T/yes" --list
+check "a changed withdrawal owes its step and not the approval's, and says what the sweep shows" \
+  'grep -q "owed     nothing_is_approved_after_a_withdrawal.*step probe-broker on Linux" "$T/out" && grep -q "covered  the window and the system" "$T/out" \
+    && grep -q "a withdrawal while a request waits, with its keys 3" "$T/out" || { cat "$T/out"; false; }'
+session "$T/yes"
+check "the session runs that step alone against the installed package, with no window and no setup" \
+  '[ "$RC" = 0 ] && order "package --phase install" "run --installed --steps 30a" "package --phase remove" && ! ran window setup \
+    || { cat "$T/out" "$CALLS"; false; }'
+session "$T/yes" --list
+check "and its record covers it" 'grep -q "covered  nothing_is_approved_after_a_withdrawal" "$T/out" || { cat "$T/out"; false; }'
 
 # -- keys that stay keep the package ------------------------------------------------------------------------------------------------
 fresh
@@ -467,7 +486,7 @@ rm -rf "${T:?}/tmp/preserve-helper-hand-test" "${T:?}/tmp/preserve-sftp-hand-tes
 has_option() { grep -qE "^ +$2\)" "$ROOT/$1"; }
 PL=crates/p-ledge/mac/hand-test PR=crates/p-reserve/mac/hand-test
 for pair in "$PL/package-run.sh --phase --tag --package --team --holder-profile --undo" "$PL/setup-run.sh --tag --bundle --undo" \
-  "$PL/run.sh --installed --undo" "$PL/window-run.sh --steps --target-dir --undo" "$PL/identity-run.sh --phase --identity --target-dir --undo" \
+  "$PL/run.sh --installed --steps --undo" "$PL/window-run.sh --steps --target-dir --undo" "$PL/identity-run.sh --phase --identity --target-dir --undo" \
   "$PL/control-run.sh --phase --identity --target-dir --undo" "ci/hand-test/pty-check.sh --undo" \
   "$PL/bound-run.sh --team --identity --target-dir --log --undo" "$PL/app-run.sh --phase --target-dir --undo" \
   "$PR/helper-run.sh --commit --team --identity --target-dir --log --undo" "$PR/sftp-run.sh --commit --target-dir --log --undo" \

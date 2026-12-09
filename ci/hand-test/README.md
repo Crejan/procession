@@ -51,6 +51,30 @@ work directory of a hand script is left on the Mac, a line for each follows it,
 parts' own records stay beside it, since the next session measures against them.
 The VPN profiles are not part of it: they are shown at a site's first dial.
 
+### A withdrawal while a request waits
+
+The property `nothing_is_approved_after_a_withdrawal_a_block_or_the_delegations_end`
+is shown in three places, and a person is asked only for the last:
+
+- **The guest**, with the real programs: the sweep's step `probe-broker`, on
+  Linux (`crates/p-robe/tests/stage2_broker.rs`). The real `page`, `pledge serve`
+  and probe's service; a request waits in pledge's dialog, passed on by the broker
+  or on `service.sock`; the person withdraws the delegation
+  (`pledge agents withdraw`), or an administrator blocks the delegation key
+  (`page block --key`). The dialog closes, the service hears refused, nothing is
+  run or approved.
+- **p-ledge's own tests**, in the workspace test round: a withdrawal or a block
+  that arrives between pledge's checks and its signature.
+- **A person at a Mac**: step 30a of the first approval
+  (`crates/p-ledge/doc/first-approval-on-a-mac.md`), that the window and the
+  system's prompt leave the screen at a withdrawal. The script withdraws, and
+  asks one question. It adds about 1 minute to the approval, or takes about 3
+  where it alone is owed and the run's keys are made for it (estimates for the
+  person; the script's own part of that run takes 15 s against stand-ins).
+
+No test lets a delegation reach its end while a request waits. A request under an
+ended delegation is refused when it arrives (p-ledge's tests).
+
 ### The full sweep
 
 The session runs `sh ci/sweep/sweep.sh` on the candidate's checkout, with

@@ -5,10 +5,10 @@
 # holds each to the row of its step. The operator's, on a Mac, in a terminal of the logged-in session, from
 # crates/p-ledge/mac:
 #   sh hand-test/run.sh
-#   sh hand-test/run.sh --installed       steps 24, 28 and 29 of the first approval alone, against the installed package
+#   sh hand-test/run.sh --installed       steps 24, 28, 29 and 30a of the first approval alone, against the installed package
 #   sh hand-test/run.sh --undo
 #   sh hand-test/run.sh --check-pages     (on any machine; runs nothing of the test)
-# Neither takes a value: the commit is the checkout's own, and what else the whole run needs it finds or asks. With the
+# None takes a value: the commit is the checkout's own, and what else the whole run needs it finds or asks. With the
 # package of the release installed, --installed needs no identity, signs nothing, builds only ask-pledge, installs
 # nothing, and uses pledge, its key holder and its dialog as the package put them. The keys it makes there lie in the
 # person's own group of the keychain: it retires those and no other.
@@ -27,9 +27,9 @@ PAGE_P=$MAC/../doc/first-approval-on-a-mac.md
 . "$HERE/found.sh" || exit 2
 
 PLAN_H="0 0a 1 1a 2 3 4 5 6 7 8 A B C D E F G H I J K 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 44 45 46"
-PLAN_P="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37"
+PLAN_P="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 30a 31 32 33 34 35 36 37"
 # The steps of the first approval that --installed runs, and the headings of its two blocks.
-PLAN_INSTALLED="24 28 29"
+PLAN_INSTALLED="24 28 29 30a"
 HEADING_VALUES='### The values against the installed package'
 HEADING_SERVICE='### The stand-in service against the installed package'
 # The sh blocks of the pages that the run reads, each under its heading.
@@ -293,6 +293,11 @@ P29.installed pkill -f libexec/pledge/pledge-dialog
 P29.says refused: unavailable
 P29.ended pledge: the dialog program ended without an answer
 P30.run sleep 5; ask_pledge --rating internal --deadline 60
+P30a.list $P agents list --state-dir $R/state --socket-dir $R/run
+P30a.run ask_pledge --rating internal --deadline 90
+P30a.submitted submitted:
+P30a.withdraw $P agents withdraw SHA256:... --state-dir $R/state --socket-dir $R/run
+P30a.says refused: delegation-withdrawn
 P31.run $P history --verify --state-dir $R/state --socket-dir $R/run
 P31.created event key-created
 P31.issued delegation-issued
@@ -394,8 +399,9 @@ usage() {
 usage, from crates/p-ledge/mac:
   sh hand-test/run.sh
       the first signed run, then the first approval on a Mac
-  sh hand-test/run.sh --installed
-      steps 24, 28 and 29 of the first approval alone, against the installed package's pledge, key holder and dialog
+  sh hand-test/run.sh --installed [--steps LIST]
+      steps 24, 28, 29 and 30a of the first approval alone, against the installed package's pledge, key holder and
+      dialog; with --steps those of them named, with commas between
   sh hand-test/run.sh --undo
       removes what an earlier run left, and says what is still there
   sh hand-test/run.sh --check-pages
@@ -412,7 +418,7 @@ USAGE
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
-MODE=run COMMIT=''
+MODE=run COMMIT='' STEPS=''
 # The owner's values, taken out of the environment: make would read CALLER_ID and PROFILE there, and steps 0 and 0a
 # run make without them.
 for name in TEAM IDENTITY CALLER_ID PROFILE; do
@@ -428,12 +434,23 @@ while [ "$#" -gt 0 ]; do
     --caller-id) [ "$#" -ge 2 ] || refuse "--caller-id needs an identifier"; CALLER_ID=$2; shift 2 ;;
     --profile) [ "$#" -ge 2 ] || refuse "--profile needs a path"; PROFILE=$2; shift 2 ;;
     --installed) MODE=installed; shift ;;
+    --steps) [ "$#" -ge 2 ] || refuse "--steps needs the steps, with commas between"; STEPS=$2; shift 2 ;;
     --undo) MODE=undo; shift ;;
     --check-pages) check_pages ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; refuse "an argument this script does not have: $1" ;;
   esac
 done
+if [ -n "$STEPS" ]; then
+  [ "$MODE" = installed ] || refuse "--steps goes with --installed"
+  chosen=''
+  for id in $PLAN_INSTALLED; do
+    case ",$STEPS," in *",$id,"*) chosen="${chosen:+$chosen }$id" ;; esac
+  done
+  [ "$(printf '%s' "$chosen" | tr ' ' ',')" = "$STEPS" ] \
+    || refuse "--steps takes steps of $(printf '%s' "$PLAN_INSTALLED" | tr ' ' ','), in that order: $STEPS"
+  PLAN_INSTALLED=$chosen
+fi
 if [ -n "$COMMIT" ]; then
   case "$COMMIT" in *[!0-9a-f]*) refuse "--commit takes a commit's hash: $COMMIT" ;; esac
   [ "${#COMMIT}" -ge 7 ] || refuse "--commit takes at least seven digits of the hash"
@@ -1319,6 +1336,26 @@ s_P30() {
   see "the tool said: $(said)"
   tell "was the window up behind the lock, and when did the prompt come?"
 }
+# The request waits, and the script withdraws its delegation while the window and the prompt are up. After the other
+# steps: nothing under that delegation is approved any more.
+s_P30a() {
+  say "Step 30a: a window and the system's prompt come. 10 seconds after the request the script withdraws the delegation."
+  say "Watch whether the window and the prompt then go away by themselves."
+  ready "Touch nothing and click nothing."
+  run "$(w P30a.list)"
+  delegation=$(awk '$1 == "active" { print $2; exit }' "$WORK/out")
+  [ -n "$delegation" ] || { differ "no active delegation: $(said)"; return; }
+  beside "$(w P30a.run)"
+  await "$WORK/beside.out" "$(w P30a.submitted)" 30 "$WORK/beside.rc" || see "the tool did not say $(w P30a.submitted) within 30 s"
+  sleep 10
+  [ ! -s "$WORK/beside.rc" ] || differ "the request ended before the delegation was withdrawn"
+  run "$(w P30a.withdraw | sed "s|SHA256:\.\.\.|$delegation|")"
+  expect_silent
+  ended 100
+  expect "$(w P30a.says)"
+  serve_show
+  was "the window and the prompt went away by themselves 10 seconds after they came, without a touch."
+}
 s_P31() {
   run "$(w P31.run)"
   expect_count 3 "$(w P31.created)"
@@ -1547,7 +1584,7 @@ note_made() {
   save
 }
 
-# What steps 24, 28 and 29 need, made as steps 16 to 18, 21 and 22 make it. None of those is owed: a failure stops the
+# What the steps against the installed package need, made as steps 16 to 18, 21 and 22 make it. None of those is owed: a failure stops the
 # run, and nothing is asked about them.
 prepare() {
   say ""
@@ -1840,7 +1877,7 @@ names() {
 trap interrupted HUP INT TERM
 trap at_exit EXIT
 
-if [ "$KIND" = installed ]; then say "pledge on a Mac: steps 24, 28 and 29 of the first approval against the installed package ($MODE)"
+if [ "$KIND" = installed ]; then say "pledge on a Mac: steps of the first approval against the installed package ($MODE)"
 else say "pledge on a Mac: the first signed run of the key holder and the first approval ($MODE)"
 fi
 say "date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"

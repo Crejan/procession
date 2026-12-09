@@ -121,7 +121,7 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list
 # of a person's property: a change of theirs asks for no new run of a person. The sweep, which tests the scripts and needs
 # nobody, is owed after a change of any file but a `.md`.
-PROPERTIES_1="holder package setup backup approval look answers reads identity control pty swift pledgeappbuild pledgeapp appadmitted preserveappadmitted"
+PROPERTIES_1="holder package setup backup approval withdrawn look answers reads identity control pty swift pledgeappbuild pledgeapp appadmitted preserveappadmitted"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
 FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess refusals relay xpctarget form"
 PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
@@ -133,6 +133,7 @@ title_of() {
     setup) echo "a person's setup against the installed package" ;;
     backup) echo "preserve's bound key, made at setup and named to the site" ;;
     approval) echo "the window and the system's prompt in a request (steps 24, 28, 29)" ;;
+    withdrawn) echo "nothing_is_approved_after_a_withdrawal_a_block_or_the_delegations_end, on the screen (step 30a; the refusal itself the guest shows, the sweep's step probe-broker on Linux)" ;;
     look) echo "the window as a person sees it (window steps 3, 6)" ;;
     answers) echo "the window's own endings (window steps 4, 5, 7)" ;;
     reads) echo "what pledge makes of each button (window steps 8 to 12)" ;;
@@ -190,6 +191,8 @@ paths_of() {
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
     backup) echo "$s/backup.rs $s/bound_service.rs $s/enrolment.rs $s/setup.rs $s/own_keys.rs" ;;
     approval) echo "$s/approvals.rs $asking $l/mac/src $l/mac/dialog :(exclude)$l/mac/dialog/scripted" ;;
+    # A waiting request's window and prompt go. A block closes them the same way: pledge's side of it the sweep shows.
+    withdrawn) echo "$s/approvals.rs $s/agents.rs $asking $l/mac/src $l/mac/dialog :(exclude)$l/mac/dialog/scripted" ;;
     look|answers) echo "$window" ;;
     reads) echo "$window $s/dialog.rs $s/dialog_process.rs $l/examples/dialog-ask.rs" ;;
     identity) echo "$s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $l/examples/program-identity.rs" ;;
@@ -220,6 +223,7 @@ needs_of() {
     setup) echo "setup every -" ;;
     backup) echo "setup backup -" ;;
     approval) printf 'installed-approval,first-approval step %s\n' P24 P28 P29 ;;
+    withdrawn) echo "installed-approval,first-approval step P30a" ;;
     look) printf 'window step %s\n' 3 6 ;;
     answers) printf 'window step %s\n' 4 5 7 ;;
     reads) printf 'window step %s\n' 8 9 10 11 12 ;;
@@ -329,11 +333,14 @@ measure_all() {
 
 # plan: what the session runs for what is owed, and the minutes a person is needed (estimates).
 plan() {
-  SETUP=0 APPROVAL=0 HELPER=0 BOUND=0 NEED_PKG=0 SIGNS=0 WINDOW_STEPS='' MINUTES=0 PARTS='' FIRST_OWED=''
+  SETUP=0 APPROVAL=0 APPROVAL_STEPS='' HELPER=0 BOUND=0 NEED_PKG=0 SIGNS=0 WINDOW_STEPS='' MINUTES=0 PARTS='' FIRST_OWED=''
   for p in $FIRST_BACKUP; do ! owed "$p" || FIRST_OWED="${FIRST_OWED:+$FIRST_OWED,}$p"; done
   if owed setup || owed backup || owed agentsock; then SETUP=1; fi
   if owed service; then BOUND=1; fi
-  if owed approval; then APPROVAL=1; fi
+  # The steps of the first approval that run against the installed package: those of what is owed.
+  ! owed approval || APPROVAL_STEPS=24,28,29
+  ! owed withdrawn || APPROVAL_STEPS=${APPROVAL_STEPS:+$APPROVAL_STEPS,}30a
+  [ -z "$APPROVAL_STEPS" ] || APPROVAL=1
   if owed helper; then HELPER=1; fi
   if owed look; then WINDOW_STEPS="3,6"; fi
   if owed answers; then WINDOW_STEPS="$WINDOW_STEPS,4,5,7"; fi
@@ -345,7 +352,11 @@ plan() {
   [ "$NEED_PKG" = 0 ] || add "sudo for the package" 1
   [ "$SIGNS" = 0 ] || add "signing (if the keychain asks)" 1
   [ "$SETUP" = 0 ] || add "the setup" 6
-  [ "$APPROVAL" = 0 ] || add "the approval" 5
+  ! owed approval || add "the approval" 5
+  # Alone it needs the run's keys and delegation too, which the approval makes anyway.
+  if owed withdrawn; then
+    if owed approval; then add "a withdrawal while a request waits" 1; else add "a withdrawal while a request waits, with its keys" 3; fi
+  fi
   ! owed look || add "two looks at the window" 2
   ! owed answers || add "the window's endings" 1
   ! owed reads || add "the window's buttons" 3
@@ -976,7 +987,7 @@ if [ "$MINUTES" != 0 ]; then
   fi
   if [ "$APPROVAL_OK" = 1 ]; then
     if [ "$INSTALLED" = 1 ]; then
-      part "the approval" installed-approval sh "$PLEDGE_HAND/run.sh" --installed
+      part "the approval" installed-approval sh "$PLEDGE_HAND/run.sh" --installed --steps "$APPROVAL_STEPS"
       if [ -e "$RECORDS/installed-approval.state" ]; then part "the approval: undo" installed-approval sh "$PLEDGE_HAND/run.sh" --undo; fi
     else
       not_run "the approval" "the package is not installed"

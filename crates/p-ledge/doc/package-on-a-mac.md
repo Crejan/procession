@@ -49,7 +49,7 @@ found, it asks for its path. It stops where tracked files of the checkout are
 changed.
 
 **In five parts,** so that other checks run while the package is installed
-([`setup-on-a-mac.md`](setup-on-a-mac.md), and steps 24, 28 and 29 of
+([`setup-on-a-mac.md`](setup-on-a-mac.md), and steps 24, 28, 29 and 30a of
 [`first-approval-on-a-mac.md`](first-approval-on-a-mac.md)):
 
 ```

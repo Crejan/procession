@@ -155,13 +155,14 @@ sh crates/p-ledge/mac/hand-test/run.sh
 
 The steps below are also the way by hand, in zsh.
 
-## Steps 24, 28 and 29 alone, against the installed package
+## Steps 24, 28, 29 and 30a alone, against the installed package
 
-The same three steps with the `pledge`, the key holder and the dialog program
+The same four steps with the `pledge`, the key holder and the dialog program
 that the release's package installed
 ([`package-on-a-mac.md`](package-on-a-mac.md), its parts `install` and
 `checks`), for a change in how pledge runs its dialog program or speaks to the
-holder. From the root of the checkout of the release's commit:
+holder, and for step 30a in what a withdrawal does to a request that waits. From
+the root of the checkout of the release's commit:
 
 ```
 sh crates/p-ledge/mac/hand-test/run.sh --installed
@@ -171,7 +172,7 @@ sh crates/p-ledge/mac/hand-test/run.sh --installed
   `ask-pledge` alone. It stops before anything is made where the package is not
   installed, its services are not loaded, the installed pledge is not built from
   the checkout's commit, or a window of pledge is open.
-- **It makes what the three steps need** as steps 16 to 18, 21 and 22 do, in a
+- **It makes what the steps need** as steps 16 to 18, 21 and 22 do, in a
   state directory and a socket directory of its own: three keys (a touch each)
   and a delegation (`Go on to the touch`, then a touch). Nothing is asked about
   these.
@@ -181,8 +182,10 @@ sh crates/p-ledge/mac/hand-test/run.sh --installed
 - **What is left** it says as `STILL THERE`; then
   `sh crates/p-ledge/mac/hand-test/run.sh --undo`. The record is
   `$HOME/procession-archives/hand-checks/installed-approval-<UTC time>.log`.
-- The person is needed for about five minutes (an estimate; not measured on a
-  Mac).
+- **`--steps`** runs only those named, as the hand session does for what it owes:
+  `--steps 30a`, or `--steps 24,28,29`.
+- The person is needed for about six minutes, three for step 30a alone
+  (estimates; not measured on a Mac).
 
 Its values, and its stand-in service and `config.json`, which names neither a
 holder nor a dialog program since the package's `pledge` has both built in:
@@ -321,6 +324,7 @@ ask_pledge() { $A --socket $R/run/service.sock --bundle $R/bundle --service-key 
 | 28 | `ask_pledge --rating internal --deadline 20`, touch nothing | after 20 seconds the window and the prompt go away by themselves; `expired` |
 | 29 | `ask_pledge --rating internal --deadline 60`, and with the window and the prompt up, in a third terminal `pkill -f pledge-first-approval/pledge-dialog` (against the installed package `pkill -f libexec/pledge/pledge-dialog`); touch nothing | the window is gone, and the prompt goes away at once without a touch; the tool says `refused: unavailable`; the first terminal says `pledge: the dialog program ended without an answer`. **Stop** if the prompt stays: a touch could then approve what no window shows |
 | 30 | **to see:** `sleep 5; ask_pledge --rating internal --deadline 60`, lock the screen at once (Control-Command-Q), unlock after 15 seconds, touch | what the rules intend: nothing is refused for a locked screen, the prompt is asked again at the latest 5 seconds after the unlock, and the touch gives `approved`. Write down what the tool says, and whether the window was up behind the lock |
+| 30a | `ask_pledge --rating internal --deadline 90`, and with the window and the prompt up, in a third terminal `$P agents list --state-dir $R/state --socket-dir $R/run` for the active delegation, then `$P agents withdraw SHA256:... --state-dir $R/state --socket-dir $R/run`; touch nothing | the tool says `submitted:` and waits; at the withdrawal the window and the prompt go away by themselves; the tool says `refused: delegation-withdrawn`. After the other steps, since nothing under that delegation is approved any more |
 | 31 | `$P history --verify --state-dir $R/state --socket-dir $R/run` | three `event key-created`, the delegation (`delegation-issued`), then for each step from 23 on a line `request` with `approved`, `declined`, `expired` or `refused (unavailable)`, and before each that was asked a line `received`. The approved ones of mode `ask` name `key=confirmed`, the one of step 23 `key=automatic`; the line of step 29 has `why=the request's dialog could not be shown or broke: nothing is approved without it`. At the end `pledge: the record verified:`; no line `the record breaks` |
 
 ## Undo

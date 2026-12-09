@@ -6,13 +6,21 @@
 #                                          round over the workspace, the p-reserve engine tests, the checks of mac/apps,
 #                                          clippy and the clippy sets below, the Linux check, the release's test part
 #                                          on an overlay root as a fresh account (overlay-run), ci/linux's tests, the
-#                                          tests of the Mac package's scripts and every flow test of a hand script. On a
-#                                          Mac the hand session at a release candidate runs it, last and with nobody
-#                                          (ci/hand-test/session.sh, which reads the line each step prints here)
+#                                          tests of the Mac package's scripts, every flow test of a hand script and, on
+#                                          Linux, p-robe's run against the real broker. On a Mac the hand session at a
+#                                          release candidate runs it, last and with nobody (ci/hand-test/session.sh,
+#                                          which reads the line each step prints here)
 #   sh ci/sweep/sweep.sh --since <commit>  the landing check: the format check and a workspace build, then tests, clippy
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
 #                                          docslint alone when only documentation changed
+#
+# The step probe-broker (p-robe's tests/stage2_broker.rs; Linux only; with --since where p-robe changed) runs the real
+# `page`, `pledge serve` and `pact` against probe's service over TCP and TLS: an approved and a declined call, and a
+# withdrawal or a blocked delegation key while a request waits. It needs p-robe's feature test-verbs, which the workspace
+# test round leaves off: with it the round would not test the table a release has. It runs last, since it builds `pledge`
+# and `pact` again for itself. It fails where no TCP port can be bound. Elsewhere than on Linux it does not run and says
+# nothing: it shows nothing of a Mac and has not run on one.
 #
 # With --since, the tests and clippy of a changed crate get the features the workspace test round gives that crate, also
 # those only another crate turns on: built alone it would leave out the tests behind them. The step features asks cargo
@@ -281,6 +289,12 @@ apps_run() {
   )
 }
 
+probe_broker() {
+  [ "$(uname -s)" = Linux ] || return 0
+  run probe-broker "$tests" env $strict PACT_REQUIRE_TCP=1 cargo test -p p-robe --offline --no-fail-fast \
+    --features test-verbs --test stage2_broker
+}
+
 overlay_run() {
   if [ "$(uname -s)" != Linux ]; then
     echo "overlay-run SKIPPED: it makes user namespaces, which this system ($(uname -s)) does not have"
@@ -386,6 +400,7 @@ if [ -z "$since" ]; then
   release_script_test
   package_mac_tests
   flow_tests ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh
+  probe_broker
 else
   git rev-parse --verify --quiet "$since^{commit}" > /dev/null || { echo "--since: $since is not a commit"; exit 2; }
   changed=
@@ -469,6 +484,7 @@ else
     [ -z "$hand_script" ] || case " $flows " in *" $session "*) ;; *) flows="$flows $session" ;; esac
     flow_tests $flows
     [ -z "$apps" ] || apps_checks
+    case "$changed " in *" p-robe "*) probe_broker ;; esac
     [ -z "$docs" ] || run docslint '' docslint check
   fi
 fi

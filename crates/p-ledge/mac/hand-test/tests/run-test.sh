@@ -1,7 +1,7 @@
 #!/bin/sh
 # The flow of run.sh --installed, and of how a whole run finds its values, against stand-ins for the installed pledge, its
 # key holder, ask-pledge, launchd, the keychain and the person's answers. It runs on any system with git, ssh-keygen and
-# perl; it takes about a minute and a half. The copy of the script it runs has the installed paths and the terminal under
+# perl; it takes about three minutes. The copy of the script it runs has the installed paths and the terminal under
 # the test's own directory. It shows nothing of macOS, of a window or a prompt, or of pledge: that is what the script is
 # for. It shows which steps run and what they need, that no key but the run's own is retired, and what is left.
 #   sh crates/p-ledge/mac/hand-test/tests/run-test.sh
@@ -101,7 +101,8 @@ echo "\$*" >> "$F/cargo.log"
 mkdir -p target/release/examples && cp "$T/ask-pledge" target/release/examples/ask-pledge
 echo "    Finished release"
 S
-# ask-pledge: step 24 waits for a touch (STUB_EARLY=1: its time is up at once), 28 expires, 29 waits for the window's end.
+# ask-pledge: step 24 waits for a touch (STUB_EARLY=1: its time is up at once), 28 expires, 29 waits for the window's end,
+# 30a for the withdrawal of the delegation.
 cat > "$T/ask-pledge" <<S
 #!/bin/sh
 case "\$*" in
@@ -113,6 +114,11 @@ case "\$*" in
   *"--deadline 60"*)
     n=0; while [ ! -e "$F/killed" ] && [ "\$n" -lt 300 ]; do sleep 0.1; n=\$((n + 1)); done
     echo "after 10.0 s: refused: unavailable"; exit 4 ;;
+  *"--deadline 90"*)
+    echo "submitted: hand check of probe on mac.example, rated internal"
+    n=0; while [ ! -e "$F/withdrawn" ] && [ "\$n" -lt 150 ]; do sleep 0.1; n=\$((n + 1)); done
+    [ -e "$F/withdrawn" ] || { echo "after 90.0 s: expired"; exit 4; }
+    echo "after 10.1 s: refused: delegation-withdrawn"; exit 4 ;;
 esac
 S
 chmod +x "$T/ask-pledge"
@@ -150,6 +156,9 @@ case "\$1 \$2" in
     echo "\$3" >> "$F/retired"
     grep -vF " \$3" "$F/holder" > "$F/holder.new"; mv "$F/holder.new" "$F/holder" ;;
   "agents start") echo "pledge: delegation SHA256:d valid until tomorrow" ;;
+  "agents list") echo "active    SHA256:d+/1  until tomorrow  groups [\\"admins\\"]" ;;
+  # STUB_NO_WITHDRAW=1: pledge says it withdrew and the request goes on waiting.
+  "agents withdraw") [ "\${STUB_NO_WITHDRAW:-0}" != 0 ] || echo "\$3" > "$F/withdrawn" ;;
 esac
 S
 chmod +x "$SYS/usr/local/bin/pledge"
@@ -175,8 +184,9 @@ steps() { sed -n 's/^== the first approval against the installed package, step /
 ALL_OWN="SHA256:run+automatic/1 SHA256:run+confirmed/1 SHA256:run+delegation/1 "
 
 fresh; go --installed; rc=$?
-check "steps 24, 28 and 29 alone, with no value: every step as expected, exit 0" \
-  'test "$rc" -eq 0 && test "$(steps)" = "24 28 29 " && grep -q "^differences: 0" "$T/out"'
+check "steps 24, 28, 29 and 30a alone, with no value: every step as expected, exit 0" \
+  'test "$rc" -eq 0 && test "$(steps)" = "24 28 29 30a " && grep -q "^differences: 0" "$T/out"'
+check "step 30a withdraws the delegation the list names" 'test "$(cat "$F/withdrawn")" = "SHA256:d+/1"'
 check "step 24 is asked about while the request waits, and the touch comes after" \
   'grep -q "^Now touch" "$T/out" && ! grep -q "ended before the questions" "$T/out"'
 check "nothing is signed or installed, and only ask-pledge is built" \
@@ -184,6 +194,17 @@ check "nothing is signed or installed, and only ask-pledge is built" \
 check "the window's program of the package is the one ended" 'grep -q "libexec/pledge/pledge-dialog" "$F/killed"'
 check "the three keys of the run are retired and the person's is not" 'test "$(retired)" = "$ALL_OWN" && persons_stays'
 check "nothing is left: no state, no directory, no pledge serve" '! test -e "$STATE" && no_directory && no_serve'
+
+fresh; started=$(date +%s); go --installed --steps 30a; rc=$?
+echo "step 30a alone, the script's part with its preparation and undo: $(($(date +%s) - started - 1)) s"
+check "step 30a alone: its keys are made and retired, and no other step runs" \
+  'test "$rc" -eq 0 && test "$(steps)" = "30a " && test "$(retired)" = "$ALL_OWN" && persons_stays && ! test -e "$F/killed" && ! test -e "$STATE"'
+fresh; STUB_NO_WITHDRAW=1 go --installed --steps 30a; rc=$?
+check "a request that goes on waiting after the withdrawal differs" \
+  'test "$rc" -eq 1 && grep -q "differs: expected \"refused: delegation-withdrawn\"" "$T/out" && ! test -e "$STATE"'
+fresh; go --installed --steps 30a,24; rc=$?
+check "a step list out of order is refused before anything is made" \
+  'test "$rc" -eq 2 && grep -q "steps takes steps of 24,28,29,30a" "$T/out" && ! grep -q run+ "$F/holder"'
 
 fresh; STUB_EARLY=1 go --installed; rc=$?
 check "a request that ends before the questions are answered differs" \
