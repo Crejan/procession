@@ -55,7 +55,8 @@ func pledgeChecks(pledge: String, scratch: String) {
         expectEqual(refused.programs, [])
 
         // A change another client makes arrives by itself.
-        _ = try PledgeControl(socketPath: serve.controlSocket).call("programs.block", ["program": .string("/usr/bin/two")])
+        _ = try PledgeControl(socketPath: serve.controlSocket).call(
+            "programs.block", ["program": .string("/usr/bin/two")], within: hangGuard)
         let blocked = try seen.wait("the block made elsewhere") { !$0.programs.isEmpty }
         expectEqual(blocked.programs.map { $0.program.raw }, ["/usr/bin/two"])
         expectEqual(blocked.programs.first?.standing, .blocked)
@@ -68,7 +69,9 @@ func pledgeChecks(pledge: String, scratch: String) {
 
         // A delegation, issued as a person does it.
         let control = PledgeControl(socketPath: serve.controlSocket)
-        let key = Background { _ = try control.call("keys.create", ["purpose": .string("delegation")]) }
+        let key = Background {
+            _ = try control.call("keys.create", ["purpose": .string("delegation")], within: hangGuard)
+        }
         try serve.answer("yes")
         try key.wait()
         let started = try serve.command([
@@ -161,11 +164,11 @@ private final class Seen: @unchecked Sendable {
     }
 
     func wait(_ what: String, until holds: (PledgeSnapshot) -> Bool) throws -> PledgeSnapshot {
-        let deadline = Date(timeIntervalSinceNow: 15)
+        let hangGuardAt = hangGuardDate()
         condition.lock()
         defer { condition.unlock() }
         while !holds(latest) {
-            if !condition.wait(until: deadline) {
+            if !condition.wait(until: hangGuardAt) {
                 throw CheckFailed("waited for \(what): link \(latest.link), failure \(latest.lastFailure ?? "none")")
             }
         }
@@ -186,7 +189,7 @@ private final class Background: @unchecked Sendable {
     }
 
     func wait() throws {
-        guard done.wait(timeout: .now() + 20) == .success else { throw CheckFailed("did not end") }
+        guard done.wait(timeout: hangGuardTime()) == .success else { throw CheckFailed("did not end") }
         if let error { throw error }
     }
 }
@@ -232,11 +235,11 @@ private final class Serve: @unchecked Sendable {
     }
 
     private func waitFor(_ what: String, _ holds: (String) -> Bool) throws {
-        let deadline = Date(timeIntervalSinceNow: 15)
+        let hangGuardAt = hangGuardDate()
         condition.lock()
         defer { condition.unlock() }
         while !holds(said) {
-            if !condition.wait(until: deadline) { throw CheckFailed("pledge serve did not say \(what): \(said)") }
+            if !condition.wait(until: hangGuardAt) { throw CheckFailed("pledge serve did not say \(what): \(said)") }
         }
     }
 
@@ -266,6 +269,10 @@ private final class Serve: @unchecked Sendable {
         guard process.isRunning else { return }
         process.terminate()
         let ended = Background { [process] in process.waitUntilExit() }
-        if (try? ended.wait()) == nil { _ = kill(process.processIdentifier, SIGKILL) }
+        if (try? ended.wait()) == nil {
+            _ = kill(process.processIdentifier, SIGKILL)
+            // Gone before the next pledge serve takes its directories.
+            _ = try? ended.wait()
+        }
     }
 }

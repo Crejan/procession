@@ -19,6 +19,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 CI=$(cd "$HERE/.." && pwd)
 . "$CI/lib.sh"
+. "$CI/../hand-test/tests/time-limit.sh" || exit 2
+export HANG_GUARD
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/ci-linux-tests.XXXXXX") || { echo "STOP: cannot make a directory under ${TMPDIR:-/tmp}"; exit 2; }
 trap 'rm -rf "$T"' EXIT
@@ -144,13 +146,40 @@ same "part_of_run: --package adds package" "$(part_of_run package 0 1 && echo ye
 same "part_of_run: --package adds nothing else" "$(part_of_run reserve-engine 0 1 || echo no)" no
 same "part_of_run: --full has reserve-engine" "$(part_of_run reserve-engine 1 0 && echo yes)" yes
 
-S0=$(date +%s); run_limited 1 sleep 30 2>/dev/null; RL=$?
-same "run_limited stops a command past its limit, and says so with 124" "$RL" 124
-holds "run_limited returns soon after the limit" [ $(( $(date +%s) - S0 )) -lt 8 ]
+# A case's own clock for a watchdog of lib.sh or step.sh, whose time passes in `sleep` and is read with `date +%s`: its
+# first second passes only when the case says so, by a line into $CLOCK/tick; what a command writes to it is that line.
+CLOCKED=$T/clocked
+mkdir "$CLOCKED"
+cat > "$CLOCKED/sleep" <<'FAKE'
+#!/bin/sh
+if mkdir "$CLOCK/first" 2>/dev/null; then read -r _ < "$CLOCK/tick"; else /bin/sleep "${1:?}"; fi
+echo $(($(cat "$CLOCK/now") + $1)) > "$CLOCK/now"
+FAKE
+cat > "$CLOCKED/date" <<'FAKE'
+#!/bin/sh
+[ "$*" = +%s ] && exec cat "$CLOCK/now"
+exec /bin/date "$@"
+FAKE
+chmod 755 "$CLOCKED/sleep" "$CLOCKED/date"
+# new_clock NAME: sets CLOCK. $CLOCK/never is a pipe nobody writes to: a command that reads it does not end by itself.
+new_clock() {
+  CLOCK=$T/clock-$1
+  mkdir "$CLOCK" && mkfifo "$CLOCK/tick" "$CLOCK/never" && echo 1000 > "$CLOCK/now" || { echo "STOP: no clock under $T"; exit 2; }
+}
+# let_pass: the second a watchdog still waits for passes, so that it ends.
+let_pass() { time_limit "$HANG_GUARD" sh -c 'echo > "$1"' sh "$CLOCK/tick" || bad "a watchdog never came to its clock"; }
+# clocked COMMAND...: the command with the case's clock, under the hang guard.
+clocked() { time_limit "$HANG_GUARD" env CLOCK="$CLOCK" PATH="$CLOCKED:$PATH" "$@"; }
+
+new_clock past
+clocked sh -c '. "$1/lib.sh"; run_limited 1 sh -c "echo > \"\$CLOCK/tick\"; exec cat \"\$CLOCK/never\""' sh "$CI" 2>/dev/null
+same "run_limited stops a command that does not end, past its limit, and says so with 124" "$?" 124
 run_limited 30 sh -c 'exit 4'; same "run_limited returns the command's own exit code" "$?" 4
-S0=$(date +%s)
-same "run_limited passes the command's output through" "$(run_limited 30 echo out)" out
-holds "run_limited's watchdog holds no pipe of the caller open (it returns at once)" [ $(( $(date +%s) - S0 )) -lt 5 ]
+new_clock pipe
+# The inner shell's output is read here inside the guard: the read ends only when nothing holds the pipe any more.
+OUT=$(clocked sh -c 'out=$(sh -c ". \"\$1/lib.sh\"; run_limited 30 echo out" sh "$1") && printf %s "$out"' sh "$CI")
+same "run_limited passes the command's output through, and its watchdog holds no pipe of the caller open: it returns although no second has passed" "$? $OUT" "0 out"
+let_pass
 
 # -- 3. inside/: step.sh, the checkout, the cache, the package step ---------------------------------------------------------
 echo "== inside/step.sh"
@@ -162,28 +191,35 @@ same "step.sh ends the output with the result line, although the command's last 
 has "step.sh joins standard error to standard output" "$T/step.log" "to stderr"
 same "step.sh writes nothing to standard error itself" "$(wc -c < "$T/step.err" | tr -d ' ')" 0
 refuse "step.sh without a command is refused" step_sh demo
-S0=$(date +%s)
-step_sh --timeout 30 demo sh -c 'echo quick; exit 5' > "$T/step-quick.log" 2>&1
+# step_clocked LOG COMMAND...: step.sh with the case's clock, its output through a pipe into LOG. It returns only once
+# every process that holds that pipe has ended, the command and what the command started among them.
+step_clocked() {
+  log=$1; shift
+  clocked env TMPDIR="$STEPTMP" sh -c 'log=$1; shift; sh "$@" 2>&1 | cat > "$log"' sh "$log" "$CI/inside/step.sh" "$@"
+}
+new_clock quick
+step_clocked "$T/step-quick.log" --timeout 30 demo sh -c 'echo quick; exit 5'
+same "step.sh within its limit returns although no second has passed, not at the limit" "$?" 0
 same "step.sh within its limit: the command's exit code" "$(result_rc "$T/step-quick.log" demo)" 5
-holds "step.sh within its limit returns at once, not at the limit" [ $(( $(date +%s) - S0 )) -lt 5 ]
 same "step.sh within its limit has no timeout line" "$(timeout_line "$T/step-quick.log")" ""
-S0=$(date +%s)
-step_sh --timeout 1 demo sh -c "sleep 30 & echo \$! > '$T/grandchild'; exec sleep 30" > "$T/step-late.log" 2>&1
+let_pass
+# Where the processes cannot be listed, step.sh stops the command alone: then what it started does not hold the pipe.
+BELOW='cat "$CLOCK/never" &'
+if [ ! -r /proc/self/stat ] && ! ps -e -o pid= >/dev/null 2>&1; then
+  BELOW='cat "$CLOCK/never" > /dev/null 2>&1 &'
+  echo "NOTE: not checked here: that step.sh stops the processes below a command (ps is not permitted in this shell; inside the container it reads /proc)"
+fi
+new_clock late
+step_clocked "$T/step-late.log" --timeout 1 demo sh -c "$BELOW"' echo $! > "$CLOCK/below"; echo > "$CLOCK/tick"; exec cat "$CLOCK/never"'
+same "step.sh past its limit ends, and the process below the command with it" "$?" 0
 same "step.sh past its limit: rc=124" "$(result_rc "$T/step-late.log" demo)" 124
-holds "step.sh past its limit ends soon after it, not when the command would have" [ $(( $(date +%s) - S0 )) -lt 15 ]
 same "step.sh past its limit: the log says timeout" "$(timeout_line "$T/step-late.log")" "CI-LINUX-TIMEOUT step=demo limit=1"
 has "and why, in words" "$T/step-late.log" "timeout: the step ran past its limit of 1 s"
-if ps -e -o pid= >/dev/null 2>&1; then
-  if kill -0 "$(cat "$T/grandchild")" 2>/dev/null; then bad "step.sh past its limit: a process below the command is still running"; kill "$(cat "$T/grandchild")"
-  else ok "step.sh past its limit: the process below the command is stopped too"; fi
-else
-  echo "NOTE: not checked here: that step.sh stops the processes below a command (ps is not permitted in this shell; inside the container it reads /proc)"
-  kill "$(cat "$T/grandchild")" 2>/dev/null
-fi
-S0=$(date +%s)
-CI_STEP_GRACE=1 step_sh --timeout 1 demo sh -c 'trap "" TERM; exec sleep 30' > "$T/step-deaf.log" 2>&1
+kill "$(cat "$CLOCK/below")" 2>/dev/null
+new_clock deaf
+CI_STEP_GRACE=1 step_clocked "$T/step-deaf.log" --timeout 1 demo sh -c 'trap "" TERM; echo > "$CLOCK/tick"; exec cat "$CLOCK/never"'
+same "step.sh: a command that ignores TERM ends after the grace" "$?" 0
 same "step.sh: a command that ignores TERM gets KILL" "$(result_rc "$T/step-deaf.log" demo)" 124
-holds "and it ends after the grace, not when the command would have" [ $(( $(date +%s) - S0 )) -lt 10 ]
 check "step.sh --stop with no step running" step_sh --stop
 same "step.sh leaves no state of its own behind" "$(ls -A "$STEPTMP")" ""
 
@@ -250,6 +286,9 @@ g -C "$REPO" checkout -q -- Cargo.toml
 
 echo "== inside/move-checkout.sh: the kept checkout moved to the next commit by git"
 # clone1 is at the first commit. Left in it as a run might: a changed tracked file, an untracked one, an ignored one.
+# A time in the past, which writing the file again could not leave as it is.
+touch -t 202001010000 "$T/clone1/Cargo.lock"
+git -C "$T/clone1" update-index --refresh -q
 UNCHANGED=$(mtime "$T/clone1/Cargo.lock")
 echo "changed by a test" >> "$T/clone1/Cargo.toml"
 echo stray > "$T/clone1/crates/left-by-a-test"
@@ -624,7 +663,18 @@ has "with the cause timeout" "$OUTDIR/steps.tsv" "timeout: past its limit of 7 s
 has "it was given the limit of --timeout" "$STATE/calls" "step.sh --timeout 7 clippy"
 same "the run goes on with the next step" "$(state_of pact-guard)" PASS
 same "and to its end" "$(state_of cleanup)" PASS
+# The clock of the driver's watchdogs here: no second passes before the step the stand-in holds has said that it hangs.
+mkdir "$T/hang-clock"
+cat > "$T/hang-clock/sleep" <<'FAKE'
+#!/bin/sh
+until [ -s "$FAKE_STATE/hang.pid" ]; do [ -d "$FAKE_STATE" ] || exit 0; /bin/sleep 0.05; done
+exec /bin/sleep "$@"
+FAKE
+chmod 755 "$T/hang-clock/sleep"
+PLAIN_PATH=$PATH
+PATH=$T/hang-clock:$PATH
 drive "container exec does not return" FAKE_HANG=clippy CI_LINUX_BACKSTOP=1 -- --timeout clippy=1 "$REPO"
+PATH=$PLAIN_PATH
 same "exit code 1" "$RC" 1
 has "the step is FAIL with the cause timeout" "$OUTDIR/steps.tsv" "timeout: past its limit of 1 s, and container exec did not return"
 has "run.sh stopped the step inside" "$STATE/calls" "sh /ci/inside/step.sh --stop"
@@ -635,11 +685,14 @@ same "exit code 2" "$RC" 2
 
 echo "== cache_is_mounted_by_one_container_at_a_time"
 mkdir "$T/lockrun"
+# Everything the first run starts holds descriptor 9, a pipe: its reader comes to its end only once all of that has ended.
+mkfifo "$T/lockrun/held"
+( cat "$T/lockrun/held" > /dev/null; : > "$T/lockrun/all-gone" ) &
 env FAKE_STATE="$T/lockrun" FAKE_HANG=clippy CONTAINER_BIN="$BIN/container-stand-in" CI_LINUX_DF="$BIN/df-stand-in" \
-  CI_LINUX_STATE="$T/lockrun/home" sh "$CI/run.sh" --cpus 4 --out "$T/out-first" "$REPO" > "$T/screen-first" 2>&1 &
+  CI_LINUX_STATE="$T/lockrun/home" sh "$CI/run.sh" --cpus 4 --out "$T/out-first" "$REPO" > "$T/screen-first" 2>&1 9> "$T/lockrun/held" &
 FIRST=$!
-n=0
-while [ ! -s "$T/lockrun/hang.pid" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+in_its_step() { [ -s "$T/lockrun/hang.pid" ] || ! kill -0 "$FIRST" 2>/dev/null; }
+await "the first run to reach the step the stand-in holds" in_its_step
 holds "the first run is in a step" [ -s "$T/lockrun/hang.pid" ]
 SHARED=$T/lockrun
 drive "a second run while the first uses the cache" -- "$REPO"
@@ -651,7 +704,7 @@ kill -TERM "$FIRST"; wait "$FIRST"; FIRST_RC=$?
 same "the interrupted run ends with 143" "$FIRST_RC" 143
 same "the interrupted run deleted its container, and the cache stays" "$(containers)|$(volumes)" "|$CACHE2 "
 holds "cache_is_mounted_by_one_container_at_a_time: the interrupted run released the lock" [ ! -e "$T/lockrun/home/cache.lock" ]
-if kill -0 "$(cat "$T/lockrun/hang.pid")" 2>/dev/null; then bad "the interrupted run left its container exec running"; kill "$(cat "$T/lockrun/hang.pid")"; else ok "the interrupted run stopped its container exec"; fi
+if await "what the interrupted run started to end" test -e "$T/lockrun/all-gone"; then ok "the interrupted run stopped its container exec"; else bad "the interrupted run left its container exec running"; kill "$(cat "$T/lockrun/hang.pid")"; fi
 has "and said what it did" "$T/screen-first" "deleted the container"
 drive "a run after the interrupted one" -- "$REPO"
 same "exit code 0" "$RC" 0

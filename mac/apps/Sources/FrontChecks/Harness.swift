@@ -33,6 +33,24 @@ func expectEqual<T: Equatable>(_ found: T, _ wanted: T, _ what: String = "", lin
     if found != wanted { Harness.fail("line \(line): \(what) found \(found), wanted \(wanted)") }
 }
 
+/// The hang guard of these checks, in seconds: the one ceiling on a wait for what must come. It only turns a wait that
+/// never ends into a failure that names what was waited for.
+let hangGuard = 120.0
+
+func hangGuardDate() -> Date { Date(timeIntervalSinceNow: hangGuard) }
+
+func hangGuardTime() -> DispatchTime { .now() + hangGuard }
+
+/// Looks until `ready`, for what nothing announces. The pause decides nothing; false only past the hang guard.
+func awaited(_ ready: () throws -> Bool) rethrows -> Bool {
+    let hangGuardAt = hangGuardDate()
+    while try !ready() {
+        if Date() > hangGuardAt { return false }
+        usleep(50_000)
+    }
+    return true
+}
+
 struct CheckFailed: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }

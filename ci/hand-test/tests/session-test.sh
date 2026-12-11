@@ -141,7 +141,6 @@ if [ -e "$HOME/sweep-int" ]; then
   trap 'exit 130' INT
   echo "half a log" > "$out/build.log"
   kill -INT 0
-  sleep 5
   exit 130
 fi
 if [ -e "$HOME/sweep-red" ]; then step test 101; echo "      1 test x ... FAILED"; else step test 0; fi
@@ -165,6 +164,14 @@ tool caffeinate 'echo "caffeinate $1" >> "$CALLS"; shift; exec "$@"'
 for name in swiftc codesign swift pbcopy pbpaste open; do tool "$name" 'exit 0'; done
 tool sudo 'echo "sudo $*" >> "$CALLS"'
 tool pgrep 'exit 1'
+# The scripts name a record by the second and wait a second so that two have two names. Here each stamp they ask for is
+# the next one, and no second is waited for.
+echo 0 > "$T/stamps"
+tool date "[ \"\$*\" = '-u +%Y%m%dT%H%M%SZ' ] || exec /bin/date \"\$@\"
+n=\$((\$(cat '$T/stamps') + 1))
+echo \$n > '$T/stamps'
+printf '20260101T%06dZ\\n' \$n"
+tool sleep 'exit 0'
 tool security 'if [ "$1" = cms ]; then
   echo "<key>com.apple.application-identifier</key><string>ABCDE12345.de.c-it-work.procession.pledge.holder</string>"
 else
@@ -191,8 +198,6 @@ session() {
   answers=$1
   shift
   : > "$CALLS"
-  # The stand-ins name a record by the second: a run starts in a new one.
-  sleep 1
   (ulimit -t 60; ulimit -f 20000
    HOME=$HOME_DIR TMPDIR=$T/tmp SESSION_TTY=$answers SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
      sh "$REPO/ci/hand-test/session.sh" --any-os "$@") < /dev/null > "$T/out" 2>&1
@@ -277,10 +282,9 @@ check "$NAME: and the sweep stays owed" 'listed owed || { cat "$T/out"; false; }
 # Ctrl-C while it runs: the session in a process group of its own, which the stand-in signals.
 chosen sweep-int
 : > "$CALLS"
-sleep 1
 (ulimit -t 60; ulimit -f 20000
  HOME=$HOME_DIR TMPDIR=$T/tmp SESSION_TTY=$T/yes SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
-   time_limit 120 sh "$REPO/ci/hand-test/session.sh" --any-os) < /dev/null > "$T/out" 2>&1
+   time_limit "$HANG_GUARD" sh "$REPO/ci/hand-test/session.sh" --any-os) < /dev/null > "$T/out" 2>&1
 RC=$?
 check "$NAME: a Ctrl-C in it is said at the terminal, its logs are kept and its temporary directory is gone" \
   '[ "$RC" = 1 ] && grep -q "^INTERRUPTED in: the full sweep" "$T/out" && [ -f "$(record)" ] && [ -n "$(its_tmp)" ] && [ ! -e "$(its_tmp)" ] \

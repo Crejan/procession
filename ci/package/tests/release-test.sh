@@ -12,9 +12,9 @@
 # id, date, sleep and mktemp are stand-ins. WHAT THIS DOES NOT TEST: that GitHub and gh take these calls and answer like
 # this (the paths and fields of the Actions API, head_branch of a tag's run, what a run's states are), and anything a Mac
 # does: no compiler here is Apple's, and perl, ps and the signals are this system's. A stand-in that hangs is a process that
-# sleeps, not a connection that stalls.
-# release.sh and build-mac.sh run as copies in which the one line that fixes the PATH puts the stand-ins first, and in which
-# a case can shorten release.sh's limits. It writes
+# waits, not a connection that stalls, and it lets its call's limit run out itself, with the signal of limited's alarm: that
+# release.sh's calls get the limits it names is read from the script; that the alarm comes is one case of limited alone.
+# release.sh and build-mac.sh run as copies in which the one line that fixes the PATH puts the stand-ins first. It writes
 # only under a directory of its own in $TMPDIR, which it removes at the end. Exit code 0 only if every test passed.
 set -u
 unset CLAUDECODE CDPATH
@@ -23,6 +23,7 @@ GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_GLOBAL
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$HERE/../../.." && pwd -P)
+. "$HERE/../../hand-test/tests/time-limit.sh" || exit 2
 command -v jq > /dev/null 2>&1 || { echo "STOP: jq is not installed: the stand-in for gh answers through it"; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/release-test.XXXXXX") || { echo "STOP: cannot make a directory"; exit 2; }
 T=$(cd "$T" && pwd -P)
@@ -61,8 +62,9 @@ fake mktemp <<'FAKE'
 case "$*" in "-d /tmp/pb.XXXXXX") exec /usr/bin/mktemp -d "$FAKE_TMP/pb.XXXXXX" ;; esac
 exec /usr/bin/mktemp "$@"
 FAKE
-# trouble WHAT: where $STATE/hang-WHAT or fail-WHAT counts more than 0, this call of WHAT hangs (a child that sleeps, its
-# pid in $STATE/hung) or fails, and the count goes down.
+# trouble WHAT: where $STATE/hang-WHAT or fail-WHAT counts more than 0, this call of WHAT hangs or fails, and the count
+# goes down. A call that hangs has a child that waits at a pipe nobody writes to (its pid in $STATE/hung); then its limit
+# runs out: the perl of limited above it gets the signal its own alarm would send.
 fake trouble <<'FAKE'
 #!/bin/sh
 for how in hang fail; do
@@ -70,8 +72,13 @@ for how in hang fail; do
   [ "$n" -gt 0 ] || continue
   echo $((n - 1)) > "$STATE/$how-$1"
   if [ "$how" = hang ]; then
-    /bin/sleep 60 &
+    cat "$STATE/never" &
     echo "$!" >> "$STATE/hung"
+    p=$$
+    while [ "$p" -gt 1 ]; do
+      p=$(ps -o ppid= -p "$p" | tr -d ' ')
+      case "$(ps -o comm= -p "$p")" in *perl*) kill -ALRM "$p"; break ;; esac
+    done
     wait
   else
     echo 'Get "https://api.github.com/...": read: operation timed out' >&2
@@ -198,10 +205,6 @@ world() {
     sed 's|^PATH=/usr/bin:/bin:/usr/sbin:/sbin$|PATH=$FAKE_BIN:/usr/bin:/bin:/usr/sbin:/sbin|' "$ROOT/ci/package/$f" > "$CO/ci/package/$f"
     grep -q '^PATH=\$FAKE_BIN:' "$CO/ci/package/$f" || { echo "STOP: $f has no line that fixes its PATH"; exit 2; }
   done
-  for limit in READ_LIMIT CALL_LIMIT; do
-    sed "s|^$limit=\([0-9]*\)\$|$limit=\${T_$limit:-\1}|" "$CO/ci/package/release.sh" > "$CO/limits" && cat "$CO/limits" > "$CO/ci/package/release.sh" \
-      && rm "$CO/limits" && grep -q "^$limit=\${T_$limit:-" "$CO/ci/package/release.sh" || { echo "STOP: release.sh has no line $limit="; exit 2; }
-  done
   cp "$ROOT/ci/package/mac-values.sh" "$CO/ci/package/" && cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$CO/crates/p-ledge/mac/hand-test/" || exit 2
   echo 'RUST=1.97.0' > "$CO/ci/linux/run.sh"
   cat > "$CO/ci/package/package.sh" <<'FAKE'
@@ -234,22 +237,25 @@ run() {
   answer=$1; shift
   : > "$STATE/events"
   : > "$STATE/calls"
+  # Everything the run starts holds descriptor 9, a pipe: its reader comes to its end only once all of that has ended.
+  rm -f "$STATE/held" "$STATE/all-gone" "$STATE/never"
+  mkfifo "$STATE/held" "$STATE/never" || exit 2
+  ( cat "$STATE/held" > /dev/null; : > "$STATE/all-gone" ) &
   # The kernel's limits end a run that spins or writes without end.
   printf '%s\n' "$answer" | ( cd "$CO" && ulimit -t 300 && ulimit -f 200000 && env HOME="$W/home" PATH="$BIN:$PATH" FAKE_BIN="$BIN" FAKE_TMP="$W/tmp" STATE="$STATE" \
-    GITHUB_DIR="$GITHUB_DIR" GIT_SSH_COMMAND="$BIN/ssh" GIT_SSH_VARIANT=simple GIT_CONFIG_NOSYSTEM=1 "$@" sh ci/package/release.sh ) > "$T/out" 2>&1
+    GITHUB_DIR="$GITHUB_DIR" GIT_SSH_COMMAND="$BIN/ssh" GIT_SSH_VARIANT=simple GIT_CONFIG_NOSYSTEM=1 "$@" sh ci/package/release.sh ) > "$T/out" 2>&1 9> "$STATE/held"
   RC=$?
 }
 there() { git -C "$GITHUB_DIR" rev-parse --verify --quiet "$1" || echo none; }
 there_tags() { git -C "$GITHUB_DIR" tag --list | tr '\n' ' '; }
 here_tags() { git -C "$CO" tag --list | tr '\n' ' '; }
-# still_there: how many of the processes a stand-in left sleeping are alive, of how many there were.
-still_there() {
-  alive=0 all=0
-  for pid in $(cat "$STATE/hung" 2> /dev/null); do
-    all=$((all + 1))
-    ! kill -0 "$pid" 2> /dev/null || alive=$((alive + 1))
-  done
-  echo "$alive of $all"
+# nothing_left WHAT COUNT: COUNT calls hung in the last run, and everything that run started has ended.
+nothing_left() {
+  same "$1: the calls that hung" "$(cat "$STATE/hung" 2> /dev/null | grep -c .)" "$2"
+  if await "everything the run started to end" test -e "$STATE/all-gone"; then ok "$1"; else
+    bad "$1"
+    for pid in $(cat "$STATE/hung" 2> /dev/null); do kill "$pid" 2> /dev/null; done
+  fi
 }
 
 # -- a fault the compiler shows ------------------------------------------------------------------------------------------------
@@ -340,27 +346,35 @@ calls=$(grep -E '^[^#]*("\$GH" [a-z]+ |git .* (ls-remote|push|fetch|pull|clone) 
 same "$P: every call of gh and of git to the remote goes through limited" \
   "$(printf '%s\n' "$calls" | grep -v 'limited "\$[A-Z]*_LIMIT" ')" ""
 
+# limited itself, with its own alarm, on a command that does not end: no other call is under this limit.
+eval "$(sed -n '/^limited() {$/,/^}$/p' "$ROOT/ci/package/release.sh")"
+limited 1 /bin/sleep "$HANG_GUARD" > "$T/out" 2>&1
+same "$P: a command that does not end is ended at its limit" "$?" 124
+has "$P: the alarm says so" "no answer within 1 s: sleep was ended"
+read_limit=$(sed -n 's/^READ_LIMIT=\([0-9]*\)$/\1/p' "$ROOT/ci/package/release.sh")
+call_limit=$(sed -n 's/^CALL_LIMIT=\([0-9]*\)$/\1/p' "$ROOT/ci/package/release.sh")
+
 world
 echo 1 > "$STATE/hang-ssh"
-run "$TODAY" T_CALL_LIMIT=5
+run "$TODAY"
 same "$P: git's read that hangs ends the run" "$RC $(there refs/heads/main)" "1 $OLD"
-has "$P: and says that it ended it" "no answer within 5 s: git was ended"
-same "$P: nothing git started is left" "$(still_there)" "0 of 1"
+has "$P: and says that it ended it" "no answer within $call_limit s: git was ended"
+nothing_left "$P: nothing git started is left" 1
 
 world
 echo failure > "$STATE/dry-result"
 echo 1 > "$STATE/hang-state"
 echo 1 > "$STATE/hang-log"
-run "$TODAY" T_READ_LIMIT=5 T_CALL_LIMIT=10
+run "$TODAY"
 has "$P: a read of the run that hangs is asked again, and says so" \
-  "GitHub did not say how the run is (no answer within 5 s: gh was ended); asked again"
+  "GitHub did not say how the run is (no answer within $read_limit s: gh was ended); asked again"
 has "$P: a log that hangs is given up" \
-  "the failing job's log could not be had (no answer within 10 s: gh was ended). This command fetches it"
+  "the failing job's log could not be had (no answer within $call_limit s: gh was ended). This command fetches it"
 kept=$(ls "$W"/home/procession-archives/release-logs/release-*.log | sed 's/\.log$//')-run-101-failed.log
 has "$P: the command for it, complete" "       gh run view 101 --repo example/things --log-failed > '$kept'"
 has "$P: the STOP names the failed job and step without the log" \
   'STOP: the dry run ended with failure, job build-x86_64-linux, step "Clone, fetch, tests": https://github.com/example/things/actions/runs/101. No tag'
-same "$P: nothing gh started is left" "$(still_there)" "0 of 2"
+nothing_left "$P: nothing gh started is left" 2
 same "$P: and no tag" "$(there_tags)" ""
 
 world

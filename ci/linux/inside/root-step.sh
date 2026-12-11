@@ -78,6 +78,8 @@ case "$WHICH" in
     say_command "sh /ci/inside/root-step.sh syslog   (this script's own work: rsyslogd, then logger -t ci-linux -p auth.info, then a look into $SYSLOG_FILES)"
     command -v rsyslogd >/dev/null 2>&1 || stop "rsyslogd is not installed in the image"
     command -v logger >/dev/null 2>&1 || stop "logger is not installed in the image"
+    # The hang guard of the two waits for rsyslogd below, in seconds: it only turns a wait that never ends into a STOP.
+    HANG_GUARD=120
     if [ -S /dev/log ]; then
       echo "a syslog socket is there already: /dev/log (nothing started)"
     else
@@ -86,7 +88,7 @@ case "$WHICH" in
       [ -z "$OUT1" ] || { echo "rsyslogd said:"; printf '%s\n' "$OUT1" | sed 's/^/    | /'; }
       n=0
       until [ -S /dev/log ]; do
-        [ "$n" -ge 100 ] && { echo "STOP: rsyslogd started but there is no socket /dev/log after about ten seconds"; show_output "$RC" "$OUT1"; ps -e 2>&1 | sed 's/^/    | /'; exit 2; }
+        [ "$n" -ge $((HANG_GUARD * 10)) ] && { echo "STOP: rsyslogd started but there is no socket /dev/log after $HANG_GUARD s"; show_output "$RC" "$OUT1"; ps -e 2>&1 | sed 's/^/    | /'; exit 2; }
         sleep 0.1; n=$((n + 1))
       done
       echo "started rsyslogd; /dev/log is there"
@@ -100,11 +102,11 @@ case "$WHICH" in
         if [ -r "$f" ] && grep -q "$TOKEN" "$f" 2>/dev/null; then WHERE=$f; break; fi
       done
       [ -n "$WHERE" ] && break
-      [ "$n" -ge 100 ] && break
+      [ "$n" -ge $((HANG_GUARD * 10)) ] && break
       sleep 0.1; n=$((n + 1))
     done
     if [ -z "$WHERE" ]; then
-      echo "STOP: an auth.info line written with logger did not reach any of: $SYSLOG_FILES (waited about ten seconds). What is in /var/log:"
+      echo "STOP: an auth.info line written with logger did not reach any of: $SYSLOG_FILES (waited $HANG_GUARD s). What is in /var/log:"
       ls -la /var/log 2>&1 | sed 's/^/    | /'
       exit 2
     fi

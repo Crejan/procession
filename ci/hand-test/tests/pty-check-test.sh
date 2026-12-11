@@ -9,6 +9,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$HERE/../pty-check.sh
+. "$HERE/time-limit.sh" || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/pty-check-tests.XXXXXX") || { echo "STOP: no directory under ${TMPDIR:-/tmp}"; exit 2; }
 trap 'pkill -f "$T/repo/target/" 2> /dev/null; pkill -f "$T/bin/hang-wait" 2> /dev/null; rm -rf "${T:?}"' EXIT
 FAILED=0
@@ -26,6 +27,24 @@ COMMIT=$(git -C "$T/repo" rev-parse HEAD)
 # What the hanging stand-in waits in: sleep under a name in this test's own directory, so that no other process is taken for
 # it. A link, not a copy: macOS may kill a copy of a system program.
 ln -s "$(command -v sleep)" "$T/bin/hang-wait" || { echo "STOP: no link to sleep"; exit 2; }
+# What a leftover process waits at: it opens $T/execd first, which says that it runs under its own name, then a pipe
+# nobody writes to.
+mkfifo "$T/execd" "$T/never" || { echo "STOP: no pipes"; exit 2; }
+# The clock of the case that stands still: time passes only in the script's own sleeps, and only once the stand-in has
+# said that it hangs.
+mkdir "$T/clock" || exit 2
+cat > "$T/clock/sleep" <<'FAKE'
+#!/bin/sh
+[ ! -e "$CLOCK/hangs" ] || echo $(($(cat "$CLOCK/now") + $1)) > "$CLOCK/now"
+/bin/sleep 0.05
+FAKE
+cat > "$T/clock/date" <<'FAKE'
+#!/bin/sh
+[ "$*" = +%s ] && exec cat "$CLOCK/now"
+exec /bin/date "$@"
+FAKE
+chmod 755 "$T/clock/sleep" "$T/clock/date"
+echo 1000 > "$T/clock/now"
 # The stand-in for cargo: FAKE says what the run does.
 cat > "$T/bin/cargo" <<'CARGO'
 #!/bin/sh
@@ -41,12 +60,17 @@ case "${FAKE:-pass}" in
   skipped) echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... ignored"; echo "test result: ok. 0 passed; 0 failed; 1 ignored"; exit 0 ;;
   fail) echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... FAILED"; echo "test result: FAILED. 0 passed; 1 failed; 0 ignored"; exit 101 ;;
   nopty) echo "P_ERMIT_REQUIRE_PTY is set and this environment does not allow opening a pty"; exit 101 ;;
-  hang) echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... ok"; "$(dirname "$0")/hang-wait" 100 ;;
+  hang)
+    echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... ok"
+    : > "$CLOCK/hangs"
+    # Longer than any wait of this test, so that only the script under test ends it.
+    exec "$(dirname "$0")/hang-wait" 600 ;;
   leave)
     # one directory of this run, named as the tests name theirs, and two that another run made meanwhile
     mkdir -p "$FAKE_ROOT/target/debug" "$TMPDIR/pl-it-${PL_TEST_RUN:?}-1-leftover" "$TMPDIR/pl-it-2-of-another-run" "$TMPDIR/pl-r1-3-of-another-run"
-    cp "$(command -v sleep)" "$FAKE_ROOT/target/debug/leftover"
-    "$FAKE_ROOT/target/debug/leftover" 300 > /dev/null 2>&1 &
+    cp "$(command -v cat)" "$FAKE_ROOT/target/debug/leftover"
+    "$FAKE_ROOT/target/debug/leftover" "$FAKE_ROOT/../execd" "$FAKE_ROOT/../never" > /dev/null 2>&1 &
+    : > "$FAKE_ROOT/../execd"
     ;;
 esac
 echo "test real_programs::a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open ... ok"
@@ -76,12 +100,12 @@ FAKE=pass go --nonsense
 same "an unknown argument: exit 2" "$RC" 2
 
 echo "== no --commit: the run is for the commit the checkout is on"
-FAKE=pass go --stall 10
+FAKE=pass go --stall "$HANG_GUARD"
 same "no --commit: exit 0" "$RC" 0
 has "no --commit: names the commit it is for" "$T/out" "this record is for the commit $COMMIT"
 
 echo "== a run that passes"
-FAKE=pass go --commit "$COMMIT" --stall 10
+FAKE=pass go --commit "$COMMIT" --stall "$HANG_GUARD"
 same "pass: exit 0" "$RC" 0
 has "pass: both terminal tests listed ok" "$T/out" "ok: a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open"
 has "pass: says every step as expected" "$T/out" "every step as expected, or to see"
@@ -90,28 +114,36 @@ same "pass: no state file stays" "$(ls "$T/home/procession-archives/hand-checks/
 has "pass: the record has the cargo output" "$(record)" "test result: ok. 2 passed"
 
 echo "== a terminal test that is ignored"
-FAKE=skipped go --commit "$COMMIT" --stall 10
+FAKE=skipped go --commit "$COMMIT" --stall "$HANG_GUARD"
 same "ignored: exit 1" "$RC" 1
 has "ignored: names the test" "$T/out" "differs: a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open is not listed as ok"
 
 echo "== a failed test and a pty that does not open"
-FAKE=fail go --commit "$COMMIT" --stall 10
+FAKE=fail go --commit "$COMMIT" --stall "$HANG_GUARD"
 same "failed: exit 1" "$RC" 1
 has "failed: the failed result line" "$T/out" "differs: a test result line has failed tests"
-FAKE=nopty go --commit "$COMMIT" --stall 10
+FAKE=nopty go --commit "$COMMIT" --stall "$HANG_GUARD"
 same "no pty: exit 1" "$RC" 1
 has "no pty: says it" "$T/out" "differs: a test names P_ERMIT_REQUIRE_PTY: no pty could be opened"
 
 echo "== a run that stands still is ended and fails"
-FAKE=hang go --commit "$COMMIT" --stall 4
+# Everything the run starts holds descriptor 9, a pipe: its reader comes to its end only once all of that has ended.
+mkfifo "$T/held" || exit 2
+( cat "$T/held" > /dev/null; : > "$T/all-gone" ) &
+PLAIN_PATH=$PATH
+PATH=$T/clock:$PATH
+CLOCK=$T/clock
+export CLOCK
+FAKE=hang go --commit "$COMMIT" --stall 4 9> "$T/held"
+PATH=$PLAIN_PATH
 same "hang: exit 1" "$RC" 1
 has "hang: says why" "$T/out" "differs: the run was ended: no output for"
-same "hang: nothing of the fake is left" "$(pgrep -f "$T/bin/hang-wait" | wc -l | tr -d ' ')" 0
+if await "everything the run started to end" test -e "$T/all-gone"; then ok "hang: nothing of the fake is left"; else bad "hang: nothing of the fake is left"; fi
 
 echo "== a run that leaves a process and a directory"
-FAKE=leave go --commit "$COMMIT" --stall 10
+FAKE=leave go --commit "$COMMIT" --stall "$HANG_GUARD"
 same "leave: exit 1" "$RC" 1
-has "leave: lists the process" "$T/out" "target/debug/leftover 300"
+has "leave: lists the process" "$T/out" "target/debug/leftover $T/repo/../execd"
 has "leave: lists the directory" "$T/out" "-1-leftover"
 has "leave: says it took them away" "$T/out" "taken away"
 same "leave: the directory is gone" "$(ls "$T/tmp" | grep -c 'leftover')" 0
@@ -122,23 +154,25 @@ same "leave: the process is gone" "$(ps -axo command= | grep -c "^$T/repo/target
 same "leave: no state file stays" "$(ls "$T/home/procession-archives/hand-checks/" | grep -c state)" 0
 
 echo "== the checkout is not the commit, or is changed"
-FAKE=pass go --commit HEAD~0 --stall 10
+FAKE=pass go --commit HEAD~0 --stall "$HANG_GUARD"
 same "HEAD names the commit: exit 0" "$RC" 0
 ( cd "$T/repo" && echo b > file2 && git add file2 && git commit -q -m two )
-FAKE=pass go --commit "$COMMIT" --stall 10
+FAKE=pass go --commit "$COMMIT" --stall "$HANG_GUARD"
 same "another commit: exit 1" "$RC" 1
 has "another commit: says so" "$T/out" "not on $COMMIT"
 COMMIT=$(git -C "$T/repo" rev-parse HEAD)
 echo changed >> "$T/repo/file"
-FAKE=pass go --commit "$COMMIT" --stall 10
+FAKE=pass go --commit "$COMMIT" --stall "$HANG_GUARD"
 same "changed file: exit 1" "$RC" 1
 has "changed file: says so" "$T/out" "tracked files differ"
 git -C "$T/repo" checkout -q file
-FAKE=pass go --commit nosuchcommit --stall 10
+FAKE=pass go --commit nosuchcommit --stall "$HANG_GUARD"
 same "unknown commit: exit 1" "$RC" 1
 
 echo "== a state file from an earlier run"
 mkdir -p "$T/home/procession-archives/hand-checks"
+# A record is named by the second, and one that is there is refused: no record of an earlier case is in the way.
+rm -f "$T"/home/procession-archives/hand-checks/pty-*.log
 FAKE=pass PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$T/tmp" sh "$T/repo/ci/hand-test/pty-check.sh" --any-os --commit "$COMMIT" > /dev/null 2>&1
 : > "$T/home/procession-archives/hand-checks/pty.state"
 PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$T/tmp" sh "$T/repo/ci/hand-test/pty-check.sh" --any-os --commit "$COMMIT" > "$T/out" 2>&1
@@ -147,11 +181,14 @@ has "a state file: names the undo" "$T/out" "--undo"
 
 echo "== --undo takes away what the state names, and only that"
 mkdir -p "$T/tmp/pl-it-7-mine" "$T/tmp/pl-it-8-other" "$T/tmp/keep"
-cp "$(command -v sleep)" "$T/repo/target/debug/leftover" 2> /dev/null || { mkdir -p "$T/repo/target/debug"; cp "$(command -v sleep)" "$T/repo/target/debug/leftover"; }
-"$T/repo/target/debug/leftover" 300 > /dev/null 2>&1 &
+mkdir -p "$T/repo/target/debug"
+cp "$(command -v cat)" "$T/repo/target/debug/leftover"
+"$T/repo/target/debug/leftover" "$T/execd" "$T/never" > /dev/null 2>&1 &
 LPID=$!
-sleep 1
-printf 'ROOT=%s\nP %s %s\nD %s\nD %s\n' "$T/repo" "$LPID" "$T/repo/target/debug/leftover 300" "$T/tmp/pl-it-7-mine" "$T/tmp/keep" \
+# Opens once the process has opened the pipe: it runs as leftover by then.
+time_limit "$HANG_GUARD" sh -c ': > "$1"' sh "$T/execd" || bad "the leftover process never ran"
+rm -f "$T"/home/procession-archives/hand-checks/pty-*.log
+printf 'ROOT=%s\nP %s %s\nD %s\nD %s\n' "$T/repo" "$LPID" "$T/repo/target/debug/leftover $T/execd $T/never" "$T/tmp/pl-it-7-mine" "$T/tmp/keep" \
   > "$T/home/procession-archives/hand-checks/pty.state"
 PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$T/tmp" sh "$T/repo/ci/hand-test/pty-check.sh" --any-os --undo > "$T/out" 2>&1
 same "undo: exit 0" "$?" 0

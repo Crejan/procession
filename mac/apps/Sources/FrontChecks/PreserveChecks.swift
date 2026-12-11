@@ -58,15 +58,6 @@ func preserveChecks(preserve: String, scratch: String) {
     Harness.check("the_app_follows_a_real_preserve_through_status_jobs_and_a_restore") {
         let world = try World(preserve: preserve, root: scratch + "/f")
         try write(world.source, Array("note".utf8), Array("kept\n".utf8))
-        // Large enough that a restore of it is still writing when the next request arrives.
-        var noise: UInt64 = 0x2545_f491_4f6c_dd1d
-        let big: [UInt8] = (0..<(6 * 1024 * 1024)).map { _ in
-            noise ^= noise << 13
-            noise ^= noise >> 7
-            noise ^= noise << 17
-            return UInt8(truncatingIfNeeded: noise >> 24)
-        }
-        try write(world.source, Array("big".utf8), big)
         var daemon = try world.serve()
         defer { daemon.stop() }
         let seen = PreserveSeen()
@@ -122,32 +113,45 @@ func preserveChecks(preserve: String, scratch: String) {
         }
         try sameAsFresh(world, seen, "after the refusal")
 
-        // One restore writes at a time: the second waits, and a cancel ends it before it wrote a file.
+        // One restore writes at a time: the second waits, and a cancel ends it before it wrote a file. The first cannot
+        // end while the repository's data is held, so the second is still waiting when the cancel arrives.
+        let held = try HeldData(repository: world.root + "/repository")
+        defer { held.end() }
         let writing = try session.restore(target, snapshot: snapshot.id, path: source, to: world.root + "/two")
         let waiting = try session.restore(target, snapshot: snapshot.id, path: source, to: world.root + "/three")
         session.cancel(waiting)
-        let cancelled = try seen.wait("both restores ended") { state in
-            state.status?.job(writing)?.isFinished == true && state.status?.job(waiting)?.isFinished == true
-        }
-        expectEqual(cancelled.status?.job(writing)?.outcome, "ok")
+        let cancelled = try seen.wait("the waiting restore ended") { $0.status?.job(waiting)?.isFinished == true }
         expectEqual(cancelled.status?.job(waiting)?.outcome, "cancelled")
+        expectEqual(cancelled.status?.job(writing)?.isFinished, false)
         expect(!FileManager.default.fileExists(atPath: world.root + "/three/note"), "the cancelled restore wrote")
+        // The first goes on, to whatever end: it may have met a held pipe, which it cannot read.
+        try held.release()
+        let released = try seen.wait("the first restore ended") { $0.status?.job(writing)?.isFinished == true }
         try sameAsFresh(world, seen, "after the cancel")
 
-        // The app asks while another front end's backup holds the repository: it asks again when that has ended.
+        // The app asks while another front end's backup holds the repository: it asks again when that has ended. The
+        // other's backup is held where it reads the repository's config, until the app has its busy answer.
         let otherSeen = PreserveSeen()
         let other = PreserveSession(socketPath: world.socket, retry: 0.2) { otherSeen.put($0) }
         other.start()
         defer { other.stop() }
         _ = try otherSeen.wait("the other front end") { $0.link == .connected }
-        let before = cancelled.status?.jobs.filter { $0.kind == "backup" }.count ?? 0
-        try write(world.source, Array("more".utf8), big.map { ~$0 })
-        guard let pair = cancelled.status?.pairs.first?.pair else { throw CheckFailed("no pair") }
+        let before = released.status?.jobs.filter { $0.kind == "backup" }.count ?? 0
+        try write(world.source, Array("more".utf8), Array("more\n".utf8))
+        guard let pair = released.status?.pairs.first?.pair else { throw CheckFailed("no pair") }
+        let gate = try HeldFile(world.root + "/repository/config")
+        defer { gate.end() }
         other.backUp(pair)
-        _ = try seen.wait("the other's backup") { state in
+        let started = try seen.wait("the other's backup") { state in
             state.status?.jobs.filter { $0.kind == "backup" }.count == before + 1
         }
+        let holder = started.status?.jobs.last { $0.kind == "backup" }?.id
+        try gate.reached()
         session.backUpAll()
+        _ = try seen.wait("the app told that the repository is busy") { state in
+            state.run.current == holder && !state.run.asking && state.run.jobs.isEmpty
+        }
+        try gate.release()
         let both = try seen.wait("both backups") { state in
             let backups = state.status?.jobs.filter { $0.kind == "backup" } ?? []
             return backups.count == before + 2 && backups.allSatisfy { $0.isFinished && $0.outcome == "ok" }
@@ -178,20 +182,95 @@ private func backedUp(_ state: PreserveState) -> Bool {
 
 /// What the app holds comes to equal what a front end that connects now is told.
 private func sameAsFresh(_ world: World, _ held: PreserveSeen, _ when: String) throws {
-    let deadline = Date(timeIntervalSinceNow: 10)
-    while true {
+    var difference = ""
+    let same = try awaited {
         let seen = PreserveSeen()
         let session = PreserveSession(socketPath: world.socket, retry: 0.2) { seen.put($0) }
         session.start()
         let fresh = try seen.wait("a fresh status") { $0.link == .connected }
         session.stop()
         let mine = held.now.status
-        if mine == fresh.status { return }
-        if Date() > deadline {
-            Harness.fail("\(when): the app holds \(String(describing: mine)), preserve says \(String(describing: fresh.status))")
-            return
+        difference = "the app holds \(String(describing: mine)), preserve says \(String(describing: fresh.status))"
+        return mine == fresh.status
+    }
+    if !same { Harness.fail("\(when): \(difference)") }
+}
+
+/// While the data of a repository is held, none of it can be read: each pack is a pipe nobody writes to. A restore,
+/// which must read them, cannot end before `release`, so what waits behind it stays waiting.
+private final class HeldData {
+    private let packs: [String]
+    private var writers: [Int32] = []
+
+    init(repository: String) throws {
+        let data = repository + "/data"
+        let manager = FileManager.default
+        packs = try manager.subpathsOfDirectory(atPath: data).map { data + "/" + $0 }.filter { path in
+            var directory: ObjCBool = false
+            return manager.fileExists(atPath: path, isDirectory: &directory) && !directory.boolValue
         }
-        usleep(100_000)
+        guard !packs.isEmpty else { throw CheckFailed("the repository has no pack") }
+        for pack in packs {
+            guard rename(pack, pack + ".kept") == 0, mkfifo(pack, 0o600) == 0 else {
+                throw CheckFailed("a pack cannot be held: \(errno)")
+            }
+        }
+    }
+
+    /// The packs are back. Whoever waits at one of the pipes, or comes to it late, gets through while this holds it open,
+    /// and fails: a pipe cannot be read at a place.
+    func release() throws {
+        for pack in packs {
+            guard link(pack, pack + ".pipe") == 0, rename(pack + ".kept", pack) == 0 else {
+                throw CheckFailed("a pack cannot be given back: \(errno)")
+            }
+            let writer = open(pack + ".pipe", O_RDWR)
+            guard writer >= 0 else { throw CheckFailed("a held pipe cannot be opened: \(errno)") }
+            writers.append(writer)
+        }
+    }
+
+    func end() {
+        writers.forEach { _ = close($0) }
+        writers = []
+        packs.forEach { _ = unlink($0 + ".pipe") }
+    }
+}
+
+/// A small file of a repository held as a pipe: whoever reads it waits until `release` gives its contents.
+private final class HeldFile {
+    private let path: String
+    private let contents: [UInt8]
+    private var writer: Int32 = -1
+
+    init(_ path: String) throws {
+        self.path = path
+        contents = Array(try Data(contentsOf: URL(fileURLWithPath: path)))
+        guard rename(path, path + ".kept") == 0, mkfifo(path, 0o600) == 0 else {
+            throw CheckFailed("\(path) cannot be held: \(errno)")
+        }
+    }
+
+    /// Waits until a reader is there, then puts the file back, so that a later reader gets it as it is.
+    func reached() throws {
+        // Without a reader the pipe cannot be opened for writing.
+        let came = awaited {
+            writer = open(path, O_WRONLY | O_NONBLOCK)
+            return writer >= 0
+        }
+        guard came else { throw CheckFailed("nothing came to read \(path)") }
+        guard rename(path + ".kept", path) == 0 else { throw CheckFailed("\(path) cannot be given back: \(errno)") }
+    }
+
+    func release() throws {
+        let done = contents.withUnsafeBytes { writeSome(writer, $0.baseAddress!, $0.count) }
+        guard done == contents.count else { throw CheckFailed("the held reader did not get the file: \(errno)") }
+        end()
+    }
+
+    func end() {
+        if writer >= 0 { _ = close(writer) }
+        writer = -1
     }
 }
 
@@ -276,13 +355,14 @@ private struct World {
         process.standardError = FileHandle(forWritingAtPath: log)
         try process.run()
         let daemon = Daemon(process: process)
-        let deadline = Date(timeIntervalSinceNow: 15)
-        while (try? LineSocket.connecting(to: socket)) == nil {
-            guard process.isRunning, Date() < deadline else {
-                daemon.stop()
-                throw CheckFailed("preserve serve did not come up: \((try? String(contentsOfFile: log, encoding: .utf8)) ?? "")")
-            }
-            usleep(20_000)
+        var up = false
+        _ = awaited {
+            up = (try? LineSocket.connecting(to: socket)) != nil
+            return up || !process.isRunning
+        }
+        guard up else {
+            daemon.stop()
+            throw CheckFailed("preserve serve did not come up: \((try? String(contentsOfFile: log, encoding: .utf8)) ?? "")")
         }
         return daemon
     }
@@ -310,9 +390,7 @@ private final class Daemon {
     func stop() {
         guard process.isRunning else { return }
         process.terminate()
-        let deadline = Date(timeIntervalSinceNow: 10)
-        while process.isRunning && Date() < deadline { usleep(20_000) }
-        if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
+        if !awaited({ !process.isRunning }) { _ = kill(process.processIdentifier, SIGKILL) }
         process.waitUntilExit()
     }
 }
@@ -336,11 +414,11 @@ private final class PreserveSeen: @unchecked Sendable {
     }
 
     func wait(_ what: String, until holds: (PreserveState) -> Bool) throws -> PreserveState {
-        let deadline = Date(timeIntervalSinceNow: 30)
+        let hangGuardAt = hangGuardDate()
         condition.lock()
         defer { condition.unlock() }
         while !holds(latest) {
-            if !condition.wait(until: deadline) {
+            if !condition.wait(until: hangGuardAt) {
                 let jobs = latest.status?.jobs.map { "\($0.kind) \($0.state) \($0.outcome ?? "-")" } ?? []
                 throw CheckFailed(
                     "waited for \(what): link \(latest.link), failure \(latest.lastFailure ?? "none"), jobs \(jobs)")

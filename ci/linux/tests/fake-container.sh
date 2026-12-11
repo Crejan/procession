@@ -12,7 +12,7 @@
 #   FAKE_SKIPPED=name        the step of that name prints a SKIPPED line and passes
 #   FAKE_SKIP_STEP=name      the step of that name says, with the skip line, that its tests did not run
 #   FAKE_TIMEOUT=name        the step of that name ends as inside/step.sh ends a step it stopped at its limit
-#   FAKE_HANG=name           the step of that name never ends (its pid, in $FAKE_STATE/hang.pid, becomes a sleep)
+#   FAKE_HANG=name           the step of that name never ends (its pid is in $FAKE_STATE/hang.pid)
 #   FAKE_LOW_AFTER=name      after the step of that name, the Mac has 5 GiB free
 #   FAKE_STATUS_DOWN=1       `system status` fails (the services are not started)
 #   FAKE_NO_DIGEST=1         `image inspect` prints no digest
@@ -84,7 +84,11 @@ case "${1:-}" in
     else name=${3:?stand-in: an exec it does not know}; limit=0
     fi
     echo "stand-in: exec in $c: $*"
-    if is "${FAKE_HANG:-}" "$name"; then echo "$$" > "$FAKE_STATE/hang.pid"; exec sleep 60; fi
+    # It waits at a pipe nobody writes to, so it never ends by itself: the test, or the run under test, ends it.
+    if is "${FAKE_HANG:-}" "$name"; then
+      [ -p "$FAKE_STATE/never" ] || mkfifo "$FAKE_STATE/never"
+      echo "$$" > "$FAKE_STATE/hang.pid"; exec cat "$FAKE_STATE/never"
+    fi
     is "$name" unpack || echo "CI-LINUX-COMMAND the stand-in's command of $name"
     if is "$name" prepare; then
       echo "FACT kernel=Linux 0.0-stand-in"; echo "FACT architecture=aarch64"

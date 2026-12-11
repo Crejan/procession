@@ -23,18 +23,20 @@ failed=0
 mkdir -p "$d/bin" "$d/swift/usr/libexec/swift/bin" "$d/repo/ci/sweep" "$d/repo/mac/apps" "$d/tmp" || exit 2
 printf '#!/bin/sh\nexit 0\n' > "$d/bin/cargo"
 printf '#!/bin/sh\nexit 0\n' > "$d/bin/docslint"
-# Ends by itself after a minute, so that a red run of this test leaves nothing either.
+# Says that it serves, in a group of its own by then, and never ends by itself: it waits at a pipe nobody writes to, so
+# only a signal ends it. After a red run this test ends it.
+mkfifo "$d/serving" "$d/never" || exit 2
 cat > "$d/serve" <<'EOF'
 #!/bin/sh
-i=0
-while [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+echo > "$TEST_DIR/serving"
+read -r _ < "$TEST_DIR/never"
 EOF
 cat > "$d/front-checks" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$TMPDIR" > "$TEST_DIR/run-dir"
 perl -e 'setpgrp; exec @ARGV' sh "$TEST_DIR/serve" serve --state-dir "$TMPDIR/state" > /dev/null 2>&1 &
 # until it is in its own group
-sleep 1
+read -r _ < "$TEST_DIR/serving"
 [ "$END" != signal ] || kill -TERM 0
 exit 1
 EOF

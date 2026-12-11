@@ -28,13 +28,14 @@ func clientChecks(scratch: String) {
 
     Harness.check("a_connection_closed_without_an_answer_is_not_pledge_not_running") {
         let path = scratch + "/l.sock"
-        expectError(.notRunning, "no socket") { _ = try PledgeControl(socketPath: path).call("status") }
+        expectError(.notRunning, "no socket") { _ = try PledgeControl(socketPath: path).call("status", within: hangGuard) }
         // A release's pledge drops a program it does not admit before it reads anything.
         let dropping = try Listener(path: path) { connection in _ = close(connection) }
         defer { dropping.stop() }
         for _ in 0..<20 {
             expectError(.dropped, "dropped at once") {
-                _ = try PledgeControl(socketPath: path).call("status", ["x": .string(String(repeating: "a", count: 60_000))])
+                _ = try PledgeControl(socketPath: path).call(
+                    "status", ["x": .string(String(repeating: "a", count: 60_000))], within: hangGuard)
             }
         }
     }
@@ -70,7 +71,7 @@ func clientChecks(scratch: String) {
             .badAnswer("another schema_version"), .badAnswer("no reply to the command"), .badAnswer("malformed-line"),
             .badAnswer("a line that is no JSON"), .transport(.lineTooLong), .refused("presence-denied"),
         ] {
-            expectError(wanted, "\(wanted)") { _ = try control.call("status") }
+            expectError(wanted, "\(wanted)") { _ = try control.call("status", within: hangGuard) }
         }
     }
 
