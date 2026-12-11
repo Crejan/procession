@@ -5,6 +5,28 @@
 # its blanks collapsed, reason. An `owed` or `hand` line takes a whole file and has * as function and as line.
 
 # The hang guards.
+crates/p-lace/tests/adapters.rs	held_timer	guard	() = tokio::time::sleep(HANG_GUARD) => {}	the held timer's ceiling: the test passes the limit itself
+crates/p-lace/tests/guard/mod.rs	until	guard	let started = Instant::now();	the hang guard's own pause or clock
+crates/p-lace/tests/guard/mod.rs	until	guard	assert!(started.elapsed() < HANG_GUARD, "never came, in {HANG_GUARD:?}: {what}");	the hang guard's own pause or clock
+crates/p-lace/tests/guard/mod.rs	until	guard	std::thread::sleep(Duration::from_millis(20));	the hang guard's own pause or clock
+crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	-	guard	sleep 0.1; n=$((n + 1))	the hang guard's own pause or clock
+crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	-	guard	sleep 0.1; n=$((n + 1))	the hang guard's own pause or clock
+crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	no_app	guard	sleep 0.1; gone=$((gone + 1))	the hang guard's own pause or clock
+crates/p-reserve/mac/hand-test/tests/helper-run-test.sh	no_copy_left	guard	sleep 0.1; looks=$((looks + 1))	the hang guard's own pause or clock
+crates/p-reserve/src/guard.rs	until	guard	let started = Instant::now();	the hang guard's own pause or clock
+crates/p-reserve/src/guard.rs	until	guard	assert!(started.elapsed() < HANG_GUARD, "never came, in {HANG_GUARD:?}: {what}");	the hang guard's own pause or clock
+crates/p-reserve/src/guard.rs	until	guard	std::thread::sleep(Duration::from_millis(20));	the hang guard's own pause or clock
+crates/p-reserve-core/src/guard.rs	until	guard	let started = Instant::now();	the hang guard's own pause or clock
+crates/p-reserve-core/src/guard.rs	until	guard	assert!(started.elapsed() < HANG_GUARD, "never came, in {HANG_GUARD:?}: {what}");	the hang guard's own pause or clock
+crates/p-reserve-core/src/guard.rs	until	guard	std::thread::sleep(Duration::from_millis(20));	the hang guard's own pause or clock
+crates/p-usher/tests/common/mod.rs	until	guard	let started = Instant::now();	the hang guard's own pause or clock
+crates/p-usher/tests/common/mod.rs	until	guard	assert!(started.elapsed() < HANG_GUARD, "never came, in {HANG_GUARD:?}: {what}");	the hang guard's own pause or clock
+crates/p-usher/tests/common/mod.rs	until	guard	std::thread::sleep(Duration::from_millis(100));	the hang guard's own pause or clock
+ci/hand-test/tests/time-limit.sh	await	guard	/bin/sleep 0.05	the hang guard's own pause or clock
+mac/apps/Sources/FrontChecks/Harness.swift	hangGuardDate	guard	func hangGuardDate() -> Date { Date(timeIntervalSinceNow: hangGuard) }	the hang guard's own pause or clock
+mac/apps/Sources/FrontChecks/Harness.swift	hangGuardTime	guard	func hangGuardTime() -> DispatchTime { .now() + hangGuard }	the hang guard's own pause or clock
+mac/apps/Sources/FrontChecks/Harness.swift	awaited	guard	if Date() > hangGuardAt { return false }	the hang guard's own pause or clock
+mac/apps/Sources/FrontChecks/Harness.swift	awaited	guard	usleep(50_000)	the hang guard's own pause or clock
 crates/p-act/src/testing.rs	until	guard	let begun = Instant::now();	the hang guard's own pause or clock
 crates/p-act/src/testing.rs	until	guard	assert!(begun.elapsed() < HANG_GUARD, "never came, in {HANG_GUARD:?}: {what}");	the hang guard's own pause or clock
 crates/p-act/src/testing.rs	until	guard	std::thread::sleep(Duration::from_millis(2));	the hang guard's own pause or clock
@@ -30,6 +52,47 @@ crates/p-robe/src/testguard.rs	recv_where	guard	let got = receiver.recv_timeout(
 crates/p-robe/src/testguard.rs	recv_where	guard	if begun.elapsed() >= HANG_GUARD {	the hang guard's own pause or clock
 
 # What cannot be an event or a clock of the test, and what only looks like a wait.
+crates/p-lace/src/cli.rs	show_and_list_print_status_and_facts_escaped_and_json_carries_them	clock	board.keep("ws01", &source, Instant::now(), Shown { state: State::Up, facts });	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-lace/tests/host_cmd.rs	the_sync_loop_says_when_it_starts_failing_and_when_it_recovers_once_each	duration	assert_eq!(pauses, vec![Duration::from_secs(30); 6], "the poll interval, and no real waiting");	a value that is parsed, computed with or compared; nothing waits
+crates/p-lace/tests/status.rs	an_answer_older_than_status_cache_or_of_another_source_is_unknown	clock	let t0 = Instant::now();	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-lace/tests/status.rs	the_api_shows_status_and_facts_only_for_a_resource_with_a_source_at_both_entrances	clock	board.keep("ws01", &source(), Instant::now(), up("16"));	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-lace/tests/status.rs	status_is_shown_never_decided_on_a_down_resource_is_reserved	clock	Instant::now(),	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-lace/tests/status.rs	the_real_client_asks_once_follows_no_redirect_reads_no_more_than_the_bound_and_ends_in_time	clock	let now = Instant::now();	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-lace/tests/status.rs	the_real_client_asks_once_follows_no_redirect_reads_no_more_than_the_bound_and_ends_in_time	duration	let hurried = Prometheus::with_limit(&url, None, Duration::from_millis(100)).unwrap();	the client's limit is the subject and the double never answers this query: only the limit can end it
+crates/p-lace/tests/status.rs	prometheus_that_does_not_answer_is_unknown_everywhere_and_a_read_does_not_wait	clock	board.keep("ws01", ws01.status.as_ref().unwrap(), Instant::now(), up("16"));	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-lace/tests/status.rs	prometheus_that_does_not_answer_is_unknown_everywhere_and_a_read_does_not_wait	clock	board.shown("ws01", ws01.status.as_ref(), Instant::now()),	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-lace/tests/ui.rs	the_status_panel_is_there_for_a_resource_with_a_source_and_absent_without	clock	Instant::now(),	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-layer/tests/daemon.rs	start	clock	let (moved, started) = (Arc::new(Mutex::new(Duration::ZERO)), Instant::now());	the sampler's clock: a point to count from, moved by the test
+crates/p-layer/tests/daemon.rs	a_uid_over_its_connection_cap_is_dropped_until_one_of_its_connections_closes	sleep	tokio::time::sleep(Duration::from_millis(20)).await;	the daemon says nothing when it lets a connection go: the next is tried until served, under the guard
+crates/p-layer/tests/daemon.rs	sample_interval_under_100ms_is_refused_naming_key_value_and_floor	duration	assert_eq!(cfg.sample_interval, Duration::from_millis(100));	a value that is parsed, computed with or compared; nothing waits
+crates/p-layer/tests/service.rs	-	duration	ping: Duration::from_millis(100),	how often the link pings, looks and tries again; its limits beside this are the hang guard
+crates/p-layer/tests/service.rs	-	duration	tick: Duration::from_millis(10),	how often the link pings, looks and tries again; its limits beside this are the hang guard
+crates/p-layer/tests/service.rs	-	duration	pause: Duration::from_millis(50),	how often the link pings, looks and tries again; its limits beside this are the hang guard
+crates/p-orter/tests/city.rs	drop	sleep	std::thread::sleep(Duration::from_millis(100));	cleanup: gc's and dolt's processes are not the test's children and give no event; no verdict
+crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	-	sleep	while [ -d "$T" ]; do sleep 1; done	how often a stand-in looks or stays; no verdict depends on it
+crates/p-reserve/mac/hand-test/tests/helper-run-test.sh	-	sleep	while [ -d "$STUBS" ]; do sleep 1; done ;;	how often a stand-in looks or stays; no verdict depends on it
+crates/p-reserve/src/config.rs	keys_parse_and_a_pair_may_set_its_own_limits	duration	assert_eq!(declared[0].1.fresh_within, Duration::from_secs(5400));	a value that is parsed, computed with or compared; nothing waits
+crates/p-reserve/src/config.rs	keys_parse_and_a_pair_may_set_its_own_limits	duration	assert_eq!(declared[1].1.fresh_within, Duration::from_secs(8 * 86_400));	a value that is parsed, computed with or compared; nothing waits
+crates/p-reserve/src/health.rs	on_a_mac_the_sites_limits_judge_the_last_backup_and_without_them_no_pair_is_ok	duration	assess_declared(&config, &ledger, done + Duration::from_secs(after * 3600), config.from.limits())	a value that is parsed, computed with or compared; nothing waits
+crates/p-reserve/src/owner.rs	answer	sleep	std::thread::sleep(wait.min(Duration::from_millis(10)));	how often the fake person looks at its answer; no verdict depends on it
+crates/p-reserve/src/owner.rs	a_yes_is_old_after_half_an_hour_by_either_clock_a_sleeping_macs_included	clock	let (at, wall) = (Instant::now(), SystemTime::now());	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-reserve/src/serve/daemon.rs	new	clock	question_clock: Mutex::new(Instant::now()),	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-reserve/src/serve/daemon.rs	a_yes_serves_the_connection_it_was_given_to_for_half_an_hour_and_no_other	clock	let old = Yes::given(Instant::now(), SystemTime::now() - YES_LASTS);	a stamp or a point to count from; nothing is judged by how long the test took
+crates/p-reserve/src/serve/daemon.rs	policy	duration	idle_for: Some(Duration::from_secs(600)),	a value that is parsed, computed with or compared; nothing waits
+crates/p-reserve-core/src/lock.rs	a_lock_is_waited_for_until_it_is_free_or_the_wait_is_over	duration	let wait = Duration::from_millis(400);	counted by the test's own time: a pause adds to it and sleeps not
+crates/p-reserve-core/src/marker.rs	a_marker_left_behind_becomes_a_failed_interrupted_entry_that_keeps_the_last_success	duration	fresh_within: Duration::from_secs(1000),	a value that is parsed, computed with or compared; nothing waits
+crates/p-reserve-core/src/marker.rs	a_marker_left_behind_becomes_a_failed_interrupted_entry_that_keeps_the_last_success	duration	first_run_grace: Duration::from_secs(10_000),	a value that is parsed, computed with or compared; nothing waits
+crates/p-reserve-core/src/platform.rs	the_idle_time_is_read_in_nanoseconds_and_nothing_else_is_guessed	duration	assert_eq!(parse_idle(text), Some(Duration::from_millis(90_500)));	a value that is parsed, computed with or compared; nothing waits
+crates/p-usher/src/config.rs	load_reads_a_checked_file_and_treats_a_missing_default_as_defaults	duration	assert_eq!(Config::load(&p, true).unwrap().interval, std::time::Duration::from_secs(5));	a value that is parsed, computed with or compared; nothing waits
+crates/p-usher/src/config.rs	empty_file_gives_defaults	duration	assert_eq!(c.interval, Duration::from_secs(1));	a value that is parsed, computed with or compared; nothing waits
+crates/p-usher/tests/linux_rt.rs	a_starved_canary_gets_its_fifo_hog_demoted	clock	let deadline = Instant::now() + HANG_GUARD;	the bound of a FIFO thread that must not spin on after a failure: the hang guard
+crates/p-usher/tests/linux_rt.rs	a_starved_canary_gets_its_fifo_hog_demoted	clock	while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {	the bound of a FIFO thread that must not spin on after a failure: the hang guard
+crates/p-usher/tests/linux_rt.rs	a_starved_canary_gets_its_fifo_hog_demoted	clock	now: Instant::now(),	the kernel's canaries stamp real time and the check compares with it; the demotion is waited for
+ci/hand-test/tests/pty-check-test.sh	-	sleep	/bin/sleep 0.05	how often a stand-in looks or stays; no verdict depends on it
+ci/linux/tests/run-tests.sh	-	sleep	if mkdir "$CLOCK/first" 2>/dev/null; then read -r _ < "$CLOCK/tick"; else /bin/sleep "${1:?}"; fi	the stand-in clock: after the gated first sleep, or waiting for a pid file, it only paces; no verdict
+ci/linux/tests/run-tests.sh	-	command-limit	CI_STEP_GRACE=1 step_clocked "$T/step-deaf.log" --timeout 1 demo sh -c 'trap "" TERM; echo > "$CLOCK/tick"; exec cat "$CLOCK/never"'	the command ignores TERM and never ends: KILL is needed whatever the grace is
+ci/linux/tests/run-tests.sh	-	sleep	until [ -s "$FAKE_STATE/hang.pid" ]; do [ -d "$FAKE_STATE" ] || exit 0; /bin/sleep 0.05; done	the stand-in clock: after the gated first sleep, or waiting for a pid file, it only paces; no verdict
+ci/linux/tests/run-tests.sh	-	sleep	exec /bin/sleep "$@"	the stand-in clock: after the gated first sleep, or waiting for a pid file, it only paces; no verdict
 crates/p-act/src/pact/http.rs	silence_for_the_idle_timeout_is_a_lost_answer	duration	let impatient = quick().with_timeouts(Duration::from_millis(600), HANG_GUARD);	ureq's idle limit has no clock to move; the server holds until the call has ended, so only that limit can end it
 crates/p-act/src/pact/testnet.rs	transmit_output	socket-limit	set_timeout(self.stream.set_write_timeout(limit(timeout)))?;	the test net's socket waits as long as ureq asks, capped at the hang guard
 crates/p-act/src/pact/testnet.rs	await_input	socket-limit	set_timeout(self.stream.set_read_timeout(limit(timeout)))?;	the test net's socket waits as long as ureq asks, capped at the hang guard
@@ -92,59 +155,14 @@ crates/p-ledge/mac/hand-test/vpn-run.sh	*	hand	*	a hand check a person runs on a
 crates/p-ledge/mac/hand-test/window-run.sh	*	hand	*	a hand check a person runs on a Mac; its waits are for the person and the real system
 crates/p-ledge/mac/tools/dialog-drive/main.swift	*	hand	*	a driver a person runs against the real programs; its waits are for them
 crates/p-ledge/mac/tools/drive/main.swift	*	hand	*	a driver a person runs against the real programs; its waits are for them
+ci/hand-test/pty-check.sh	*	hand	*	a script a person runs on a Mac; its graces and its stall are for the real build
+ci/hand-test/session.sh	*	hand	*	a script a person runs; it names records by the second and reports how long the sweep took
+crates/p-reserve/mac/hand-test/first-backup-run.sh	*	hand	*	a script a person runs against the real programs; its waits are for them
+crates/p-reserve/mac/hand-test/helper-run.sh	*	hand	*	a script a person runs against the real programs; its waits are for them
+crates/p-reserve/mac/hand-test/sftp-run.sh	*	hand	*	a script a person runs against the real programs; its waits are for them
+crates/p-reserve/examples/helper-drive.rs	*	hand	*	a driver a person runs against the real programs; its waits are for them
+crates/p-reserve-core/examples/mac-probe.rs	*	hand	*	a probe a person runs on a Mac; its waits are for the real system
 
-# Still to be mended. None of these lines is left at a candidate (waits.py --candidate).
-ci/hand-test/pty-check.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-ci/hand-test/session.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-ci/hand-test/tests/pty-check-test.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-ci/hand-test/tests/session-test.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-ci/linux/tests/fake-container.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-ci/linux/tests/run-tests.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-ci/package/tests/release-test.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-ci/sweep/tests/mac-apps-test.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-lace/src/cli.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-lace/tests/adapters.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-lace/tests/api.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-lace/tests/host_cmd.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-lace/tests/socket.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-lace/tests/status.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-lace/tests/store_sqlite.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-lace/tests/ui.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-layer/src/engine.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-layer/tests/change.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-layer/tests/daemon.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-layer/tests/service.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-orter/tests/city.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/examples/mac-probe.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/src/books.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/src/lock.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/src/marker.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/src/platform.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/src/relay.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/src/rustic.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/src/snapshot/tools.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/src/testing.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/tests/engine.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve-core/tests/sftp.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/examples/helper-drive.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/mac/hand-test/first-backup-run.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/mac/hand-test/helper-run.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/mac/hand-test/sftp-run.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/mac/hand-test/tests/helper-run-test.sh	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/src/config.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/src/health.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/src/owner.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/src/serve/daemon.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/src/site_tests.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/tests/run.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-reserve/tests/serve.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-usher/src/config.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-usher/tests/adapters.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-usher/tests/linux_rt.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-crates/p-usher/tests/watchdog.rs	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-mac/apps/Sources/FrontChecks/PledgeChecks.swift	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
-mac/apps/Sources/FrontChecks/PreserveChecks.swift	*	owed	*	the third part: p-reserve, p-usher, p-layer, p-lace, p-orter and the scripts outside the crates
 
 # NOT SEEN by the check, named here; these notes are not checked against the tree. Check scripts a person runs, which
 # lie outside tests/ and hand-test/:
@@ -158,3 +176,10 @@ mac/apps/Sources/FrontChecks/PreserveChecks.swift	*	owed	*	the third part: p-res
 #   crates/p-robe/tests/stage1.rs and its call deadlines: a real pledge reads its own clock.
 #   crates/p-robe/src/prover.rs: the row limits around real tools are the product's constants.
 #   crates/p-ledge/tests/real_approvals.rs: request deadlines of 120 and 300 s that a real pledge counts.
+#   crates/p-orter/tests/city.rs: porter's limits around a real gc (GC_LIMIT 45 s, DRAIN 2 s, RUN_LIMIT 180 s).
+#   crates/p-layer/tests: player's 10 s for the daemon and for a view, 10 s for a request's head and body, and 5 s for
+#     status, each against the daemon in the test.
+#   crates/p-lace/tests/socket.rs: the server's 10 s for a request's head.
+#   crates/p-usher/tests/linux_rt.rs: the canary thread has 5 s to start.
+#   crates/p-reserve and p-reserve-core: the SFTP client's limits against a real sshd, 5 s to connect over loopback,
+#     the serve socket's 30 s for a line and 10 s for a write, 60 s for the owner and for the ledger's lock.
