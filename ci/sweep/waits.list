@@ -183,3 +183,5 @@ crates/p-reserve-core/examples/mac-probe.rs	*	hand	*	a probe a person runs on a 
 #   crates/p-usher/tests/linux_rt.rs: the canary thread has 5 s to start.
 #   crates/p-reserve and p-reserve-core: the SFTP client's limits against a real sshd, 5 s to connect over loopback,
 #     the serve socket's 30 s for a line and 10 s for a write, 60 s for the owner and for the ledger's lock.
+# CPU time a program under test may take before the kernel ends it (ulimit -t), a stop for a loop and no wait:
+#   ci/package/tests/run-tests.sh, 10 s; crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh, 120 s.
