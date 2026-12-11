@@ -113,7 +113,12 @@ Tuning limits for non-admins:
   p-usher would move the thread anyway. An empty allowed set refuses
   nothing. The set bounds no other change and never a thread whose result
   is not realtime. An allowed set that cannot be read refuses these two
-  changes; it is never taken as empty.
+  changes; it is never taken as empty. An empty `/etc/p-usher.toml`, or one
+  cut off before `allowed_cpus`, reads as a file without that key: the set
+  is then the isolated CPUs, none on a host without `isolcpus`, so without a
+  status file these two changes may be allowed where the whole file refuses
+  them, and the thread keeps what it got. The file is therefore replaced by
+  a rename, never written in place.
 - The bound for raising a realtime priority and for lowering nice is the
   target process's own soft `RLIMIT_RTPRIO` and `RLIMIT_NICE`, read from
   `/proc` at the act, the same as `chrt` or `renice` by hand. Switching a

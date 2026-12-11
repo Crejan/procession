@@ -310,6 +310,13 @@ functional_users = ["build"]
 alice = "alice.smith@example.org"   # wins over the recipient template
 ```
 
+Replace `/etc/p-usher.toml` by renaming a complete new file over it
+(`sudo mv /etc/p-usher.toml.new /etc/p-usher.toml`), never write it in place:
+while it is empty, or cut off before `allowed_cpus`, and p-usher's status file
+is absent (as when the service is stopped), p-layer may allow a person a
+realtime policy or affinity outside `allowed_cpus`, on any CPU on a host without
+`isolcpus`, and the thread keeps it.
+
 ### Strings from outside
 
 A thread name, a path, a user name, the host name and the text of an error from
