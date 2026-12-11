@@ -155,7 +155,7 @@ struct Holding {
 }
 
 fn holding(shared: &Shared) -> Result<Option<Holding>, String> {
-    let _making = shared.making.lock().map_err(|_| "pledge's lock is poisoned".to_owned())?;
+    let _making = shared.lock_making().map_err(|_| "pledge's lock is poisoned".to_owned())?;
     let state = shared.state_dir();
     let Some(site) = site_of(state).map_err(|e| e.to_string())? else { return Ok(None) };
     let Some(held) = kept(state).map_err(|e| e.to_string())? else { return Ok(None) };
@@ -272,7 +272,7 @@ fn keep_renewed(
     old_end: Timestamp,
 ) -> Result<Vec<String>, NotKept> {
     // What was read before the exchange may have changed during it: a certificate taken from a file, a key retired.
-    let _making = shared.making.lock().map_err(|_| NotKept::Other("pledge's lock is poisoned".into()))?;
+    let _making = shared.lock_making().map_err(|_| NotKept::Other("pledge's lock is poisoned".into()))?;
     let state = shared.state_dir();
     let other = |e: &dyn std::fmt::Display| NotKept::Other(e.to_string());
     let site = site_of(state).map_err(|e| other(&e))?.ok_or_else(|| other(&"the VPN was retired meanwhile"))?;

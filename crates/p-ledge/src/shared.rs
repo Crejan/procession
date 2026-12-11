@@ -163,6 +163,8 @@ pub struct Shared {
     pub dialog_timeout: Duration,
     /// The clock.
     pub clock: Box<dyn Fn() -> Timestamp + Send + Sync>,
+    /// The monotonic clock limits are measured by.
+    pub ticks: crate::ticks::Ticks,
     /// The machine, as far as a VPN profile needs it: whether profiles are written, `security` and `open`.
     pub host: Box<dyn crate::vpn_profile::Host>,
     /// Requests, delegations, answers.
@@ -183,6 +185,9 @@ pub struct Shared {
     pub release_team: std::sync::OnceLock<String>,
     /// Held from the check which keys the purposes have to what follows from it: a key made, retired or named.
     pub making: Mutex<()>,
+    /// How often [`lock_making`](Shared::lock_making) found the lock held, and went to wait for it.
+    #[cfg(test)]
+    pub(crate) making_waited: std::sync::atomic::AtomicUsize,
     /// How the renewal of the VPN certificate stands.
     pub renewal: crate::vpn_renew::Renewal,
     /// Who is subscribed to events on `control.sock`.
@@ -268,6 +273,7 @@ impl Shared {
             known_hosts: parts.known_hosts,
             dialog_timeout: LOGIN_DIALOG,
             clock: Box::new(system_clock),
+            ticks: crate::ticks::Ticks::default(),
             host: Box::new(crate::vpn_profile::System),
             approvals,
             work_dir: parts.work_dir,
@@ -278,6 +284,8 @@ impl Shared {
             link: std::sync::OnceLock::new(),
             release_team: std::sync::OnceLock::new(),
             making: Mutex::new(()),
+            #[cfg(test)]
+            making_waited: std::sync::atomic::AtomicUsize::new(0),
             renewal: crate::vpn_renew::Renewal::default(),
             bus: crate::events::Bus::default(),
             jobs: crate::jobs::Jobs::default(),
@@ -393,6 +401,15 @@ impl Shared {
                 eprintln!("pledge: could not record a lost request: {e}");
             }
         }
+    }
+
+    /// The lock keys are made and retired under.
+    pub(crate) fn lock_making(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, ()>> {
+        #[cfg(test)]
+        if matches!(self.making.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            self.making_waited.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.making.lock()
     }
 
     /// The time now.

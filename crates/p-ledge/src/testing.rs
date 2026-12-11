@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+pub(crate) mod guard;
 mod short_dir;
 
 /// A fresh directory, private to its test and removed when dropped. Where it lies, and why its path is short:
@@ -191,13 +192,10 @@ impl Gate {
         state.waiting -= 1;
     }
 
-    /// Waits until `n` threads stand at the gate; panics after 20 seconds.
+    /// Waits until `n` threads stand at the gate, under the hang guard.
     pub(crate) fn wait_for(&self, n: usize) {
-        let (state, timeout) = self
-            .0
-            .1
-            .wait_timeout_while(self.state(), std::time::Duration::from_secs(60), |s| s.waiting < n)
-            .expect("gate");
+        let (state, timeout) =
+            self.0.1.wait_timeout_while(self.state(), guard::HANG_GUARD, |s| s.waiting < n).expect("gate");
         assert!(!timeout.timed_out() || state.waiting >= n, "{} at the gate, not {n}", state.waiting);
     }
 }
@@ -263,6 +261,7 @@ mod rig {
         pub dialogs: Arc<Scripted>,
         pub dir: TestDir,
         live: bool,
+        stands_at: Arc<std::sync::atomic::AtomicI64>,
     }
 
     impl Rig {
@@ -334,11 +333,28 @@ mod rig {
             let dir = TestDir::new("conn");
             setup(dir.path());
             let dialogs = Arc::new(Scripted::new(answers));
-            let shared = Self::shared_for(&dir, &dialogs, live, holder);
-            Self { shared: Arc::new(shared), dialogs, dir, live }
+            let stands_at = Arc::default();
+            let shared = Self::shared_for(&dir, &dialogs, live, holder, &stands_at);
+            Self { shared: Arc::new(shared), dialogs, dir, live, stands_at }
         }
 
-        fn shared_for(dir: &TestDir, dialogs: &Arc<Scripted>, live: bool, holder: Option<Holders>) -> Shared {
+        /// Stops pledge's clock at `unix`, for as long as the test says.
+        pub fn clock_at(&self, unix: i64) {
+            self.stands_at.store(unix, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Lets pledge's clock go as it did before [`clock_at`](Self::clock_at).
+        pub fn clock_goes(&self) {
+            self.clock_at(0);
+        }
+
+        fn shared_for(
+            dir: &TestDir,
+            dialogs: &Arc<Scripted>,
+            live: bool,
+            holder: Option<Holders>,
+            stands_at: &Arc<std::sync::atomic::AtomicI64>,
+        ) -> Shared {
             let holders =
                 holder.unwrap_or_else(|| Holders::one(Box::new(super::holder_in_thread(&dir.path().join("keys")).0)));
             let (record, _) =
@@ -358,9 +374,13 @@ mod rig {
             // No test reaches the programs of the machine it runs on, which on a Mac would change the person's trust
             // settings and hand them a profile: a test of that path puts its own stand-in here.
             shared.host = Box::new(NoMac);
-            if !live {
-                shared.clock = Box::new(|| Timestamp::from_unix(NOW).expect("time"));
-            }
+            shared.ticks = dialogs.hand.ticks();
+            let stands_at = Arc::clone(stands_at);
+            shared.clock = Box::new(move || match stands_at.load(std::sync::atomic::Ordering::SeqCst) {
+                0 if live => crate::shared::system_clock(),
+                0 => Timestamp::from_unix(NOW).expect("time"),
+                at => Timestamp::from_unix(at).expect("time"),
+            });
             shared
         }
 
@@ -368,7 +388,7 @@ mod rig {
         pub fn restart(&mut self) {
             // Close the old record so that its lock is released.
             *self.shared.record.lock().expect("lock") = Record::failing();
-            self.shared = Arc::new(Self::shared_for(&self.dir, &self.dialogs, self.live, None));
+            self.shared = Arc::new(Self::shared_for(&self.dir, &self.dialogs, self.live, None, &self.stands_at));
             self.shared.settle_lost();
         }
 

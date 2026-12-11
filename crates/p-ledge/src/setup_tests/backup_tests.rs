@@ -3,6 +3,7 @@
 //! `a-macs-backup-key-travels-in-the-enrolment-request`).
 
 use super::*;
+use crate::testing::guard::HANG_GUARD;
 use crate::x509::{Certificate, pem_certificate};
 
 /// The provider's host key of these tests: public only, no private half is anywhere here.
@@ -86,7 +87,7 @@ fn a_macs_backup_key_is_in_the_enrolment_request_exactly_when_the_bundle_has_bac
     assert_ne!(requested_doc(&again)["backup_key"], named.as_str());
     assert_eq!((&again["data"]["backup_key_made"], bound_keys(&rig).len()), (&json!(true), 2));
     // A key that was retired is made anew.
-    let wait = Wait::up_to(Duration::from_secs(5));
+    let wait = Wait::up_to(HANG_GUARD);
     rig.shared.retire_key(&key.fingerprint, &Ask { words: "retire", wait: &wait }).expect("retired");
     let again = setup(&rig, &sealed_with(&target()));
     assert_ne!(requested_doc(&again)["backup_key"], named.as_str());

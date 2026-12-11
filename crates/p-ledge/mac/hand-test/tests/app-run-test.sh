@@ -26,12 +26,28 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; tail -n 30 "$T/out" 2> /dev
 # A checkout with the script and the real bundle.sh and Info.plist.
 REPO=$T/repo
 mkdir -p "$REPO/crates/p-ledge/mac/hand-test" "$REPO/mac/apps/bundle" "$T/home" "$T/stubs" "$T/b"
-cp "$HERE/../app-run.sh" "$REPO/crates/p-ledge/mac/hand-test/"
+cp "$HERE/../app-run.sh" "$HERE/../found.sh" "$REPO/crates/p-ledge/mac/hand-test/"
 cp "$ROOT/mac/apps/bundle.sh" "$REPO/mac/apps/"
 cp "$ROOT/mac/apps/bundle/pledge.plist" "$REPO/mac/apps/bundle/"
 ( cd "$REPO" && git init -q . && git config user.email t@example.org && git config user.name t && git add -A && git commit -q -m one ) || exit 2
 
 stub() { cat > "$T/stubs/$1"; chmod 755 "$T/stubs/$1"; }
+# The test's clock. A second of the script passes only once the stand-in for the person has done all the script asked
+# of them so far. Where that stand-in leaves undone what the script waits for, it writes into $STUBS/instant how many of
+# the script's seconds pass at once. The stand-ins themselves sleep with /bin/sleep.
+stub sleep <<'S'
+#!/bin/sh
+log=$(ls -t "$HOME"/procession-archives/hand-checks/pledge-app-*.log 2> /dev/null | head -n 1)
+person=$(cat "$STUBS/person" 2> /dev/null)
+. "$STANDIN_HELPERS"
+behind() {
+  [ -n "$log" ] && [ -n "$person" ] && kill -0 "$person" && [ "$(cat "$STUBS/handled" || echo 0)" -lt "$(grep -c '^NOW: ' "$log")" ]
+}
+hang_wait '! behind' 
+left=$(cat "$STUBS/instant" 2> /dev/null)
+[ "${left:-0}" -gt 0 ] || exec /bin/sleep "$@"
+echo "$((left - 1))" > "$STUBS/instant"
+S
 # swift build makes the two programs the script uses.
 stub swift <<'S'
 #!/bin/sh
@@ -42,6 +58,8 @@ while [ "$#" -gt 0 ]; do case "$1" in --scratch-path) out=$2/release; shift ;; -
 if [ -e "$STUBS/red" ]; then echo "$STUBS/mac/apps/Sources/PledgeApp/KeysPane.swift:3:1: error: stand-in"; exit 1; fi
 mkdir -p "$out" && cp "$STUBS/front-checks" "$STUBS/pledge-app" "$out/"
 S
+. "$HERE/../found.sh"
+export STANDIN_HELPERS=$HERE/../found.sh
 stub front-checks <<'S'
 #!/bin/sh
 [ "$1" = --pledge ] && [ -x "$2" ] || exit 2
@@ -78,9 +96,11 @@ d=$2
 P=$d/../bin/pledge
 c() { "$P" "$@" --socket-dir "$d"; }
 fp() { c keys list | awk '$1 == "shared" { print $2; exit }'; }
-seen=0 n=0
-while [ "$n" -lt 600 ] && [ -x "$P" ]; do
-  n=$((n + 1))
+asked() { grep -o 'Allow? \[y/N\]' "$d/../serve.out" | wc -l; }
+. "$STANDIN_HELPERS"
+echo $$ > "$STUBS/person"
+seen=0
+act() {
   log=$(ls -t "$HOME"/procession-archives/hand-checks/pledge-app-*.log | head -n 1)
   total=$(grep -c '^NOW: ' "$log")
   while [ "$seen" -lt "$total" ]; do
@@ -88,19 +108,26 @@ while [ "$n" -lt 600 ] && [ -x "$P" ]; do
     line=$(grep '^NOW: ' "$log" | sed -n "${seen}p")
     case "$line" in
       *"press Copy public key"*)
-        if [ -e "$STUBS/bad" ]; then echo "a secret of the person" > "$STUBS/clipboard"
+        if [ -e "$STUBS/bad" ]; then echo "a secret of the person" > "$STUBS/clipboard"; echo "$HANG_GUARD" > "$STUBS/instant"
         else c keys list | sed -n 's/^shared  *SHA256:[^ ]*  //p' | tr -d '\n' > "$STUBS/clipboard"
         fi ;;
-      *"press Retire; in the alert that comes, press Cancel"*) [ ! -e "$STUBS/bad" ] || { c keys retire "$(fp)" > /dev/null 2>&1 & } ;;
+      *"press Retire; in the alert that comes, press Cancel"*)
+        # The wrong app: it retires, and pledge has asked about it before this counts as done.
+        if [ -e "$STUBS/bad" ]; then
+          before=$(asked)
+          c keys retire "$(fp)" > /dev/null 2>&1 &
+          hang_wait '[ "$(asked)" -gt "$before" ]' 
+        fi ;;
       *"confirm with Retire"*) f=$(fp); [ -z "$f" ] || { c keys retire "$f" > /dev/null 2>&1 & } ;;
       *"confirm with Withdraw"*) c agents withdraw "$(c agents list | awk '$1 == "active" { print $2; exit }')" > /dev/null 2>&1 ;;
       *"press Admit on "*) c programs admit /usr/bin/example-one > /dev/null 2>&1 & ;;
       *"press Forget on "*) c programs forget /usr/bin/example-two > /dev/null 2>&1 & ;;
-      *"choose Quit"*) exit 0 ;;
+      *"choose Quit"*) echo "$seen" > "$STUBS/handled"; exit 0 ;;
     esac
+    echo "$seen" > "$STUBS/handled"
   done
-  sleep 0.2
-done
+}
+stand_while '[ -x "$P" ] && { act; true; }' 
 S
 
 yes_file() { i=0; : > "$T/answers"; while [ "$i" -lt 60 ]; do echo y >> "$T/answers"; i=$((i + 1)); done; }
@@ -109,8 +136,9 @@ RUN=$REPO/crates/p-ledge/mac/hand-test/app-run.sh
 STATE=$T/home/procession-archives/hand-checks/pledge-app.state
 # go ARGUMENTS...: one run under limits of the kernel; RC, its output in $T/out.
 go() {
+  rm -f "$T/stubs/person" "$T/stubs/handled" "$T/stubs/instant"
   (ulimit -t 60; ulimit -f 1000000
-   HOME=$T/home STUBS=$T/stubs PATH="$T/stubs:$PATH" APP_RUN_TTY=$T/answers APP_RUN_BASE=$T/b APP_RUN_PATIENCE=5 \
+   HOME=$T/home STUBS=$T/stubs PATH="$T/stubs:$PATH" APP_RUN_TTY=$T/answers APP_RUN_BASE=$T/b HANG_GUARD=$HANG_GUARD \
      sh "$RUN" --any-os "$@") < /dev/null > "$T/out" 2>&1
   RC=$?
 }

@@ -241,7 +241,7 @@ launchctl kill SIGSTOP "$AGENT" >>"$LOG" 2>&1 || stop "cannot stop $AGENT"
 EXEC=$!
 echo "$EXEC" >"$WORK/exec.pid"
 n=0
-until became_preserve "$EXEC" || [ "$n" -ge 20 ]; do sleep 1; n=$((n + 1)); done
+until became_preserve "$EXEC" || [ "$n" -ge "$HANG_GUARD" ]; do sleep 1; n=$((n + 1)); done
 if became_preserve "$EXEC"; then became=0; else became=1; fi
 "$WORK/bin/drive-preserve" "$TEAM" ask "$NS-queued" >"$WORK/queued.out" 2>&1 &
 QUEUED=$!
@@ -272,7 +272,7 @@ printf '%s\n' "$SHORT" >"$WORK/short.dir"
 SERVE=$!
 words="the XPC service $SERVICE is not served by this pledge"
 n=0
-until grep -qF "$words" "$WORK/serve.out" || [ "$n" -ge 20 ]; do sleep 1; n=$((n + 1)); done
+until grep -qF "$words" "$WORK/serve.out" || [ "$n" -ge "$HANG_GUARD" ]; do sleep 1; n=$((n + 1)); done
 sleep 3
 cat "$WORK/serve.out" >>"$LOG"
 check "pledge_serve_in_a_terminal: it says that it does not serve $SERVICE" \

@@ -12,6 +12,9 @@ LC_ALL=C
 export LC_ALL
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+. "$HERE/../found.sh" || exit 2
+export HANG_GUARD
+export STANDIN_HELPERS=$HERE/../found.sh
 SCRIPT=$HERE/../window-run.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/window-run-test.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
@@ -59,6 +62,14 @@ ASK
 chmod +x "$dir/debug/examples/dialog-ask"
 STUB
 printf '#!/bin/sh\nexit 0\n' > "$T/stubs/swiftc"
+# The test's clock. The second the script gives a window it holds open passes once that stand-in has settled: it holds
+# ($STUBS/holding), or it has ended (the script's rc file of it is there). The stand-ins sleep with /bin/sleep.
+cat > "$T/stubs/sleep" <<'STUB'
+#!/bin/sh
+[ "$1" = 1 ] || exec /bin/sleep "$@"
+. "$STANDIN_HELPERS"
+hang_wait '[ -e "$STUBS/holding" ] || ls "$TMPDIR"/window-run.*/rc' 
+STUB
 # pop NAME: the first line of the queue of that program, printed with its \n as line breaks. A line that starts with HOLD is
 # a window that stays up: it ends only when the script, after starting it, has said what to press, as a person would end it.
 # If that never comes it ends by itself, as at its deadline.
@@ -69,16 +80,15 @@ line=$(sed -n 1p "$f"); sed 1d "$f" > "$f.new"; mv "$f.new" "$f"
 case "$line" in
   "HOLD "*)
     line=${line#HOLD }
-    i=0
-    until awk '/^\+ /{ told = 0 } /^NOW: /{ told = 1 } END { exit !told }' "$HOME"/procession-archives/hand-checks/window-*.log; do
-      i=$((i + 1))
-      [ "$i" -lt 20 ] || { echo "after 20.0 s: closed at the deadline"; exit 0; }
-      sleep 1
-    done ;;
+    . "$STANDIN_HELPERS"
+    told() { awk '/^\+ /{ told = 0 } /^NOW: /{ told = 1 } END { exit !told }' "$HOME"/procession-archives/hand-checks/window-*.log; }
+    : > "$STUBS/holding"
+    hang_wait told || { echo "after 20.0 s: closed at the deadline"; rm -f "$STUBS/holding"; exit 0; }
+    rm -f "$STUBS/holding" ;;
 esac
 printf '%b\n' "$line"
 STUB
-chmod +x "$T/stubs/make" "$T/stubs/cargo" "$T/stubs/swiftc" "$T/stubs/pop"
+chmod +x "$T/stubs/make" "$T/stubs/cargo" "$T/stubs/swiftc" "$T/stubs/pop" "$T/stubs/sleep"
 
 # What the programs print, in the order the script starts them (V the drive, A pledge's tool), when every press is the one asked for.
 queues() {

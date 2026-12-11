@@ -70,6 +70,7 @@ pub struct LineReader {
     reader: BufReader<UnixStream>,
     socket: UnixStream,
     timeout: Duration,
+    ticks: crate::ticks::Ticks,
 }
 
 impl LineReader {
@@ -79,7 +80,12 @@ impl LineReader {
     ///
     /// The operating system's error if the socket cannot be cloned.
     pub fn new(socket: &UnixStream) -> io::Result<Self> {
-        Ok(Self { reader: BufReader::new(socket.try_clone()?), socket: socket.try_clone()?, timeout: LINE_TIMEOUT })
+        Ok(Self {
+            reader: BufReader::new(socket.try_clone()?),
+            socket: socket.try_clone()?,
+            timeout: LINE_TIMEOUT,
+            ticks: crate::ticks::Ticks::default(),
+        })
     }
 
     /// The next line without its `\n`; `Ok(None)` if the connection ended
@@ -95,7 +101,10 @@ impl LineReader {
             let timeout = match started {
                 None => None,
                 Some(at) => Some(
-                    self.timeout.checked_sub(at.elapsed()).filter(|left| !left.is_zero()).ok_or(LineError::Timeout)?,
+                    self.timeout
+                        .checked_sub(self.ticks.since(at))
+                        .filter(|left| !left.is_zero())
+                        .ok_or(LineError::Timeout)?,
                 ),
             };
             // macOS refuses to set a timeout on a socket whose peer has gone
@@ -116,7 +125,7 @@ impl LineReader {
                     Err(LineError::Io(io::ErrorKind::UnexpectedEof.into()))
                 };
             }
-            started.get_or_insert_with(Instant::now);
+            started.get_or_insert_with(|| self.ticks.now());
             let (taken, done) = match buffer.iter().position(|b| *b == b'\n') {
                 Some(end) => (end + 1, true),
                 None => (buffer.len(), false),
@@ -740,7 +749,7 @@ fn keys_create(shared: &Shared, access: &Access, args: CreateArgs) -> Result<Val
         _ => return Err(Code::BadArguments),
     };
     presence(shared, &question)?;
-    let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    let _making = shared.lock_making().map_err(|_| Code::Unavailable)?;
     // One key per purpose, also if another was made while this question was open.
     if PURPOSES.contains(&args.purpose.as_str()) && shared.key_with_purpose(&args.purpose).is_some() {
         return Err(Code::AlreadyExists);
@@ -765,7 +774,7 @@ fn keys_retire(shared: &Shared, fingerprint: &str) -> Result<Value, Code> {
         presence(shared, &question)?;
     }
     // Not while a setup names the keys there are.
-    let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    let _making = shared.lock_making().map_err(|_| Code::Unavailable)?;
     let wait = Wait::up_to(PRESENCE_TIMEOUT);
     shared.retire_key(fingerprint, &Ask { words: &question, wait: &wait }).map_err(|e| match e {
         crate::error::Error::Refused(_) => Code::PresenceDenied,
@@ -1021,6 +1030,8 @@ mod tests {
     use super::*;
     use crate::dialog::Answer;
     use crate::testing::Rig;
+    use crate::testing::guard::{HANG_GUARD, holds, recv};
+    use crate::ticks::Hand;
 
     fn connect(rig: &Rig) -> UnixStream {
         let (client, server) = UnixStream::pair().expect("pair");
@@ -1260,13 +1271,13 @@ mod tests {
 
     impl Lines {
         fn of(stream: &UnixStream) -> Self {
-            stream.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+            stream.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
             Self(BufReader::new(stream.try_clone().expect("clone")))
         }
 
         fn next(&mut self) -> Value {
             let mut line = String::new();
-            self.0.read_line(&mut line).expect("a line within 10 s");
+            self.0.read_line(&mut line).expect("a line");
             serde_json::from_str(&line).expect("json")
         }
     }
@@ -1300,19 +1311,25 @@ mod tests {
     #[test]
     fn a_subscriber_that_does_not_keep_up_is_told_it_lost_events_and_may_subscribe_again() {
         let rig = Rig::new([]);
-        let mut slow = connect(&rig);
+        let (mut slow, server) = UnixStream::pair().expect("pair");
+        let (shared, its_end) = (Arc::clone(&rig.shared), server.try_clone().expect("clone"));
+        thread::spawn(move || serve(&shared, server));
         let mut lines = Lines::of(&slow);
         assert_eq!(call(&mut slow, "events.subscribe", json!({}))["result"], "ok");
+        // No write to this front end gives up by itself: a writer of the record that waited for it would never go on.
+        its_end.set_write_timeout(None).expect("no limit");
         // Written without the flush of each entry, which on a Mac alone takes more than the time judged here.
         rig.shared.record.lock().expect("record").unflushed();
         // Nobody reads: the socket buffer and the queue fill, and the subscriber is dropped, never waited for.
         let padding = "x".repeat(8 * 1024);
-        let started = Instant::now();
-        for n in 0..(crate::events::QUEUE as u64 + 64) {
-            rig.shared.event("probe", json!({"n": n, "padding": padding}));
-        }
-        // A writer that waited for the front end would wait until the connection's write timeout ended it.
-        assert!(started.elapsed() < WRITE_TIMEOUT / 2, "writing the record never waits for a front end");
+        let (shared, (done, written)) = (Arc::clone(&rig.shared), std::sync::mpsc::channel());
+        thread::spawn(move || {
+            for n in 0..(crate::events::QUEUE as u64 + 64) {
+                shared.event("probe", json!({"n": n, "padding": padding}));
+            }
+            done.send(()).expect("the test waits");
+        });
+        recv("writing the record never waits for a front end", &written);
         let mut last = 0;
         loop {
             let event = lines.next();
@@ -1333,7 +1350,7 @@ mod tests {
     fn a_connection_that_does_not_take_a_line_is_closed() {
         let (mut front_end, server) = UnixStream::pair().expect("pair");
         // Set while both ends are there: macOS refuses it on a socket whose peer has gone.
-        front_end.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        front_end.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
         server.set_write_timeout(Some(Duration::from_millis(200))).expect("timeout");
         let out: Out = Arc::new(Mutex::new(server));
         // Nobody reads: the buffer fills, and a write runs into the timeout.
@@ -1507,20 +1524,27 @@ mod tests {
 
     #[test]
     fn a_line_that_does_not_end_in_time_is_a_timeout_but_silence_between_lines_is_not() {
+        let clocked = |socket: &UnixStream| {
+            let (mut reader, hand) = (LineReader::new(socket).expect("reader"), Hand::new());
+            reader.ticks = hand.ticks();
+            (reader, hand)
+        };
+        // A line has begun; its time passes before its end comes.
         let (mut a, b) = UnixStream::pair().expect("pair");
-        let mut reader = LineReader::new(&b).expect("reader");
-        reader.timeout = Duration::from_millis(150);
+        let (mut reader, hand) = clocked(&b);
+        let reading = thread::spawn(move || reader.next_line());
         a.write_all(b"begun").expect("write");
-        assert!(matches!(reader.next_line(), Err(LineError::Timeout)));
+        holds("the line's time has begun", || hand.all_looks() >= 1);
+        hand.advance(LINE_TIMEOUT);
+        a.write_all(b"more").expect("write");
+        assert!(matches!(reading.join().expect("thread"), Err(LineError::Timeout)));
+        // Before a line's first byte no time runs, and the socket has no limit then.
         let (mut c, d) = UnixStream::pair().expect("pair");
-        let mut reader = LineReader::new(&d).expect("reader");
-        reader.timeout = Duration::from_millis(100);
-        let late = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(400));
-            c.write_all(b"late\n").expect("write");
-        });
+        let (mut reader, hand) = clocked(&d);
+        hand.advance(LINE_TIMEOUT * 360);
+        c.write_all(b"late\n").expect("write");
         assert_eq!(reader.next_line().expect("line"), Some(b"late".to_vec()), "no timeout before the first byte");
-        late.join().expect("thread");
+        assert_eq!(d.read_timeout().expect("the socket's limit"), None);
     }
 
     #[test]

@@ -32,6 +32,8 @@ moved() {
 moved "$HERE/../package-run.sh" "$TREE/mac/hand-test/package-run.sh"
 moved "$HERE/../../../doc/package-on-a-mac.md" "$TREE/doc/package-on-a-mac.md"
 cp "$HERE/../found.sh" "$TREE/mac/hand-test/found.sh"
+. "$HERE/../found.sh"
+export STANDIN_HELPERS=$HERE/../found.sh
 (
   cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
     && git add -A && git commit -q -m one && git tag release-9.9
@@ -48,6 +50,15 @@ PKG=$T/home/procession-archives/release-9.9/mac/release/procession-release-9.9-a
 mkdir -p "$(dirname "$PKG")" && echo package > "$PKG"
 
 stub() { cat > "$T/stubs/$1"; chmod +x "$T/stubs/$1"; }
+# The test's clock. A stand-in that leaves undone what the script waits for writes into $F/instant how many of the
+# script's seconds pass at once: the script's patience runs out for what will not come, and for nothing else. The
+# stand-ins themselves sleep with /bin/sleep.
+stub sleep <<S
+#!/bin/sh
+left=\$(cat "$F/instant" 2> /dev/null)
+[ "\${left:-0}" -gt 0 ] || exec /bin/sleep "\$@"
+echo "\$((left - 1))" > "$F/instant"
+S
 stub uname <<'S'
 #!/bin/sh
 echo Darwin
@@ -129,41 +140,49 @@ case "\$1" in
     echo "pledge: serving. SSH agent socket: \$state/agent.sock"
     echo "pledge: control socket: only programs signed by team TESTTEAM00 may use it, by their own code signature"
     # What the stand-in for the app puts in $F/dropped, this one says, as pledge says it of a connection it drops.
-    n=0
-    while [ "\$n" -lt 60 ]; do
-      if [ -e "$F/dropped" ]; then cat "$F/dropped"; rm -f "$F/dropped"; fi
-      sleep 1; n=\$((n + 1))
-    done ;;
+    . "\$STANDIN_HELPERS"
+    say_drops() { if [ -e "$F/dropped" ]; then cat "$F/dropped"; rm -f "$F/dropped"; fi; }
+    stand_while 'say_drops; [ -d "$F" ]' ;;
 esac
 S
 chmod +x "$T/pledge"
 # The installed app's program, and so the copy of it. Installed: a person presses Forget in it, unless a case says that
-# nobody does or that pledge drops it. The copy: pledge drops it, unless a case says it lets it in.
+# nobody does or that pledge drops it. The copy: pledge drops it, unless a case says it lets it in. Each does its part
+# first, to the line the serving pledge says of it, then says that it has ($F/acted) and runs on until the script ends it.
+cat > "$T/app-parts" <<S
+drop() { echo "pledge: control socket: a connection was dropped: it is not code that holds a Developer ID signature, valid and with the hardened runtime" > "$F/dropped.new" && mv "$F/dropped.new" "$F/dropped"; }
+# said: waits until the stand-in for pledge has said the drop.
+. "\$STANDIN_HELPERS"
+said() { hang_wait '[ ! -e "$F/dropped" ]'; }
+# never: what the script waits for will not come: its patience may pass at once.
+never() { echo $HANG_GUARD > "$F/instant"; }
+runs_on() { : > "$F/acted"; stand_while '[ -d "$F" ]'; }
+S
 cat > "$T/pledge-app" <<S
 #!/bin/sh
-drop() { echo "pledge: control socket: a connection was dropped: it is not code that holds a Developer ID signature, valid and with the hardened runtime" > "$F/dropped.new" && mv "$F/dropped.new" "$F/dropped"; }
+. "$T/app-parts"
 case "\$0" in
   */copy/pledge-app)
-    if [ -e "$F/interrupt" ]; then kill -TERM \$PPID; elif [ ! -e "$F/copy-let-in" ]; then drop; fi ;;
+    if [ -e "$F/interrupt" ]; then kill -TERM \$PPID; elif [ -e "$F/copy-let-in" ]; then never; else drop; fi ;;
   *)
-    if [ -e "$F/app-dropped" ]; then drop; elif [ ! -e "$F/nobody-presses" ]; then : > "$F/forgot"; fi ;;
+    if [ -e "$F/app-dropped" ]; then drop; said; never
+    elif [ -e "$F/nobody-presses" ]; then never
+    else : > "$F/forgot"; fi ;;
 esac
-n=0
-while [ "\$n" -lt 60 ]; do sleep 1; n=\$((n + 1)); done
+runs_on
 S
 chmod +x "$T/pledge-app"
 # preserve's app and the copy of it ask pledge on the Setup pane: the installed one is answered, the copy is dropped, unless a
 # case says otherwise.
 cat > "$T/preserve-app" <<S
 #!/bin/sh
-drop() { echo "pledge: control socket: a connection was dropped: it is not code that holds a Developer ID signature, valid and with the hardened runtime" > "$F/dropped.new" && mv "$F/dropped.new" "$F/dropped"; }
+. "$T/app-parts"
 case "\$0" in
   */copy/preserve-app)
-    if [ -e "$F/interrupt" ]; then kill -TERM \$PPID; elif [ ! -e "$F/copy-let-in" ]; then drop; fi ;;
-  *) if [ -e "$F/app-dropped" ]; then drop; fi ;;
+    if [ -e "$F/interrupt" ]; then kill -TERM \$PPID; elif [ -e "$F/copy-let-in" ]; then never; else drop; fi ;;
+  *) if [ -e "$F/app-dropped" ]; then drop; said; fi ;;
 esac
-n=0
-while [ "\$n" -lt 60 ]; do sleep 1; n=\$((n + 1)); done
+runs_on
 S
 chmod +x "$T/preserve-app"
 stub open <<S
@@ -171,9 +190,12 @@ stub open <<S
 # open -n APP --args ...: the app runs on, detached.
 app=\$2
 shift 3
-rm -f "$F/forgot"
+rm -f "$F/forgot" "$F/acted"
 n=\${app##*/}
 "\$app/Contents/MacOS/\${n%.app}-app" "\$@" < /dev/null > /dev/null 2>&1 &
+# Not before the app has done its part: what the person sees and says of it comes after it.
+. "\$STANDIN_HELPERS"
+hang_wait '[ -e "$F/acted" ]' 
 S
 # The installer puts the package's files there and loads its four services; preserve serve makes its socket.
 stub installer <<S
@@ -251,10 +273,10 @@ printf '\ny\n' > "$T/sees"
 printf '\npledge is not running.\n' > "$T/sees-other"
 # go ARGUMENTS...: one run, under limits of the kernel; the person's return is on its input, unless $IN says otherwise.
 go() {
-  rm -f "$F/sudo.log" "$F/forgot" "$F/dropped"
+  rm -f "$F/sudo.log" "$F/forgot" "$F/dropped" "$F/instant"
   sleep 1
   ( ulimit -t 60; ulimit -f 20000
-    HOME=$T/home TMPDIR=$T PACKAGE_RUN_PATIENCE=3 PATH="$T/stubs:$PATH" sh "$RUN" "$@" ) > "$T/out" 2>&1 < "${IN:-$T/return}"
+    HOME=$T/home TMPDIR=$T PATH="$T/stubs:$PATH" sh "$RUN" "$@" ) > "$T/out" 2>&1 < "${IN:-$T/return}"
 }
 # no_app_left: no process of the installed app or of the copy, and no copy.
 no_app_left() { ! pgrep -f "(pledge-app --socket-dir|preserve-app --pledge-socket-dir) $T/pledge-package" > /dev/null 2>&1 && ! ls -d "$T"/pledge-package.*/copy > /dev/null 2>&1; }
@@ -315,11 +337,9 @@ check "app: pledge dropping the installed app differs, with pledge's line" \
   'test "$rc" -eq 1 && grep -q "42: differs: pledge dropped a connection: pledge: control socket" "$T/out" && no_app_left'
 rm "$F/app-dropped"
 : > "$F/copy-let-in"
-sed -i.was 's/wait_for 30 /wait_for 3 /' "$RUN" && git -C "$T/repo" commit -q -a -m short
 go --phase app; rc=$?
 check "app: a copy that pledge does not drop differs at 43, and the copy is removed" \
   'test "$rc" -eq 1 && verdict "42: as expected" && verdict "43: differs: " && installed && no_app_left'
-mv "$RUN.was" "$RUN" && git -C "$T/repo" reset -q --hard HEAD~1
 rm "$F/copy-let-in"
 : > "$F/copy-keeps-signature"
 go --phase app; rc=$?

@@ -20,6 +20,9 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; tail -n 30 "$T/out" 2> /dev
 
 mkdir -p "$T/repo/crates/p-ledge/mac/hand-test" "$T/home" "$T/stubs" "$T/base"
 cp "$SCRIPT" "$HERE/../found.sh" "$T/repo/crates/p-ledge/mac/hand-test/"
+. "$HERE/../found.sh" || exit 2
+export HANG_GUARD
+export STANDIN_HELPERS=$HERE/../found.sh
 (
   cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
     && git add -A && git commit -q -m one
@@ -33,9 +36,10 @@ cat > "$T/stubs/pledge" <<'PLEDGE'
 [ "$1" = serve ] || exit 2
 shift
 while [ "$#" -gt 0 ]; do case "$1" in --socket-dir) dir=$2 ;; esac; shift; done
-python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(600)' "$dir/control.sock" &
+python3 -c 'import signal,socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); signal.pause()' "$dir/control.sock" &
 py=$!
-n=0; while [ ! -S "$dir/control.sock" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+. "$STANDIN_HELPERS"
+hang_wait '[ -S "$dir/control.sock" ]' 
 trap 'kill $py 2> /dev/null; exit 0' TERM
 echo "pledge: serving. SSH agent socket: $dir/agent.sock" >&2
 if [ "${STUB_OPEN:-0}" = 1 ]; then

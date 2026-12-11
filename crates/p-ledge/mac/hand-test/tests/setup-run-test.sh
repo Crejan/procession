@@ -14,6 +14,9 @@ HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 HAND=$(cd "$HERE/.." && pwd -P) || exit 2
 CRATE=$(cd "$HAND/../.." && pwd -P) || exit 2
 . "$CRATE/../../ci/hand-test/tests/time-limit.sh" || exit 2
+. "$HAND/found.sh" || exit 2
+export HANG_GUARD
+export STANDIN_HELPERS=$HAND/found.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/setup-run-test.XXXXXX") || exit 2
 trap 'pkill -f "$T/stubs/" 2> /dev/null; rm -rf "${T:?}"' EXIT
 
@@ -58,19 +61,17 @@ case "$1" in
     rm -f "$D/agent.sock"
     # An agent socket that lists no key and signs nothing; with a file "$STUBS/offers" it lists the key and signs.
     perl "$STUBS/agent.pl" "$D/agent.sock" "$STUBS/offers" "$S/asked" > /dev/null 2>&1 &
-    n=0
-    until [ -S "$D/agent.sock" ] || [ "$n" -ge 20 ]; do n=$((n + 1)); sleep 1; done
+    . "$STANDIN_HELPERS"
+    hang_wait '[ -S "$D/agent.sock" ]'
     echo "pledge: serving. SSH agent socket: $D/agent.sock"
-    while :; do
-      if [ -e "$STUBS/ask" ]; then rm "$STUBS/ask"; sh "$STUBS/pledge-dialog"; fi
-      sleep 1
-    done ;;
+    open_window() { if [ -e "$STUBS/ask" ]; then rm "$STUBS/ask"; sh "$STUBS/pledge-dialog"; fi; }
+    stand_while 'open_window; true' ;;
   setup)
     printf 'One-time code (it is not shown): \n'
     rm -f "$STUBS/chosen"
     : > "$STUBS/ask"
-    n=0
-    until [ -s "$STUBS/chosen" ]; do n=$((n + 1)); [ "$n" -lt 40 ] || exit 3; sleep 1; done
+    . "$STANDIN_HELPERS"
+    hang_wait '[ -s "$STUBS/chosen" ]' || exit 3
     [ "$(cat "$STUBS/chosen")" = go ] || { echo "pledge: presence denied. Nothing was made"; exit 1; }
     perl "$STUBS/facts.pl" "$2" > "$S/facts" || exit 3
     person=$(of person) site=$(of site) dir=$(dirname "$2")
@@ -179,17 +180,16 @@ while (getppid == $parent) {
 STUB
 # The window: it ends as soon as the script has said what to press.
 cat > "$T/stubs/pledge-dialog" <<'STUB'
-n=0
-while [ "$n" -lt 30 ]; do
+. "$STANDIN_HELPERS"
+told() {
   said=$(awk '/^\+ .* setup /{ t = "" } /^NOW: press/{ t = $0 } END { print t }' "$HOME"/procession-archives/hand-checks/*.log)
   case "$said" in
-    *"press Go on to the touch"*) echo go > "$STUBS/chosen"; exit 0 ;;
-    *"press Decline"*) echo decline > "$STUBS/chosen"; exit 0 ;;
+    *"press Go on to the touch"*) echo go > "$STUBS/chosen" ;;
+    *"press Decline"*) echo decline > "$STUBS/chosen" ;;
+    *) return 1 ;;
   esac
-  n=$((n + 1))
-  sleep 1
-done
-echo none > "$STUBS/chosen"
+}
+hang_wait told || echo none > "$STUBS/chosen"
 STUB
 cat > "$T/stubs/codesign" <<'STUB'
 #!/bin/sh
@@ -262,7 +262,7 @@ go() {
     ulimit -t 60
     ulimit -f 20000
     PATH="$T/stubs:$PATH" HOME="$T/home" TMPDIR="$T/tmp" STUBS="$T/stubs" SETUP_RUN_TTY="$answers" VPN_RUN_TTY="$answers" \
-      time_limit 240 sh "$REPO/mac/hand-test/$script" --any-os --pledge "$T/stubs/pledge" "$@" > "$T/out" 2>&1
+      time_limit "$((2 * HANG_GUARD))" sh "$REPO/mac/hand-test/$script" --any-os --pledge "$T/stubs/pledge" "$@" > "$T/out" 2>&1
   )
   RC=$?
 }
@@ -349,12 +349,12 @@ rm -f "$T/pipe"
 mkfifo "$T/pipe" || exit 2
 exec 9<> "$T/pipe"
 (
-  n=0
-  until record | grep -q "^Is the title the one at 1" || [ "$n" -ge 60 ]; do n=$((n + 1)); sleep 1; done
-  sleep 1
-  pkill -f "$T/stubs/pledge-dialog"
+  hang_wait 'record | grep -q "^Is the title the one at 1"' 
+  window=$(pgrep -f "$T/stubs/pledge-dialog")
+  kill $window
   echo none > "$T/stubs/chosen"
-  sleep 1
+  # The answer arrives only once the window is gone.
+  hang_wait '! kill -0 $window' 
   echo y >&9
 ) &
 driver=$!

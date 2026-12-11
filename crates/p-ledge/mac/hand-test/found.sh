@@ -6,6 +6,24 @@
 VALUES=${HOME:-}/procession-archives/mac-release.values
 KEPT_PROFILE=${HOME:-}/procession-archives/profiles/pledge-holder-release.provisionprofile
 
+# The hang guard of the hand scripts and of their tests, in seconds: the one ceiling on a wait for what a program or the
+# person does. It only turns a wait that would never end into a named failure.
+HANG_GUARD=120
+
+# hang_wait COMMAND: for the stand-ins of the hand scripts' tests: waits until COMMAND succeeds, for at most the hang
+# guard's time. With /bin/sleep: a test may put a clock of its own in the place of `sleep`.
+hang_wait() {
+  hang_n=0
+  until ( eval "$1" ) > /dev/null 2>&1; do
+    [ "$hang_n" -lt "$((HANG_GUARD * 10))" ] || return 1
+    /bin/sleep 0.1
+    hang_n=$((hang_n + 1))
+  done
+}
+
+# stand_while COMMAND: a stand-in for a program that runs on: stays, running COMMAND again and again, until it fails.
+stand_while() { while eval "$1"; do /bin/sleep 0.1; done; }
+
 # kept_value KEY: what VALUES says of KEY; nothing where there is no file or no such line.
 kept_value() { if [ -f "$VALUES" ]; then sed -n "s/^$1=//p" "$VALUES" | head -n 1; fi; }
 

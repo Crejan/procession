@@ -56,8 +56,8 @@ PLAN_CHECKS="6 7 8 9 10 11 12 39 40 44 45 13 14 38 15 16 17 18 19 20 21 22 23 24
 PLAN_APP="41 42 43 37"
 PLAN_PRESERVE_APP="46 47 37"
 PLAN_REMOVE="31 32 33 34 35 36"
-# How long steps 42 and 47 wait for what the person's press does (PACKAGE_RUN_PATIENCE: for the test of this script).
-PATIENCE=${PACKAGE_RUN_PATIENCE:-120}
+# How long steps 42 and 47 wait for what the person's press does.
+PATIENCE=$HANG_GUARD
 BLOCK_HEADING='## The values and the state directory'
 
 # What a step runs and what it expects: the step, a dot and a name. Each stands in backquotes in the row of that step on the
@@ -472,7 +472,7 @@ serve_start() {
   SERVE_PID=$!
   save
   n=0
-  while [ "$n" -lt 40 ]; do
+  while [ "$n" -lt "$HANG_GUARD" ]; do
     grep -qF "$(w 22.serving)" "$WORK/serve.out" && break
     kill -0 "$SERVE_PID" 2> /dev/null || break
     sleep 1; n=$((n + 1))
@@ -655,7 +655,7 @@ s_13() { begin 13; service_state 13 asking; finish; }
 s_14() { begin 14; run "$(w 14.run)"; has "$(w 13.missing)" && see "the service automatic is not loaded in this session: $(said)" || { expect "$(w 13.program) $LIB/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"; has "$(w 13.idle)" || see "the service automatic is not idle"; }; finish; }
 s_15() {
   begin 15
-  job_wait 40 ''
+  job_wait "$HANG_GUARD" ''
   run "$(w 15.run)"
   if ! has "$(w 15.running)"; then
     differ "the launch agent of pledge serve does not run: $(said)"
@@ -703,7 +703,7 @@ s_18() {
 }
 s_19() {
   begin 19
-  job_wait 60 "$OLD_PID" || differ "launchd did not start pledge serve again within 60 seconds"
+  job_wait "$HANG_GUARD" "$OLD_PID" || differ "launchd did not start pledge serve again within $HANG_GUARD seconds"
   run "$(w 19.run)"
   expect "$(w 19.running)"
   JOB_PID=$(job_pid)
@@ -777,7 +777,7 @@ s_30() {
   begin 30
   run "$(w 30.run)"
   expect_silent
-  job_wait 40 '' || see "pledge serve is not running 40 seconds after its load: the removal ends it only if it runs"
+  job_wait "$HANG_GUARD" '' || see "pledge serve is not running $HANG_GUARD seconds after its load: the removal ends it only if it runs"
   finish
 }
 s_31() {
@@ -834,7 +834,7 @@ s_41() {
   serve_start
   if ! has "$(w 22.serving)"; then differ "pledge did not serve: $(said)"; serve_stop; finish; return; fi
   # The line about control.sock comes after the one that says it serves.
-  wait_for 10 'grep -qF "$(w 41.rule)" "$WORK/serve.out"'
+  wait_for "$HANG_GUARD" 'grep -qF "$(w 41.rule)" "$WORK/serve.out"'
   cp "$WORK/serve.out" "$WORK/out"
   expect "$(w 41.rule) $TEAM may use it"
   run "$(w 41.run)"
@@ -850,7 +850,7 @@ s_42() {
   printf 'Press return when you are at the Mac: '
   if ! read -r _; then differ "nobody answered at the terminal"; finish; return; fi
   run "$(w 42.run)"
-  if [ "$RC" != 0 ] || ! wait_for 20 'pgrep -f "$APP/Contents/MacOS/pledge-app --socket-dir $R/run"'; then
+  if [ "$RC" != 0 ] || ! wait_for "$HANG_GUARD" 'pgrep -f "$APP/Contents/MacOS/pledge-app --socket-dir $R/run"'; then
     differ "$APP does not run: $(said)"; end_apps; finish; return
   fi
   say "NOW: in pledge's app (no window: the key symbol in the menu bar, Open window) choose Programs, press Forget on"
@@ -873,12 +873,12 @@ s_43() {
     # exec: the background process is the copy itself.
     ( eval "exec $(w 43.start)" ) < /dev/null > "$WORK/copy.out" 2>&1 &
     copy=$!
-    if wait_for 30 '[ "$(dropped)" -gt "$before" ]'; then
+    if wait_for "$HANG_GUARD" '[ "$(dropped)" -gt "$before" ]'; then
       grep -F -- "$(w 42.dropped)" "$WORK/serve.out" | tail -n 1 > "$WORK/out"
       quote "$WORK/out"
       expect "$(w 43.dropped)"
     else
-      differ "pledge did not say within 30 seconds that it dropped the copy; the copy said: $(tail -n 3 "$WORK/copy.out" | tr '\n' ' ')"
+      differ "pledge did not say within $HANG_GUARD seconds that it dropped the copy; the copy said: $(tail -n 3 "$WORK/copy.out" | tr '\n' ' ')"
     fi
     end_apps
     wait "$copy" 2> /dev/null
@@ -896,7 +896,7 @@ s_46() {
   PAPP_READY=0
   serve_start
   if ! has "$(w 22.serving)"; then differ "pledge did not serve: $(said)"; serve_stop; finish; return; fi
-  wait_for 10 'grep -qF "$(w 41.rule)" "$WORK/serve.out"'
+  wait_for "$HANG_GUARD" 'grep -qF "$(w 41.rule)" "$WORK/serve.out"'
   cp "$WORK/serve.out" "$WORK/out"
   expect "$(w 41.rule) $TEAM may use it"
   if [ "$DIFF" != 0 ]; then finish; return; fi
@@ -906,7 +906,7 @@ s_46() {
   printf 'Press return when you are at the Mac: '
   if ! read -r _; then differ "nobody answered at the terminal"; PAPP_READY=0; finish; return; fi
   run "$(w 46.run)"
-  if [ "$RC" != 0 ] || ! wait_for 20 'pgrep -f "$PAPP/Contents/MacOS/preserve-app --pledge-socket-dir $R/run"'; then
+  if [ "$RC" != 0 ] || ! wait_for "$HANG_GUARD" 'pgrep -f "$PAPP/Contents/MacOS/preserve-app --pledge-socket-dir $R/run"'; then
     differ "$PAPP does not run: $(said)"; PAPP_READY=0; end_apps; finish; return
   fi
   say "NOW: in preserve's app (no window: the drive symbol in the menu bar, Open window) choose Setup."

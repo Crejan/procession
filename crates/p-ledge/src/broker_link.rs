@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use p_act::Document;
 use p_act::broker::{
@@ -362,18 +362,6 @@ fn sign_connection_document(shared: &Shared, document: &[u8]) -> Option<String> 
 }
 
 impl Session {
-    /// For tests: how long nothing may be received before the connection is closed.
-    #[cfg(test)]
-    pub(crate) fn set_silence(&mut self, silence: Duration) {
-        self.silence = silence;
-    }
-
-    /// For tests: how long nothing may be sent before a ping goes out.
-    #[cfg(test)]
-    pub(crate) fn set_ping(&mut self, ping: Duration) {
-        self.ping = ping;
-    }
-
     /// A session for a connection whose binding is `binding`.
     #[must_use]
     pub fn new(shared: Arc<Shared>, link: Arc<BrokerLink>, cfg: Arc<SessionConfig>, binding: Secret32) -> Self {
@@ -669,45 +657,46 @@ impl Session {
     pub fn run<T: Transport>(&mut self, transport: &mut T, outgoing: &mpsc::Receiver<Vec<u8>>) -> Result<(), End> {
         let hello = Self::hello();
         transport.write_line(&hello).map_err(End::Io)?;
-        let started = Instant::now();
-        let mut last_received = Instant::now();
-        let mut last_sent = Instant::now();
-        let mut last_resend = Instant::now();
+        let ticks = self.shared.ticks.clone();
+        let started = ticks.now();
+        let mut last_received = ticks.now();
+        let mut last_sent = ticks.now();
+        let mut last_resend = ticks.now();
         loop {
             if self.link.stop.load(Ordering::SeqCst) {
                 return Err(End::Stopped);
             }
             while let Ok(line) = outgoing.try_recv() {
                 transport.write_line(&line).map_err(End::Io)?;
-                last_sent = Instant::now();
+                last_sent = ticks.now();
             }
             if let Some(line) = transport.read_line(TICK).map_err(End::Io)? {
-                last_received = Instant::now();
+                last_received = ticks.now();
                 for reply in self.handle(&line)? {
                     transport.write_line(&reply).map_err(End::Io)?;
-                    last_sent = Instant::now();
+                    last_sent = ticks.now();
                 }
             }
             // Anything received counts. Nothing for the silence limit: the connection is dead or the broker is; close
             // it and make it again (the 30 s ping is answered by the broker, so a live one is never this quiet).
-            if last_received.elapsed() >= self.silence {
+            if ticks.since(last_received) >= self.silence {
                 return Err(End::Silent);
             }
-            if self.phase != Phase::Ready && started.elapsed() > Duration::from_secs(SIGNIN_SECONDS) {
+            if self.phase != Phase::Ready && ticks.since(started) > Duration::from_secs(SIGNIN_SECONDS) {
                 return Err(End::Protocol("the sign-in did not finish in time".into()));
             }
             if self.phase == Phase::Ready {
-                if last_sent.elapsed() >= self.ping {
+                if ticks.since(last_sent) >= self.ping {
                     transport
                         .write_line(&FromPledge::Ping.encode().map_err(|e| End::Protocol(e.to_string()))?)
                         .map_err(End::Io)?;
-                    last_sent = Instant::now();
+                    last_sent = ticks.now();
                 }
-                if last_resend.elapsed() >= RESEND_WITHDRAWALS {
+                if ticks.since(last_resend) >= RESEND_WITHDRAWALS {
                     for line in self.withdrawals() {
                         transport.write_line(&line).map_err(End::Io)?;
                     }
-                    last_resend = Instant::now();
+                    last_resend = ticks.now();
                 }
             }
         }
@@ -890,8 +879,8 @@ pub fn start(
             }
             delay =
                 if paused { PAUSE_RETRY.mul_f64(1.0 + 0.25 * jitter()) } else { backoff(delay, signed_in, jitter()) };
-            let until = Instant::now() + delay;
-            while Instant::now() < until && !thread_link.stop.load(Ordering::SeqCst) {
+            let until = shared.ticks.now() + delay;
+            while shared.ticks.now() < until && !thread_link.stop.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(100));
             }
         }

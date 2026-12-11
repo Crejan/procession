@@ -10,6 +10,7 @@ use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig, ServerConnection};
 
 use super::*;
+use crate::testing::guard::HANG_GUARD;
 use crate::vpn_renew::{Dial, Stream, step};
 
 /// The 13th of February 2027, 08:00: after 40 of the 60 days of a certificate of the 10th of January to the 1st of
@@ -78,7 +79,7 @@ impl Dial for Signer {
         }
         let (client, mut server) = UnixStream::pair().expect("pair");
         for end in [&client, &server] {
-            end.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+            end.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
         }
         let (config, answer, seen) = (Arc::clone(&self.config), self.answer.clone(), Arc::clone(&self.seen));
         thread::spawn(move || {

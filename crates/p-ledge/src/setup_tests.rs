@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -37,6 +37,7 @@ use crate::setup_code::{SetupCode, Tagged};
 use crate::shared::KeyMeta;
 use crate::site_bundle::SiteBundle;
 use crate::terminal::Typed;
+use crate::testing::guard::{HANG_GUARD, holds};
 use crate::testing::{Rig, TestDir, write_settings};
 use crate::vpn::VpnRequest;
 use crate::vpn_profile::Host;
@@ -162,16 +163,9 @@ fn stop(rig: &Rig) {
     }
 }
 
-fn eventually(what: &str, mut f: impl FnMut() -> bool) {
-    // A guard, not a measure: room for a busy machine.
-    let end = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < end {
-        if f() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    panic!("not within 15 s: {what}");
+#[track_caller]
+fn eventually(what: &str, f: impl FnMut() -> bool) {
+    holds(what, f);
 }
 
 /// Whether `text` holds the code, in any form a person or a program writes it.
@@ -486,9 +480,9 @@ fn a_question_whose_asker_has_gone_closes_and_makes_nothing() {
 fn say(stream: &mut UnixStream, name: &str, args: &Value) -> Value {
     let line = json!({"schema_version": 1, "type": "command", "ref": "1", "name": name, "args": args});
     stream.write_all(format!("{line}\n").as_bytes()).expect("write");
-    stream.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
+    stream.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
     let mut reply = String::new();
-    BufReader::new(&*stream).read_line(&mut reply).expect("a line within 15 s");
+    BufReader::new(&*stream).read_line(&mut reply).expect("a line");
     serde_json::from_str(&reply).expect("json")
 }
 
@@ -498,7 +492,7 @@ struct Events(BufReader<UnixStream>);
 impl Events {
     fn next(&mut self) -> Value {
         let mut line = String::new();
-        self.0.read_line(&mut line).expect("a line within 15 s");
+        self.0.read_line(&mut line).expect("a line");
         serde_json::from_str(&line).expect("json")
     }
 }
@@ -535,10 +529,16 @@ fn a_setup_as_a_job_goes_on_without_its_connection_reports_progress_and_is_cance
     // A front end that listens.
     let mut subscriber = connect(&rig);
     assert_eq!(say(&mut subscriber, "events.subscribe", &json!({}))["result"], "ok");
-    subscriber.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
+    subscriber.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
     let mut listener = Events(BufReader::new(subscriber));
     // Another that asks for the setup as a job and leaves.
-    let mut asker = connect(&rig);
+    let (mut asker, server) = UnixStream::pair().expect("pair");
+    let (shared, gone) = (Arc::clone(&rig.shared), Arc::new(AtomicBool::new(false)));
+    let over = Arc::clone(&gone);
+    thread::spawn(move || {
+        crate::control::serve(&shared, server);
+        over.store(true, Ordering::SeqCst);
+    });
     let reply = say(&mut asker, "setup", &json!({"bundle": STANDARD.encode(bundle()), "code": CODE, "job": true}));
     assert_eq!(reply["data"], json!({"job": "j1"}), "{reply}");
     drop(asker);
@@ -552,8 +552,8 @@ fn a_setup_as_a_job_goes_on_without_its_connection_reports_progress_and_is_cance
     }
     assert_eq!(steps, ["starting", "checking", "asking"]);
     eventually("the question is open", || !rig.shown().is_empty());
-    // The asker is gone and the job is not.
-    thread::sleep(Duration::from_millis(200));
+    // The asker is gone, and pledge has finished with its connection; the job is not gone.
+    eventually("pledge ends the asker's connection", || gone.load(Ordering::SeqCst));
     let jobs = say(&mut connect(&rig), "jobs.list", &json!({}));
     assert_eq!(jobs["data"]["jobs"][0]["state"], "running", "{jobs}");
     assert_eq!(jobs["data"]["jobs"][0]["step"], "asking");
@@ -656,7 +656,7 @@ fn fingerprint(rig: &Rig, purpose: &str) -> String {
 
 fn retire(shared: &crate::shared::Shared, purpose: &str) {
     let fingerprint = shared.key_with_purpose(purpose).expect("key").fingerprint;
-    let wait = Wait::up_to(Duration::from_secs(5));
+    let wait = Wait::up_to(HANG_GUARD);
     shared.retire_key(&fingerprint, &Ask { words: "retire", wait: &wait }).expect("retired");
 }
 
@@ -800,7 +800,7 @@ fn a_purpose_without_a_key_or_with_two_or_with_one_that_is_over_names_none() {
         script.push(step);
     }
     rig.dialogs.push(YES);
-    let wait = Wait::up_to(Duration::from_secs(5));
+    let wait = Wait::up_to(HANG_GUARD);
     let holder = rig.shared.holders.of(key.protection);
     holder.lock().expect("holder").sign(&key.blob, b"x", &Ask { words: "sign", wait: &wait });
     assert_eq!(error(&setup(&rig, &new_bundle())), "key-ended");
@@ -867,7 +867,7 @@ fn what_changes_while_a_set_up_pledge_asks_is_looked_at_again() {
             "the holder has one no more",
             |s| {
                 let key = s.key_with_purpose("automatic").expect("key");
-                let wait = Wait::up_to(Duration::from_secs(5));
+                let wait = Wait::up_to(HANG_GUARD);
                 let holder = s.holders.of(key.protection);
                 holder.lock().expect("holder").retire(&key.blob, &Ask { words: "retire", wait: &wait });
             },
@@ -911,8 +911,8 @@ fn a_key_is_retired_and_named_under_the_lock_keys_are_made_under() {
     let held = rig.shared.making.lock().expect("making");
     thread::scope(|scope| {
         let retired = scope.spawn(|| call(&rig, "keys.retire", &json!({"fingerprint": key})));
-        eventually("it asks", || !rig.shown().is_empty());
-        thread::sleep(Duration::from_millis(300));
+        let waited = &rig.shared.making_waited;
+        eventually("it waits for the lock", || waited.load(Ordering::SeqCst) == 1 || retired.is_finished());
         assert!(rig.shared.key_by_fingerprint(&key).is_some(), "retired while the lock was held");
         drop(held);
         assert_eq!(retired.join().expect("thread")["result"], "ok");
@@ -923,8 +923,8 @@ fn a_key_is_retired_and_named_under_the_lock_keys_are_made_under() {
     let held = rig.shared.making.lock().expect("making");
     thread::scope(|scope| {
         let named = scope.spawn(|| setup(&rig, &new_bundle()));
-        eventually("it asks", || !rig.shown().is_empty());
-        thread::sleep(Duration::from_millis(300));
+        let waited = &rig.shared.making_waited;
+        eventually("it waits for the lock", || waited.load(Ordering::SeqCst) == 1 || named.is_finished());
         retire(&rig.shared, "automatic");
         drop(held);
         assert_eq!(error(&named.join().expect("thread")), "already-exists");
@@ -1433,7 +1433,7 @@ fn a_key_the_holder_lists_that_pledge_did_not_make_is_never_named_to_a_site_and_
     assert!(PURPOSES.iter().all(|purpose| rig.shared.key_with_purpose(purpose).is_none()));
     // Never used: the holder does not hear of the signature.
     script.push(Step::Yes);
-    let wait = Wait::up_to(Duration::from_secs(5));
+    let wait = Wait::up_to(HANG_GUARD);
     let ending = rig.shared.sign(&planted[0], b"data", &Ask { words: "sign", wait: &wait });
     assert!(matches!(ending, Ending::Failed(_)), "{ending:?}");
     assert_eq!(script.take_unasked(), 1, "the holder was asked to sign with a key pledge did not make");

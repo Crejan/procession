@@ -398,7 +398,7 @@ mod tests {
         let report = dir.path().join("report");
         let leak = Leak::new();
         let script = leak.script(&report);
-        let ran = run("/bin/sh", &[OsStr::new("-c"), script.as_ref()], Duration::from_secs(20)).expect("ran");
+        let ran = run("/bin/sh", &[OsStr::new("-c"), script.as_ref()], crate::testing::guard::HANG_GUARD).expect("ran");
         assert!(ran.success, "{}", ran.said);
         assert_free(&report, "security and open");
     }

@@ -33,7 +33,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -130,6 +130,10 @@ pub(crate) struct Stops {
     pub(crate) checked: crate::testing::Gate,
     /// The approval is signed and not yet recorded.
     pub(crate) signed: crate::testing::Gate,
+    /// How many requests have ended: recorded, and their answer, where one follows, handed to who waited for it.
+    pub(crate) ended: std::sync::atomic::AtomicUsize,
+    /// How often a request whose presence check could not be asked has begun to wait before it asks again.
+    pub(crate) paused: std::sync::atomic::AtomicUsize,
 }
 
 impl Approvals {
@@ -633,8 +637,10 @@ pub(crate) fn one_step(
                 HolderEnding::CannotAskNow => {
                     // Never a refusal: not answered, asked again, expired at the deadline.
                     could_not_ask = true;
-                    let until = Instant::now() + ASK_AGAIN.min(left());
-                    while Instant::now() < until && !stop() {
+                    let until = shared.ticks.now() + ASK_AGAIN.min(left());
+                    #[cfg(test)]
+                    shared.approvals.stops.paused.fetch_add(1, Ordering::SeqCst);
+                    while shared.ticks.now() < until && !stop() {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     if stop() {
@@ -1314,11 +1320,17 @@ fn finish(shared: &Shared, hash: DocumentHash, mut ending: Ending, mut facts: Fa
         Ending::Declined => Outcome::Declined,
         Ending::Refused(reason) => Outcome::Refused(Refused::Pledge(reason)),
         Ending::Expired => Outcome::Expired(By::Pledge),
-        Ending::Cancelled | Ending::Released => return again,
+        Ending::Cancelled | Ending::Released => {
+            #[cfg(test)]
+            approvals.stops.ended.fetch_add(1, Ordering::SeqCst);
+            return again;
+        }
     };
     let answer = answer_for(hash, outcome);
     for responder in responders {
         (responder.send)(&answer);
     }
+    #[cfg(test)]
+    approvals.stops.ended.fetch_add(1, Ordering::SeqCst);
     again
 }

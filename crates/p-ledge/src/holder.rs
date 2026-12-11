@@ -1150,6 +1150,7 @@ mod tests {
     use super::*;
     use crate::agent::host_key::HostKey;
     use crate::testing::TestDir;
+    use crate::testing::guard::{HANG_GUARD, holds};
 
     type Client = HolderClient<UnixStream>;
 
@@ -1159,7 +1160,7 @@ mod tests {
     }
 
     fn ask(words: &str) -> (String, Wait<'static>) {
-        (words.to_owned(), Wait::up_to(Duration::from_secs(60)))
+        (words.to_owned(), Wait::up_to(HANG_GUARD))
     }
 
     #[test]
@@ -1167,11 +1168,7 @@ mod tests {
         let dir = TestDir::new("holder-drop");
         let (client, holder) = crate::testing::holder_in_thread(&dir.path().join("keys"));
         drop(client);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !holder.is_finished() {
-            assert!(Instant::now() < deadline, "the holder thread still runs 60 s after its client was dropped");
-            thread::sleep(Duration::from_millis(10));
-        }
+        holds("the holder thread ends with its client", || holder.is_finished());
     }
 
     #[test]
@@ -1223,8 +1220,10 @@ mod tests {
     fn keys_survive_a_restart_and_are_private_files() {
         let dir = TestDir::new("holder-restart");
         let keys = dir.path().join("keys");
-        let blob = start(&keys).create(KeyType::Ed25519, b"m", Protection::None, KeyPurpose::Bound).expect("create");
-        thread::sleep(std::time::Duration::from_millis(50));
+        let (mut first, holder) = crate::testing::holder_in_thread(&keys);
+        let blob = first.create(KeyType::Ed25519, b"m", Protection::None, KeyPurpose::Bound).expect("create");
+        drop(first);
+        holder.join().expect("thread").expect("the first holder has ended");
         let again = start(&keys).list().expect("list");
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].blob, blob);
@@ -1347,7 +1346,7 @@ mod tests {
         let store = KeyStore::open(&dir.path().join("keys")).expect("store");
         let replies = holder.try_clone().expect("clone");
         let served = thread::spawn(move || serve_holder(store, &mut holder, replies));
-        reader.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        reader.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
         for (request, reply) in [("version request", "version reply"), ("sign request", "error")] {
             reader.write_all(shown(request)).expect("write");
             let mut got = vec![0; shown(reply).len()];
@@ -1378,10 +1377,9 @@ mod tests {
         stream.write_all(&message::frame(STATUS_OK, &ending_body(&ending))).expect("write");
     }
 
-    /// A wait that is cancelled after 100 ms.
-    fn cancelled_soon() -> impl Fn() -> bool + Sync {
-        let start = Instant::now();
-        move || start.elapsed() > Duration::from_millis(100)
+    /// A wait whose question is no longer wanted: seen once it is with the holder.
+    fn cancelled() -> bool {
+        true
     }
 
     #[test]
@@ -1394,12 +1392,9 @@ mod tests {
             s.write_all(&message::frame(STATUS_OK, &list_body(&[]))).expect("write");
         })
         .expect("agreed");
-        let cancelled = cancelled_soon();
-        let wait = Wait { timeout: Duration::from_secs(600), cancelled: &cancelled };
-        let started = Instant::now();
+        let wait = Wait { timeout: HANG_GUARD, cancelled: &cancelled };
         let ending = client.sign(b"k", b"d", &Ask { words: "w", wait: &wait });
         assert_eq!(ending, Ending::Closed(Closed::Stopped));
-        assert!(started.elapsed() < STOP_GRACE, "ended by the stop, not by the deadline");
         assert!(client.list().expect("the holder answers again").is_empty());
     }
 
@@ -1411,8 +1406,7 @@ mod tests {
             reply(s, Ending::Done(Some(vec![0xaa])));
         })
         .expect("agreed");
-        let cancelled = cancelled_soon();
-        let wait = Wait { timeout: Duration::from_secs(600), cancelled: &cancelled };
+        let wait = Wait { timeout: HANG_GUARD, cancelled: &cancelled };
         assert_eq!(client.sign(b"k", b"d", &Ask { words: "w", wait: &wait }), Ending::Closed(Closed::Stopped));
     }
 
@@ -1422,7 +1416,7 @@ mod tests {
             next(s);
         })
         .expect("agreed");
-        let wait = Wait::up_to(Duration::from_secs(600));
+        let wait = Wait::up_to(HANG_GUARD);
         let ending = client.sign(b"k", b"d", &Ask { words: "w", wait: &wait });
         assert!(matches!(&ending, Ending::Failed(f) if f.reason == FailReason::Holder), "{ending:?}");
         assert!(client.list().is_err(), "a holder that died is not used again");
@@ -1438,7 +1432,7 @@ mod tests {
         let dir = TestDir::new("holder-words");
         let mut client = start(&dir.path().join("keys"));
         let blob = client.create(KeyType::Ed25519, b"", Protection::None, KeyPurpose::Automatic).expect("create");
-        let wait = Wait::up_to(Duration::from_secs(60));
+        let wait = Wait::up_to(HANG_GUARD);
         let mut sign = |words: &str| client.sign(&blob, b"d", &Ask { words, wait: &wait });
         assert!(matches!(sign(&"é".repeat(MAX_WORDS_CHARS)), Ending::Done(_)), "counted in characters");
         for words in ["é".repeat(MAX_WORDS_CHARS + 1), String::new(), "two\nlines".into()] {

@@ -7,17 +7,18 @@ use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 use p_act::sign::Namespace;
 use p_act::sshsig::{armour_signature, signing_input};
 
 use super::{
     Ask, ChildHolder, Closed, Ending, FailReason, Failure, KeyPurpose, KeyType, MAX_WORDS_CHARS, Protection, Request,
-    STOP_GRACE, VERSION, private_socket,
+    VERSION, private_socket,
 };
 use crate::dialog::Wait;
 use crate::testing::TestDir;
+use crate::testing::guard::{self, HANG_GUARD};
 
 const AUTHENTICATION: &str = "com.apple.LocalAuthentication";
 
@@ -100,7 +101,7 @@ fn a_holder_that_asks_is_used_only_where_one_is_expected() {
 fn what_the_swift_holder_signs_verifies_with_ssh_keygen() {
     let Some(mut client) = holder() else { return };
     let dir = TestDir::new("swift-holder");
-    let wait = Wait::up_to(Duration::from_secs(60));
+    let wait = Wait::up_to(HANG_GUARD);
     for purpose in [KeyPurpose::Confirmed, KeyPurpose::Automatic] {
         let blob = create(&mut client, purpose);
         let key = crate::agent::host_key::HostKey::parse(&blob).expect("a P-256 key");
@@ -136,7 +137,7 @@ fn what_the_swift_holder_signs_verifies_with_ssh_keygen() {
 fn each_ending_of_the_swift_holder_is_the_one_the_client_reads() {
     let Some(mut client) = holder() else { return };
     let key = create(&mut client, KeyPurpose::Shared);
-    let wait = Wait::up_to(Duration::from_secs(60));
+    let wait = Wait::up_to(HANG_GUARD);
     let unrecognised = Failure {
         reason: FailReason::NotRecognised,
         domain: AUTHENTICATION.into(),
@@ -186,21 +187,17 @@ fn the_swift_holder_ends_its_prompt_at_the_timeout_and_on_stop() {
     let key = create(&mut client, KeyPurpose::Delegation);
     for step in ["hold", "late"] {
         let words = format!("sign [{step}]");
-        // The holder's own timeout, long before the client's.
+        // The holder's own timeout, long before the client's. Its clock is its own: the ending it sends is waited for.
         let request = Request::Sign { blob: &key, data: b"d", words: &words, timeout_ms: 200 }.frame();
-        let begun = Instant::now();
-        let ending = client
-            .call_asking(&request, &Wait::up_to(Duration::from_secs(60)), |reader| reader.string().map(<[u8]>::to_vec));
+        let ending =
+            client.call_asking(&request, &Wait::up_to(HANG_GUARD), |reader| reader.string().map(<[u8]>::to_vec));
         assert_eq!(ending, Ending::Closed(Closed::Deadline), "{step}");
-        assert!(begun.elapsed() >= Duration::from_millis(200), "{step}: before its time");
-        assert!(begun.elapsed() < STOP_GRACE, "{step}: long after its time");
 
-        let begun = Instant::now();
-        let cancelled = move || begun.elapsed() > Duration::from_millis(100);
-        let wait = Wait { timeout: Duration::from_secs(600), cancelled: &cancelled };
+        // No longer wanted once it is with the holder: the stop goes behind the request.
+        let cancelled = || true;
+        let wait = Wait { timeout: HANG_GUARD, cancelled: &cancelled };
         let ending = client.sign(&key, b"d", &Ask { words: &words, wait: &wait });
         assert_eq!(ending, Ending::Closed(Closed::Stopped), "{step}");
-        assert!(begun.elapsed() < STOP_GRACE, "{step}: the prompt stayed after stop");
     }
     assert_eq!(client.list().expect("the holder answers again").len(), 1);
 }
@@ -209,7 +206,7 @@ fn the_swift_holder_ends_its_prompt_at_the_timeout_and_on_stop() {
 fn a_swift_holder_that_dies_ends_the_call_as_failed_not_as_signed() {
     let Some(mut client) = holder() else { return };
     let key = create(&mut client, KeyPurpose::Confirmed);
-    let wait = Wait::up_to(Duration::from_secs(60));
+    let wait = Wait::up_to(HANG_GUARD);
     let ending = client.sign(&key, b"d", &Ask { words: "[die]", wait: &wait });
     assert!(matches!(&ending, Ending::Failed(f) if f.reason == FailReason::Holder), "{ending:?}");
     assert!(client.list().is_err(), "a holder that died is not used again");
@@ -226,20 +223,13 @@ fn a_swift_holder_whose_pledge_has_gone_writes_nothing_and_exits_with_0() {
     drop(command);
     let frames = [Request::Version(VERSION).frame(), Request::Check { words: "[hold]", timeout_ms: 600_000 }.frame()];
     std::io::Write::write_all(&mut connection, &frames.concat()).expect("write");
-    std::thread::sleep(Duration::from_millis(200));
-    // The holder reads the end of its input; what it wrote can still be read here.
+    // The end of the holder's input is behind the check in the stream: the holder reads the check first. What it wrote
+    // can still be read here.
     connection.shutdown(Shutdown::Write).expect("shutdown");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("wait") {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the holder still runs 10 s after its input ended");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    let Some(status) = guard::poll(|| child.try_wait().expect("wait")) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the holder still runs after its input ended");
     };
     assert_eq!(status.code(), Some(0));
     let mut written = Vec::new();

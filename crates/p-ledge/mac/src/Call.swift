@@ -12,21 +12,24 @@ final class Call {
     }
 
     private let condition = NSCondition()
+    private let now: () -> UInt64
     private let deadline: UInt64
     private var state = State.open
 
-    /// A call whose request was read now.
-    init(timeout milliseconds: UInt32) {
-        deadline = Call.now() + UInt64(milliseconds) * 1_000_000
+    /// A call whose request was read now. `now` is the clock of its deadline, in nanoseconds: the system's, except
+    /// where a test passes one it moves.
+    init(timeout milliseconds: UInt32, now: @escaping () -> UInt64 = Call.system) {
+        self.now = now
+        deadline = now() + UInt64(milliseconds) * 1_000_000
     }
 
     /// Goes on while the Mac sleeps.
-    private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
+    static func system() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
 
     func stop() {
         condition.lock()
         if case .open = state {
-            state = .closed(Call.now() >= deadline ? .deadline : .stop)
+            state = .closed(now() >= deadline ? .deadline : .stop)
         }
         condition.broadcast()
         condition.unlock()
@@ -49,13 +52,13 @@ final class Call {
             case .closed, .gone: return true
             case .open: break
             }
-            let now = Call.now()
-            if now >= deadline {
+            let at = now()
+            if at >= deadline {
                 state = .closed(.deadline)
                 return true
             }
             // In slices, because the condition's clock is not the deadline's.
-            let left = min(Double(deadline - now) / 1e9, 0.25)
+            let left = min(Double(deadline - at) / 1e9, 0.25)
             _ = condition.wait(until: Date(timeIntervalSinceNow: left))
         }
     }
@@ -83,7 +86,7 @@ final class Call {
         case .closed(let closing): return closing
         // Nothing is written then; the ending only has to be one that does nothing.
         case .gone: return .stop
-        case .open: return Call.now() >= deadline ? .deadline : nil
+        case .open: return now() >= deadline ? .deadline : nil
         case .over: return nil
         }
     }

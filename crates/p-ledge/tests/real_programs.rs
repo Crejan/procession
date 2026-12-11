@@ -19,7 +19,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 
-use common::{Dir, PATIENCE, PLEDGE, Server, ServerOnTerminal, end, finish, pty_usable, run, spawn, text};
+use common::{Dir, HANG_GUARD, PLEDGE, Server, ServerOnTerminal, end, finish, guard, pty_usable, run, spawn, text};
 use p_ledge::holder::ChildHolder;
 
 /// A start that fails must show pledge's own words: here a settings file others can write.
@@ -56,7 +56,7 @@ fn a_key_holder_that_is_named_and_cannot_be_started_stops_the_start_and_keys_in_
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("chmod");
         let mut serve = Command::new(PLEDGE);
         serve.arg("serve").arg("--state-dir").arg(&state).arg("--socket-dir").arg(&sockets);
-        // It must refuse: a pledge serve that goes on serving is still running at the deadline.
+        // It must refuse: a pledge serve that goes on serving is still running when the guard ends the wait.
         let refused = run(&mut serve);
         let said = text(&refused);
         assert_eq!(refused.status.code(), Some(3), "{words}: {said}");
@@ -89,7 +89,7 @@ fn a_key_holder_that_ends_before_it_accepts_ends_pledges_wait() {
         let started = ChildHolder::spawn(Path::new("/usr/bin/true"), Path::new("unused"), &sockets);
         said.send(started.err().map(|e| e.to_string()))
     });
-    let error = heard.recv_timeout(PATIENCE).expect("pledge still waits").expect("started");
+    let error = guard::recv("pledge ends its wait for the key holder", &heard).expect("started");
     assert!(error.contains("speaks no version"), "{error}");
 }
 
@@ -105,14 +105,14 @@ fn the_key_holder_serves_one_connection_and_no_other() {
     let holder = spawn(&mut command);
     drop(command);
     // The second is closed without a byte while the first is still open.
-    second.set_read_timeout(Some(PATIENCE)).expect("timeout");
+    second.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
     match second.read(&mut [0]) {
         Ok(0) => {}
         Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
         other => panic!("the second connection: {other:?}"),
     }
     // Version 1 on the first. pledge then goes with the reply not all read, which ends the holder as any end does.
-    first.set_read_timeout(Some(PATIENCE)).expect("timeout");
+    first.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
     first.write_all(&[0, 0, 0, 5, 5, 0, 0, 0, 1]).expect("write");
     first.read_exact(&mut [0]).expect("the reply begins");
     drop(first);
@@ -352,7 +352,7 @@ fn a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_ope
     let mut server = ServerOnTerminal::start("serve-terminal");
     let mut create = server.command(&["keys", "create", "shared"]);
     let client = spawn(create.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
-    server.terminal.read_until("Allow? [y/N] ", PATIENCE).expect("the dialog");
+    server.terminal.read_until("Allow? [y/N] ", HANG_GUARD).expect("the dialog");
     server.terminal.type_line("y").expect("type");
     let made = finish("pledge keys create", client);
     assert!(made.status.success(), "{}", text(&made));
@@ -427,7 +427,7 @@ fn ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped() {
             }
         }
     });
-    listening.recv_timeout(PATIENCE).expect("sshd listens");
+    guard::recv("sshd listens", &listening);
     let user = std::env::var("USER").expect("USER");
     let mut ssh = server.with_agent("ssh");
     ssh.args(["-F", "/dev/null", "-p", &port.to_string(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"])

@@ -2,8 +2,9 @@
 //! signatures by `ssh-keygen` (a throwaway site CA, a broker key it certified), real approvals checked
 //! against the CA. The conversation over real TLS against p-age's own code is `tests/broker_tls.rs`.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -18,9 +19,10 @@ use p_act::{Document, Request};
 use serde_json::{Value, json};
 
 use crate::approvals_tests::{Lab, Svc, approval, dialogs, hold, refusal, settle, yes};
-use crate::broker_link::{BrokerLink, End, RegisterError, Session, SessionConfig, backoff};
+use crate::broker_link::{BrokerLink, End, PAUSE_RETRY, RegisterError, SILENCE, Session, SessionConfig, backoff};
 use crate::broker_state::Withdrawal;
 use crate::control::Code;
+use crate::testing::guard::{HANG_GUARD, holds, recv};
 
 /// Where the connection stands, and whether the broker sent a certificate, as `pledge status` says it.
 #[test]
@@ -45,7 +47,7 @@ fn status_follows_the_connection_and_counts_only_a_certificate_for_the_key_there
     // A certificate of a key that is gone is not the new key's.
     let shared = &w.lab.rig.shared;
     let old = shared.key_with_purpose("confirmed").expect("key").fingerprint;
-    let wait = crate::dialog::Wait::up_to(Duration::from_secs(60));
+    let wait = crate::dialog::Wait::up_to(HANG_GUARD);
     shared.retire_key(&old, &crate::holder::Ask { words: "retire", wait: &wait }).expect("retired");
     w.lab.rig.key(crate::shared::KeyMeta::of_purpose("confirmed"));
     let all = status(&w);
@@ -62,10 +64,7 @@ fn a_connection_that_cannot_be_made_is_told_apart_by_closed_codes() {
         let cfg =
             SessionConfig { person: "jan".into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
         let link = crate::broker_link::start(&lab.rig.shared, cfg, Box::new(move || Err(kind.into())));
-        let end = std::time::Instant::now() + Duration::from_secs(15);
-        while link.status().last_failure.is_none() && std::time::Instant::now() < end {
-            thread::sleep(Duration::from_millis(20));
-        }
+        holds("the failure is noted", || link.status().last_failure.is_some());
         link.stop();
         let status = link.status();
         assert_eq!(status.last_failure.map(|(failure, _)| failure.as_str()), Some(code));
@@ -502,10 +501,10 @@ fn a_request_from_the_broker_is_answered_on_the_connection_and_cancel_closes_its
     let submit = p_act::exchange::Submit::new(waiting.clone(), &sig_for(&w, &waiting)).expect("submit");
     w.feed(&ToPledge::Exchange(Box::new(Message::Submit(submit)))).expect("submit");
     settle(|| dialogs(&w.lab) == 1);
+    let before = ended(&w);
     w.feed(&ToPledge::Exchange(Box::new(Message::Cancel(p_act::exchange::Cancel { request: waiting.hash() }))))
         .expect("cancel");
-    settle(|| w.lab.results().iter().any(|(r, _)| r == "cancelled"));
-    thread::sleep(Duration::from_millis(500));
+    settle(|| ended(&w) > before);
     assert!(w.written().is_empty(), "no answer follows a cancel");
     assert!(w.lab.results().iter().any(|(r, _)| r == "cancelled"));
 }
@@ -515,8 +514,12 @@ fn sig_for(w: &W, request: &Request) -> String {
 }
 
 pub(crate) fn wait_for_line(w: &W) -> Vec<u8> {
-    // A guard, not a measure: the line is what is waited for.
-    w.out.recv_timeout(Duration::from_secs(60)).expect("a line on the link")
+    recv("a line on the link", &w.out)
+}
+
+/// How many requests pledge is done with, their answers handed on.
+fn ended(w: &W) -> usize {
+    w.lab.rig.shared.approvals.stops.ended.load(Ordering::SeqCst)
 }
 
 #[test]
@@ -528,7 +531,7 @@ fn an_answer_made_for_an_older_connection_is_not_written_to_a_newer_one() {
     let (waiting, _) = w.lab.make(&agent, &["old"], crate::approvals_tests::INTERNAL);
     let submit = p_act::exchange::Submit::new(waiting.clone(), &sig_for(&w, &waiting)).expect("submit");
     w.feed(&ToPledge::Exchange(Box::new(Message::Submit(submit)))).expect("submit");
-    thread::sleep(Duration::from_millis(300));
+    settle(|| dialogs(&w.lab) == 1);
     // The connection ends and a new one begins (a newer generation); the old responder is stale.
     let cfg = Arc::new(SessionConfig {
         person: "jan".into(),
@@ -536,7 +539,7 @@ fn an_answer_made_for_an_older_connection_is_not_written_to_a_newer_one() {
     });
     let _newer = Session::new(Arc::clone(&w.lab.rig.shared), Arc::clone(&w.link), cfg, BINDING);
     w.lab.rig.shared.approvals.refuse_waiting(|_| true, PledgeReason::Blocked);
-    thread::sleep(Duration::from_millis(500));
+    settle(|| ended(&w) == 1);
     assert!(
         w.written().is_empty(),
         "the old connection's answer is not sent on the new one; the request is submitted again and answered from the store"
@@ -956,37 +959,58 @@ fn error_line(code: p_act::exchange::ErrorCode) -> ToPledge {
 // ---------------------------------------------------------------------------
 // The package: silence, dialogs closed on not-ready, the standing's `n`, superseded, sign-in refusals.
 
-/// A broker played from a script: each line comes `at` that long after the connection began; then nothing.
-struct Timed {
-    started: std::time::Instant,
-    script: std::collections::VecDeque<(Duration, Vec<u8>)>,
+/// A broker the test speaks for: pledge reads the lines the test says, and what pledge writes is kept.
+pub(crate) struct Played {
+    lines: mpsc::Receiver<Vec<u8>>,
+    written: Arc<Mutex<Vec<Vec<u8>>>>,
+    handled: Arc<AtomicUsize>,
+    took_one: bool,
 }
 
-impl Timed {
-    fn new(script: Vec<(u64, ToPledge)>) -> Self {
-        Self {
-            started: std::time::Instant::now(),
-            script: script
-                .into_iter()
-                .map(|(ms, m)| (Duration::from_millis(ms), m.encode().expect("encodes").trim_ascii_end().to_vec()))
-                .collect(),
-        }
+/// The test's end of a [`Played`] broker.
+pub(crate) struct Speaker {
+    lines: mpsc::Sender<Vec<u8>>,
+    pub(crate) written: Arc<Mutex<Vec<Vec<u8>>>>,
+    handled: Arc<AtomicUsize>,
+    said: usize,
+}
+
+pub(crate) fn played() -> (Played, Speaker) {
+    let (said, lines) = mpsc::channel();
+    let (written, handled): (Arc<Mutex<Vec<Vec<u8>>>>, Arc<AtomicUsize>) = (Arc::default(), Arc::default());
+    let broker = Played { lines, written: Arc::clone(&written), handled: Arc::clone(&handled), took_one: false };
+    (broker, Speaker { lines: said, written, handled, said: 0 })
+}
+
+impl Speaker {
+    pub(crate) fn say(&mut self, message: &ToPledge) {
+        self.lines.send(message.encode().expect("encodes").trim_ascii_end().to_vec()).expect("pledge reads");
+        self.said += 1;
+    }
+
+    /// Waits until pledge has dealt with all that was said and reads again.
+    #[track_caller]
+    pub(crate) fn heard(&self) {
+        holds("pledge reads on", || self.handled.load(Ordering::SeqCst) >= self.said);
     }
 }
 
-impl crate::broker_link::Transport for Timed {
+impl crate::broker_link::Transport for Played {
     fn binding(&mut self) -> std::io::Result<Secret32> {
         Ok(BINDING)
     }
-    fn write_line(&mut self, _line: &[u8]) -> std::io::Result<()> {
+    fn write_line(&mut self, line: &[u8]) -> std::io::Result<()> {
+        self.written.lock().expect("written").push(line.to_vec());
         Ok(())
     }
     fn read_line(&mut self, wait: Duration) -> std::io::Result<Option<Vec<u8>>> {
-        if self.script.front().is_some_and(|(at, _)| self.started.elapsed() >= *at) {
-            return Ok(self.script.pop_front().map(|(_, line)| line));
+        if std::mem::take(&mut self.took_one) {
+            self.handled.fetch_add(1, Ordering::SeqCst);
         }
-        thread::sleep(wait.min(Duration::from_millis(20)));
-        Ok(None)
+        // As a socket's: at most as long as pledge asks.
+        let line = self.lines.recv_timeout(wait).ok();
+        self.took_one = line.is_some();
+        Ok(line)
     }
 }
 
@@ -998,15 +1022,19 @@ fn a_connection_that_receives_nothing_for_the_silence_limit_is_closed_and_anythi
         site_ca: PublicKey::parse(&w.lab.material.ca_line()).expect("ca"),
     });
     let (_tx, rx) = mpsc::channel();
-    // The broker answers the sign-in, then says something every 500 ms until past the limit (not `pong`: anything
-    // counts), then nothing. The limit is 2 s here (90 s in the product): handling one line under load took over 300 ms.
-    let mut script = vec![(0, ToPledge::Challenge(NONCE)), (10, ToPledge::Ready), (50, ToPledge::Pong)];
-    for i in 1..=5 {
+    let (mut transport, mut broker) = played();
+    let mut session = Session::new(Arc::clone(&w.lab.rig.shared), Arc::clone(&w.link), cfg, BINDING);
+    let running = thread::spawn(move || session.run(&mut transport, &rx));
+    broker.say(&ToPledge::Challenge(NONCE));
+    broker.say(&ToPledge::Ready);
+    broker.heard();
+    // Five times two thirds of the limit, each time with something received (not `pong`: anything counts).
+    for n in 0..5 {
         let content = StandingContent {
             at: p_act::Timestamp::now().expect("clock"),
             to: "jan".into(),
             nonce: NONCE,
-            n: i - 1,
+            n,
             blocked: false,
             blocked_keys: vec![],
             withdrawn: vec![],
@@ -1016,20 +1044,16 @@ fn a_connection_that_receives_nothing_for_the_silence_limit_is_closed_and_anythi
         };
         let standing = Standing::compose(&content).expect("standing");
         let sig = standing.sign(&w.lab.material.signer("broker")).expect("signed");
-        script.push((500 * i, ToPledge::Notice(Signed { doc: standing.as_bytes().to_vec(), sig })));
+        w.lab.rig.dialogs.hand.advance(SILENCE * 2 / 3);
+        broker.say(&ToPledge::Notice(Signed { doc: standing.as_bytes().to_vec(), sig }));
+        broker.heard();
     }
-    let mut session = Session::new(Arc::clone(&w.lab.rig.shared), Arc::clone(&w.link), cfg, BINDING);
-    session.set_silence(Duration::from_secs(2));
-    let started = std::time::Instant::now();
-    let result = session.run(&mut Timed::new(script), &rx);
+    assert!(!running.is_finished(), "what was received kept the connection for over three times the limit");
+    // Then nothing, for the limit.
+    w.lab.rig.dialogs.hand.advance(SILENCE);
+    holds("the silent connection is closed", || running.is_finished());
+    let result = running.join().expect("thread");
     assert!(matches!(result, Err(End::Silent)), "{result:?}");
-    let took = started.elapsed();
-    assert!(
-        took >= Duration::from_millis(4500),
-        "what was received kept it alive for 2.5 s and then 2 s of silence: {took:?}"
-    );
-    assert!(took < Duration::from_secs(20), "{took:?}");
-    drop(session);
     assert!(!w.link.is_ready(), "the connection is gone");
 }
 
@@ -1050,8 +1074,7 @@ fn entering_not_ready_closes_what_came_through_the_broker_without_answer_or_stor
     settle(|| dialogs(&w.lab) == 2);
     let _ = w.written();
     say_not_ready(&mut w, NotReadyReason::Directory);
-    settle(|| w.lab.entries().iter().any(|e| e["result"] == "closed"));
-    thread::sleep(Duration::from_millis(200));
+    settle(|| ended(&w) == 1);
     assert!(w.written().is_empty(), "no answer for what was closed");
     let closed: Vec<Value> = w.lab.entries().into_iter().filter(|e| e["result"] == "closed").collect();
     assert_eq!(closed.len(), 1, "one entry per closed request: {closed:?}");
@@ -1128,23 +1151,27 @@ fn refused_sign_ins(code: p_act::exchange::ErrorCode, in_ready: bool) -> (Lab, u
     let counted = Arc::clone(&attempts);
     let connect = Box::new(move || -> std::io::Result<Box<dyn crate::broker_link::DynTransport>> {
         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let mut script = vec![(0, ToPledge::Challenge(NONCE))];
+        let (transport, mut broker) = played();
+        broker.say(&ToPledge::Challenge(NONCE));
         if in_ready {
-            script.push((10, ToPledge::Ready));
+            broker.say(&ToPledge::Ready);
         }
-        script.push((20, error_line(code)));
-        Ok(Box::new(Timed::new(script)))
+        broker.say(&error_line(code));
+        Ok(Box::new(transport))
     });
     let cfg = SessionConfig { person: "jan".into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
     let link = crate::broker_link::start(&lab.rig.shared, cfg, connect);
-    // The refusal is recorded and told; then the time in which a second attempt after 1 s would have come.
+    // The refusal is recorded and told; then, just short of the ceiling, pledge has its chance to ask again.
     let names = ["broker-signin-refused", "broker-signin-blocked", "broker-superseded"];
     settle(|| {
         lab.rig.record().iter().any(|e| names.iter().any(|name| e["event"] == *name))
             && lab.rig.shown().iter().any(|s| s.starts_with("tell "))
             && link.status().last_failure.is_some()
     });
-    thread::sleep(Duration::from_millis(2500));
+    let hand = &lab.rig.dialogs.hand;
+    hand.looked_again();
+    hand.advance(PAUSE_RETRY - Duration::from_secs(1));
+    hand.looked_again();
     link.stop();
     (lab, attempts.load(std::sync::atomic::Ordering::SeqCst), link)
 }

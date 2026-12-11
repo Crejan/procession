@@ -30,6 +30,7 @@ use crate::dialog::{Answer as Scripted, Outcome};
 use crate::holder::KeyType;
 use crate::service_conn;
 use crate::shared::KeyMeta;
+use crate::testing::guard::{HANG_GUARD, holds};
 use crate::testing::{Gate, Rig, TestDir};
 
 pub(crate) const INTERNAL: Rating =
@@ -361,7 +362,7 @@ pub(crate) struct Svc {
 
 impl Svc {
     pub(crate) fn new(stream: UnixStream) -> Self {
-        stream.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
+        stream.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
         let lines = LineReader::new(stream.try_clone().expect("clone"));
         Self { stream, lines }
     }
@@ -381,23 +382,12 @@ impl Svc {
         self.stream.write_all(line.as_bytes()).expect("write");
     }
 
-    /// The next answer; panics if there is none in 15 seconds.
+    /// The next answer.
     pub(crate) fn answer(&mut self) -> Answer {
         match self.lines.read_message(ClearancePolicy::Refused).expect("a message") {
             Some(Message::Answer(answer)) => answer,
             other => panic!("expected an answer, got {other:?}"),
         }
-    }
-
-    /// An answer within `wait`, or `None`.
-    pub(crate) fn try_answer(&mut self, wait: Duration) -> Option<Answer> {
-        self.stream.set_read_timeout(Some(wait)).expect("timeout");
-        let answer = match self.lines.read_message(ClearancePolicy::Refused) {
-            Ok(Some(Message::Answer(answer))) => Some(answer),
-            _ => None,
-        };
-        self.stream.set_read_timeout(Some(Duration::from_secs(60))).expect("timeout");
-        answer
     }
 
     pub(crate) fn ask(&mut self, request: &Request, sig: &str) -> Answer {
@@ -1137,14 +1127,17 @@ fn the_deadline_passing_with_the_dialog_open_closes_it_and_answers_expired() {
     let mut lab = Lab::new();
     let agent = lab.default_agent();
     lab.rig.dialogs.push(hold());
-    // The deadline is a real one, in whole seconds: far enough that signing and submitting on a busy machine end before it.
-    let (call, call_sig) = lab.call(&agent, &[], 8);
+    let (call, call_sig) = lab.call(&agent, &[], 300);
     let (request, sig) = lab.request(&call, &call_sig, INTERNAL, "svc");
-    let started = std::time::Instant::now();
-    let answer = lab.connect().ask(&request, &sig);
+    let mut svc = lab.connect();
+    svc.submit(&request, &sig);
+    settle(|| lab.rig.dialogs.held() == 1);
+    // The deadline passes, for pledge's clock and for the open dialog.
+    lab.rig.clock_at(call.deadline().unix() + 1);
+    lab.rig.dialogs.hand.advance(Duration::from_secs(301));
+    let answer = svc.answer();
+    lab.rig.clock_goes();
     assert!(matches!(answer.outcome, Result_::Expired(p_act::exchange::By::Pledge)), "{answer:?}");
-    // Closed by the deadline, not held: generous for a loaded machine, below the 60 s an answer is waited for.
-    assert!(started.elapsed() < Duration::from_secs(40));
     assert_eq!(lab.results(), [("expired".to_owned(), None)]);
     assert!(lab.rig.shared.approvals.answers.answer(&request.hash().to_string(), now()).is_none());
     assert!(
@@ -1163,7 +1156,6 @@ fn cancel_closes_the_dialog_sends_no_answer_records_cancelled_and_the_request_is
     svc.submit(&request, &sig);
     settle(|| received(&lab, &request));
     svc.cancel(&request);
-    assert!(svc.try_answer(Duration::from_millis(700)).is_none(), "no answer follows a cancel");
     settle(|| !lab.results().is_empty());
     assert_eq!(lab.results(), [("cancelled".to_owned(), None)]);
     // The same bytes again, once pledge no longer holds the request, are a new request.
@@ -1399,7 +1391,10 @@ fn two_connections_with_the_same_open_request_both_get_its_answer() {
     assert_eq!(dialogs(&lab), 1, "one dialog for the one request");
     drop(a);
     b.cancel(&request);
-    assert!(b.try_answer(Duration::from_millis(500)).is_none());
+    // No answer follows: once pledge holds the request no more, the next thing the second reads is a later request's.
+    settle(|| lab.rig.shared.approvals.holders(&hash).is_none());
+    let (later, later_sig) = lab.make(&agent, &["later"], Rating::HARMLESS);
+    assert_eq!(b.ask(&later, &later_sig).request, later.hash());
 }
 
 #[test]
@@ -1496,13 +1491,10 @@ fn an_entry_pledge_cannot_use_is_unavailable_an_event_and_not_kept() {
 // received, lost, and where a cancel becomes an expiry
 // ---------------------------------------------------------------------------
 
-/// Polls until `done` holds or 60 seconds have passed (room for a busy machine; it returns as soon as `done` holds);
-/// the assertions after it say what is missing.
-pub(crate) fn settle(mut done: impl FnMut() -> bool) {
-    let end = std::time::Instant::now() + Duration::from_secs(60);
-    while !done() && std::time::Instant::now() < end {
-        thread::sleep(Duration::from_millis(20));
-    }
+/// Waits until `done` holds, under the hang guard; a failure names the line of the test that waits.
+#[track_caller]
+pub(crate) fn settle(done: impl FnMut() -> bool) {
+    holds("what this line of the test waits for", done);
 }
 
 /// Whether the record has the `received` entry of `request`: from then on pledge holds it.
@@ -1567,25 +1559,21 @@ fn a_submitter_gone_seconds_before_the_deadline_cancels_one_gone_one_second_befo
     let mut lab = Lab::new();
     let agent = lab.default_agent();
     let mut results = Vec::new();
-    // The first leaves as soon as pledge holds it, long before its deadline: under load, reading a request can take
-    // seconds, and a fixed point near the 2 s boundary would then be crossed.
-    for (deadline_in, gone_before) in [(30_i64, 30_i64), (10, 1), (8, -1)] {
+    for (case, gone_before) in [30_i64, 1, -1].into_iter().enumerate() {
         lab.rig.dialogs.push(hold());
-        let (call, call_sig) = lab.call(&agent, &[], deadline_in);
-        let gone_at = call.deadline().unix() - gone_before;
+        let (call, call_sig) = lab.call(&agent, &[], 300);
         let (request, sig) = lab.request(&call, &call_sig, INTERNAL, "svc");
         let before = lab.entries().len();
         let mut svc = lab.connect();
         svc.submit(&request, &sig);
         // Gone before pledge holds it, the cancel would be ignored.
-        settle(|| received(&lab, &request));
-        // Just past the start of that second: pledge counts in whole seconds.
-        let target = Duration::from_secs(u64::try_from(gone_at).expect("time")) + Duration::from_millis(50);
-        let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock");
-        thread::sleep(target.saturating_sub(since_epoch));
+        settle(|| received(&lab, &request) && lab.rig.dialogs.held() == case + 1);
+        // pledge counts in whole seconds: its clock stands at the very one.
+        lab.rig.clock_at(call.deadline().unix() - gone_before);
         drop(svc); // the connection ends: the submitter is gone
         settle(|| lab.entries().len() > before);
         results.push(lab.entries().last().expect("entry")["result"].as_str().expect("result").to_owned());
+        lab.rig.clock_goes();
     }
     // Long before: cancelled. 1 s before: expired. 1 s after (the deadline passed with the dialog open): expired.
     assert_eq!(results, ["cancelled", "expired", "expired"]);

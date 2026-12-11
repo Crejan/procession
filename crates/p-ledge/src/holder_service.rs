@@ -171,7 +171,8 @@ mod tests {
     const AUTOMATIC: &str = "org.example.pledge.holder.automatic";
     /// The version request of `doc/holder-protocol.md`, section 9.
     const VERSION_REQUEST: [u8; 9] = [0, 0, 0, 5, 5, 0, 0, 0, 1];
-    const SOON: Duration = Duration::from_millis(200);
+    /// The model answers within `send`, so a reply is there or never comes: no time is to be waited.
+    const AT_ONCE: Duration = Duration::ZERO;
 
     /// What stands behind a Mach service's name in the session.
     #[derive(Clone, Copy)]
@@ -291,7 +292,7 @@ mod tests {
     }
 
     fn stops(world: &Arc<World>) -> String {
-        start(world, HOLDER, SOON).err().expect("the start stops").to_string()
+        start(world, HOLDER, AT_ONCE).err().expect("the start stops").to_string()
     }
 
     fn sent(world: &World) -> Vec<(String, Vec<u8>)> {
@@ -305,7 +306,7 @@ mod tests {
     #[test]
     fn the_holder_is_two_services_spoken_to_in_one_frame_a_message_and_let_go_when_pledge_drops_it() {
         let world = world(Some(TEAM), OURS, OURS);
-        let holders = start(&world, HOLDER, SOON).expect("the start");
+        let holders = start(&world, HOLDER, AT_ONCE).expect("the start");
         assert!(holders.asks());
         assert!(holders.list().expect("list").is_empty());
         let list_request = vec![0, 0, 0, 1, 1];
@@ -388,12 +389,12 @@ mod tests {
     #[test]
     fn a_holder_that_ended_while_pledge_runs_is_sent_nothing_again() {
         let world = world(Some(TEAM), OURS, OURS);
-        let holders = start(&world, HOLDER, SOON).expect("the start");
+        let holders = start(&world, HOLDER, AT_ONCE).expect("the start");
         let asking = Arc::clone(&world.connections.lock().expect("lock")[0]);
         // The program ends. The model's connection would take the next message to a new one, as libxpc's does.
         let _ = asking.inbox.take(Event::End(End::Interrupted));
         let before = sent(&world).len();
-        let wait = Wait::up_to(Duration::from_secs(60));
+        let wait = Wait::up_to(crate::testing::guard::HANG_GUARD);
         let mut holder = holders.of(Protection::Presence).lock().expect("holder");
         assert!(matches!(holder.check(&Ask { words: "words", wait: &wait }), Ending::Failed(_)));
         assert!(holder.list().is_err());

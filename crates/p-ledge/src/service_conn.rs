@@ -35,13 +35,14 @@ pub struct TimedRead {
     stream: UnixStream,
     partial_since: Option<Instant>,
     timeout: Duration,
+    ticks: crate::ticks::Ticks,
 }
 
 impl TimedRead {
     /// Reads from `stream`.
     #[must_use]
     pub fn new(stream: UnixStream) -> Self {
-        Self { stream, partial_since: None, timeout: LINE_TIMEOUT }
+        Self { stream, partial_since: None, timeout: LINE_TIMEOUT, ticks: crate::ticks::Ticks::default() }
     }
 }
 
@@ -49,7 +50,7 @@ impl Read for TimedRead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = match self.partial_since {
             None => None,
-            Some(since) => match self.timeout.checked_sub(since.elapsed()).filter(|left| !left.is_zero()) {
+            Some(since) => match self.timeout.checked_sub(self.ticks.since(since)).filter(|left| !left.is_zero()) {
                 Some(left) => Some(left),
                 None => return Err(io::ErrorKind::TimedOut.into()),
             },
@@ -62,9 +63,9 @@ impl Read for TimedRead {
             .map_err(|e| if e.kind() == io::ErrorKind::WouldBlock { io::ErrorKind::TimedOut.into() } else { e })?;
         match buf[..n].iter().rposition(|b| *b == b'\n') {
             Some(last) if last + 1 == n => self.partial_since = None,
-            Some(_) => self.partial_since = Some(Instant::now()),
+            Some(_) => self.partial_since = Some(self.ticks.now()),
             None if n > 0 => {
-                self.partial_since.get_or_insert_with(Instant::now);
+                self.partial_since.get_or_insert_with(|| self.ticks.now());
             }
             None => {}
         }
@@ -143,25 +144,37 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+    use crate::ticks::Hand;
 
     #[test]
     fn a_partial_line_is_timed_and_the_time_between_lines_is_not() {
-        let (mut a, b) = UnixStream::pair().expect("pair");
-        let mut reader = TimedRead::new(b);
-        reader.timeout = Duration::from_millis(150);
-        a.write_all(b"begun").expect("write");
+        let clocked = |stream| {
+            let (mut reader, hand) = (TimedRead::new(stream), Hand::new());
+            reader.ticks = hand.ticks();
+            (reader, hand)
+        };
         let mut buf = [0_u8; 16];
+        let (mut a, b) = UnixStream::pair().expect("pair");
+        let (mut reader, hand) = clocked(b);
+        a.write_all(b"begun").expect("write");
         assert_eq!(reader.read(&mut buf).expect("first bytes"), 5);
+        // Within the line's time a read waits for what is left of it, no longer.
+        hand.advance(LINE_TIMEOUT / 2);
+        a.write_all(b"more").expect("write");
+        assert_eq!(reader.read(&mut buf).expect("more of it"), 4);
+        let left = reader.stream.read_timeout().expect("the socket's limit").expect("a limit");
+        assert!(left <= LINE_TIMEOUT / 2, "{left:?}");
+        hand.advance(LINE_TIMEOUT / 2);
         assert_eq!(reader.read(&mut buf).expect_err("timed out").kind(), io::ErrorKind::TimedOut);
 
+        // Between lines no time runs.
         let (mut c, d) = UnixStream::pair().expect("pair");
-        let mut reader = TimedRead::new(d);
-        reader.timeout = Duration::from_millis(100);
-        let late = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
+        let (mut reader, hand) = clocked(d);
+        for _ in 0..2 {
+            hand.advance(LINE_TIMEOUT * 360);
             c.write_all(b"line\n").expect("write");
-        });
-        assert_eq!(reader.read(&mut buf).expect("waits for the first byte"), 5);
-        late.join().expect("thread");
+            assert_eq!(reader.read(&mut buf).expect("a line after any silence"), 5);
+            assert_eq!(reader.stream.read_timeout().expect("the socket's limit"), None);
+        }
     }
 }

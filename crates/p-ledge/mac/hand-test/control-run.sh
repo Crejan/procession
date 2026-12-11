@@ -353,7 +353,7 @@ say "+ $R/bin/pledge serve --state-dir $R/state --socket-dir $R/run   (in the ba
 "$R/bin/pledge" serve --state-dir "$R/state" --socket-dir "$R/run" < /dev/null > "$R/serve.out" 2> "$R/serve.log" &
 SERVER=$!
 n=0
-while [ "$n" -lt 40 ] && ! grep -q "pledge: control socket:" "$R/serve.log" 2> /dev/null; do
+while [ "$n" -lt "$((2 * HANG_GUARD))" ] && ! grep -q "pledge: control socket:" "$R/serve.log" 2> /dev/null; do
   kill -0 "$SERVER" 2> /dev/null || break
   sleep 0.5; n=$((n + 1))
 done
@@ -361,7 +361,7 @@ cat "$R/serve.log" >> "$RECORD"; cat "$R/serve.log"
 kill -0 "$SERVER" 2> /dev/null || stop "pledge serve ended: the lines above say why"
 grep -q "pledge: control socket: only programs signed by team $TEAM may use it" "$R/serve.log" \
   || { grep "pledge: control socket:" "$R/serve.log" > "$WORK/out"; differ "pledge did not read its own team from its signature; it said: $(said)"; }
-n=0; while [ ! -S "$SOCK" ] && [ "$n" -lt 20 ]; do sleep 0.25; n=$((n + 1)); done
+n=0; while [ ! -S "$SOCK" ] && [ "$n" -lt "$((4 * HANG_GUARD))" ]; do sleep 0.25; n=$((n + 1)); done
 [ -S "$SOCK" ] || differ "no control socket at $SOCK"
 finish
 [ "$DIFFS" = 0 ] || stop "pledge does not serve as a release's"

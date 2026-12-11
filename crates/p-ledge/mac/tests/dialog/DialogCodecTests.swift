@@ -21,11 +21,11 @@ private func pageExamples() -> [String: Data] {
 }
 
 private let shown = DialogShow(
-    version: 2, timeout: 60_000, title: "a request",
+    version: 2, timeout: millis(60_000), title: "a request",
     lines: [DialogLine(label: "action", value: "restart"), DialogLine(label: "host", value: "a.example")])
 
 private let shownWithAButton = DialogShow(
-    version: 2, timeout: 60_000, title: "a request", lines: shown.lines, choices: ["Go on to the touch"])
+    version: 2, timeout: millis(60_000), title: "a request", lines: shown.lines, choices: ["Go on to the touch"])
 
 private let requests: [(String, DialogRequest)] = [
     ("show", .show(shown)),
@@ -55,7 +55,7 @@ private func show(
 
 private func lines(_ count: Int) -> Data {
     let lines = Array(repeating: DialogLine(label: "l", value: ""), count: count)
-    return DialogRequest.show(DialogShow(version: 2, timeout: 1, title: "t", lines: lines)).message
+    return DialogRequest.show(DialogShow(version: 2, timeout: millis(1), title: "t", lines: lines)).message
 }
 
 func dialogCodecTests() {
@@ -97,7 +97,7 @@ func dialogCodecTests() {
             ("a value too long", show(value: most.value + "v")),
             ("no line", lines(0)),
             ("too many lines", lines(DialogProtocol.maxLines + 1)),
-            ("a timeout of 0", show(timeout: 0)),
+            ("a timeout of 0", show(timeout: millis(0))),
             ("too many buttons", show(choices: ["a", "b", "c", "d"])),
             ("a button with no label", show(choices: [""])),
             ("a button label too long", show(choices: [longest + "b"])),

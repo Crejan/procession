@@ -8,6 +8,8 @@ private final class Fixture {
     let signer = FakeSigner()
     let keychain: FakeKeychain
     let holder: Holder<FakeSigner>
+    /// The clock of the calls: it moves only where a test or a held prompt moves it.
+    let hand = Hand()
 
     init(_ keychain: FakeKeychain = FakeKeychain()) {
         self.keychain = keychain
@@ -25,19 +27,38 @@ private final class Fixture {
     }
 
     func sign(
-        _ blob: Data, _ words: String = "w", data: Data = Data("data".utf8), timeout: UInt32 = 60_000,
+        _ blob: Data, _ words: String = "w", data: Data = Data("data".utf8), timeout: UInt32 = millis(60_000),
         call: Call? = nil
     ) -> Ending? {
-        Self.ending(
-            holder.sign(blob: blob, data: data, words: words, call: call ?? Call(timeout: timeout)), signed: true)
+        let reply =
+            call.map { holder.sign(blob: blob, data: data, words: words, call: $0) }
+            ?? timed(words, timeout) { holder.sign(blob: blob, data: data, words: words, call: $0) }
+        return Self.ending(reply, signed: true)
     }
 
-    func check(_ words: String = "w", timeout: UInt32 = 60_000) -> Ending? {
-        Self.ending(holder.check(words: words, call: Call(timeout: timeout)), signed: false)
+    func check(_ words: String = "w", timeout: UInt32 = millis(60_000)) -> Ending? {
+        Self.ending(timed(words, timeout) { holder.check(words: words, call: $0) }, signed: false)
     }
 
-    func retire(_ blob: Data, _ words: String = "w", timeout: UInt32 = 60_000) -> Ending? {
-        Self.ending(holder.retire(blob: blob, words: words, call: Call(timeout: timeout)), signed: false)
+    func retire(_ blob: Data, _ words: String = "w", timeout: UInt32 = millis(60_000)) -> Ending? {
+        Self.ending(timed(words, timeout) { holder.retire(blob: blob, words: words, call: $0) }, signed: false)
+    }
+
+    /// `body` with a call on this clock. Where the prompt holds until it is closed, the call's time passes once the
+    /// prompt is shown.
+    private func timed(_ words: String, _ timeout: UInt32, _ body: (Call) -> Reply) -> Reply {
+        let call = Call(timeout: timeout, now: hand.now)
+        guard words.hasSuffix("[hold]") || words.hasSuffix("[late]") else { return body(call) }
+        let shown = prompts.count
+        let passed = DispatchSemaphore(value: 0)
+        Thread {
+            eventually("the prompt is shown") { self.prompts.count > shown }
+            self.hand.advance(timeout)
+            passed.signal()
+        }.start()
+        let reply = body(call)
+        expectSignal(passed, "the call's time has passed")
+        return reply
     }
 
     /// nil for an error reply.
@@ -120,7 +141,7 @@ func holderTests() {
         let blob = fixture.make(.confirmed)
         for step in steps {
             let before = fixture.signer.counts
-            _ = fixture.sign(blob, "w [\(step.rawValue)]", timeout: step == .slow ? 60_000 : 100)
+            _ = fixture.sign(blob, "w [\(step.rawValue)]", timeout: millis(step == .slow ? 60_000 : 100))
             let after = fixture.signer.counts
             expectEqual(after.contexts, before.contexts + 1, "contexts for \(step)")
             expectEqual(after.invalidated, after.contexts, "contexts ended after \(step)")
@@ -133,7 +154,7 @@ func holderTests() {
         expectEqual(fixture.signer.counts.contexts, before.contexts + 2, "two signatures, two contexts")
         expectEqual(fixture.prompts.count, before.prompts.count + 2, "two signatures, two prompts")
         let checks = fixture.signer.counts
-        for step in steps { _ = fixture.check("w [\(step.rawValue)]", timeout: step == .slow ? 60_000 : 100) }
+        for step in steps { _ = fixture.check("w [\(step.rawValue)]", timeout: millis(step == .slow ? 60_000 : 100)) }
         expectEqual(fixture.signer.counts.contexts, checks.contexts + steps.count, "contexts of the checks")
         expectEqual(fixture.signer.counts.invalidated, fixture.signer.counts.contexts, "ended after the checks")
         expectEqual(fixture.signer.contextsHeld, 0, "held after the checks")
@@ -168,14 +189,14 @@ func holderTests() {
         for purpose in asking {
             let blob = fixture.make(purpose)
             for (step, ending) in wanted {
-                expectEqual(fixture.sign(blob, "w [\(step.rawValue)]", timeout: 200), ending, "sign, \(step)")
+                expectEqual(fixture.sign(blob, "w [\(step.rawValue)]", timeout: millis(200)), ending, "sign, \(step)")
             }
             for step in [FakeStep.yes, .slow] {
                 expect(isDone(fixture.sign(blob, "w [\(step.rawValue)]")), "sign, \(step)")
             }
         }
         for (step, ending) in wanted {
-            expectEqual(fixture.check("w [\(step.rawValue)]", timeout: 200), ending, "check, \(step)")
+            expectEqual(fixture.check("w [\(step.rawValue)]", timeout: millis(200)), ending, "check, \(step)")
         }
         for step in [FakeStep.yes, .slow] {
             expectEqual(fixture.check("w [\(step.rawValue)]"), .done(nil), "check, \(step)")
@@ -187,18 +208,20 @@ func holderTests() {
         let fixture = Fixture()
         let blob = fixture.make(.shared)
         for step in [FakeStep.hold, .late] {
-            let call = Call(timeout: 60_000)
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { call.stop() }
-            let started = Date()
+            let call = Call(timeout: millis(60_000), now: fixture.hand.now)
+            let shown = fixture.prompts.count
+            Thread {
+                eventually("the prompt is shown") { fixture.prompts.count > shown }
+                call.stop()
+            }.start()
             expectEqual(fixture.sign(blob, "w [\(step.rawValue)]", call: call), .closed(.stop), "\(step)")
-            expect(Date().timeIntervalSince(started) < 2, "\(step) ended long after the stop")
         }
         let before = fixture.signer.counts
-        let stopped = Call(timeout: 60_000)
+        let stopped = Call(timeout: millis(60_000), now: fixture.hand.now)
         stopped.stop()
         expectEqual(fixture.sign(blob, call: stopped), .closed(.stop))
-        let expired = Call(timeout: 1)
-        usleep(20_000)
+        let expired = Call(timeout: millis(1), now: fixture.hand.now)
+        fixture.hand.advance(1)
         expectEqual(fixture.sign(blob, call: expired), .closed(.deadline))
         expectEqual(fixture.signer.counts.contexts, before.contexts, "a context for a call that was over")
         expectEqual(fixture.prompts.count, before.prompts.count, "a prompt for a call that was over")
@@ -269,7 +292,7 @@ func holderTests() {
         let fixture = Fixture()
         let blob = fixture.make(.delegation)
         for step in steps where ![.yes, .slow, .keyEnded].contains(step) {
-            let ending = fixture.retire(blob, "w [\(step.rawValue)]", timeout: 200)
+            let ending = fixture.retire(blob, "w [\(step.rawValue)]", timeout: millis(200))
             expect(ending != nil && !isDone(ending) && ending != .keyEnded, "\(step) gave \(String(describing: ending))")
             expectEqual(fixture.keys?.map(\.blob), [blob], "the key after \(step)")
         }

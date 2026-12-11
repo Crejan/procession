@@ -28,10 +28,10 @@ private final class Listening {
     }
 }
 
-/// The bytes that can be read within five seconds, up to `count`; empty at the end or a reset.
+/// The bytes that come, up to `count`; empty at the end or a reset; nil if the hang guard's time passes first.
 private func read(_ descriptor: Int32, _ count: Int) -> Data? {
     var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-    guard poll(&ready, 1, 5000) == 1 else { return nil }
+    guard poll(&ready, 1, Int32(hangGuard * 1000)) == 1 else { return nil }
     var bytes = [UInt8](repeating: 0, count: count)
     let n = Darwin.read(descriptor, &bytes, count)
     return Data(bytes.prefix(max(n, 0)))
@@ -85,9 +85,9 @@ func entryTests() {
         }.start()
         send(ends[1], .version(1))
         var ready = pollfd(fd: ends[1], events: Int16(POLLIN), revents: 0)
-        expectEqual(poll(&ready, 1, 5000), 1, "a reply")
+        expectEqual(poll(&ready, 1, Int32(hangGuard * 1000)), 1, "a reply")
         close(ends[1])
-        expect(ended.wait(timeout: .now() + 5) == .success, "the holder still serves")
+        expectSignal(ended, "the holder ends")
         expectEqual(outcome.status, 0)
         close(ends[0])
     }

@@ -1,6 +1,7 @@
 //! Shared by the tests that run the real `pledge` binary.
 #![allow(dead_code)]
 
+use p_ermit::pty::{Options, Session};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -10,17 +11,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::{Duration, Instant};
 
-use p_ermit::pty::{Options, Session};
-
+#[path = "../../src/testing/guard.rs"]
+pub mod guard;
 #[path = "../../src/testing/short_dir.rs"]
 mod short_dir;
 
-pub const PLEDGE: &str = env!("CARGO_BIN_EXE_pledge");
+pub use guard::HANG_GUARD;
 
-/// The longest a test waits for a process or for what a terminal shows.
-pub const PATIENCE: Duration = Duration::from_secs(60);
+pub const PLEDGE: &str = env!("CARGO_BIN_EXE_pledge");
 
 /// A directory of a test's own, removed when dropped; its path is short enough for pledge's sockets below it.
 pub struct Dir(PathBuf);
@@ -115,9 +114,8 @@ impl Server {
         });
         if let Err(how) = wait_until_bound(&sockets, || child.try_wait().expect("try_wait")) {
             let _ = child.kill();
-            let _ = ended_within(&mut child, PATIENCE);
-            thread::sleep(Duration::from_millis(100));
-            let written: Vec<String> = lines.try_iter().collect();
+            let _ = ended(&mut child);
+            let written = guard::rest(&lines);
             panic!("{how}; it wrote:\n{}", written.join("\n"));
         }
         Self { child, stdin, lines, state, sockets, _dir: dir }
@@ -134,23 +132,11 @@ impl Server {
 
     /// Waits for a line of the server's output (stdout, stderr) that starts with `prefix`.
     pub fn wait_for(&self, prefix: &str) -> String {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.lines.recv_timeout(left) {
-                Ok(line)
-                    if line
-                        .trim_start_matches("out: ")
-                        .trim_start_matches("err: ")
-                        .trim_start()
-                        .starts_with(prefix) =>
-                {
-                    return line;
-                }
-                Ok(_) => {}
-                Err(_) => panic!("pledge serve did not print a line starting {prefix:?}"),
-            }
-        }
+        let said = |line: &String| {
+            line.trim_start_matches("out: ").trim_start_matches("err: ").trim_start().starts_with(prefix)
+        };
+        guard::first(&self.lines, said)
+            .unwrap_or_else(|e| panic!("pledge serve did not print a line starting {prefix:?}: {e}"))
     }
 
     /// `pledge` with `args`, for this server.
@@ -198,10 +184,7 @@ impl Drop for Server {
         // Whole lines so far. A question still open ends no line: it comes only once the server has ended.
         let before: Vec<String> = self.lines.try_iter().collect();
         end("pledge serve", &mut self.child);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let after: Vec<String> =
-            std::iter::from_fn(|| self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok())
-                .collect();
+        let after = guard::rest(&self.lines);
         let mut files = Vec::new();
         list_files(&self.state, &self.state, &mut files);
         files.sort();
@@ -241,7 +224,7 @@ impl ServerOnTerminal {
     pub fn start(name: &str) -> Self {
         let (dir, state, sockets, serve) = prepare(name, None, |_, _| {});
         let mut terminal = Session::spawn(Options::new(PLEDGE).args(&serve)).expect("start pledge serve on a pty");
-        if let Err(how) = wait_until_bound(&sockets, || terminal.wait(Duration::ZERO).ok()) {
+        if let Err(how) = wait_until_bound(&sockets, || terminal.wait(std::time::Duration::ZERO).ok()) {
             terminal.kill();
             panic!("{how}; it wrote:\n{}", terminal.read_available());
         }
@@ -281,18 +264,14 @@ fn prepare(
 /// Waits until `pledge serve` has bound all three sockets: it binds them one after the other, and a command that
 /// runs between the first and the last finds "not running". `ended` says whether it has ended meanwhile.
 pub fn wait_until_bound(sockets: &Path, mut ended: impl FnMut() -> Option<ExitStatus>) -> Result<(), String> {
-    // A guess for a start on a busy machine with a slow disk; a server that has ended is told at once.
-    let deadline = Instant::now() + 3 * PATIENCE;
     for socket in ["agent.sock", "control.sock", "service.sock"] {
-        while UnixStream::connect(sockets.join(socket)).is_err() {
-            if let Some(status) = ended() {
-                return Err(format!("pledge serve did not bind {socket}: ended with {status}"));
-            }
-            if Instant::now() >= deadline {
-                return Err(format!("pledge serve did not bind {socket}: still running after {:?}", 3 * PATIENCE));
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
+        let bound = guard::poll(|| match UnixStream::connect(sockets.join(socket)) {
+            Ok(_) => Some(Ok(())),
+            Err(_) => ended().map(|status| Err(format!("pledge serve did not bind {socket}: ended with {status}"))),
+        });
+        bound.unwrap_or_else(|| {
+            Err(format!("pledge serve did not bind {socket}: still running after {HANG_GUARD:?}"))
+        })?;
     }
     Ok(())
 }
@@ -322,24 +301,18 @@ pub fn pty_usable() -> bool {
     false
 }
 
-/// What `child` wrote, once it has ended; it must end within `PATIENCE`. `what` names it in the failure.
-pub fn finish(what: &str, child: Reaped) -> Output {
-    finish_within(what, child, PATIENCE)
-}
-
-/// As [`finish`], with `wait` in place of `PATIENCE`. No wait here is without an end: not for the child, and not for
-/// what it wrote, which something it started may hold open.
-pub fn finish_within(what: &str, mut child: Reaped, wait: Duration) -> Output {
+/// What `child` wrote, once it has ended; `what` names it in the failure. No wait here is without an end: not for the
+/// child, and not for what it wrote, which something it started may hold open.
+pub fn finish(what: &str, mut child: Reaped) -> Output {
     let (stdout, stderr) = (collect(child.stdout.take()), collect(child.stderr.take()));
-    let Some(status) = ended_within(&mut child, wait) else {
+    let Some(status) = ended(&mut child) else {
         end(what, &mut child);
-        let wrote = [stdout, stderr].map(|pipe| pipe.recv_timeout(Duration::from_secs(1)).unwrap_or_default());
+        let wrote = [stdout, stderr].map(|pipe| guard::rest(&pipe).concat());
         let wrote = wrote.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).concat();
-        panic!("{what}: still running after {wait:?}; it wrote:\n{wrote}");
+        panic!("{what}: still running after {HANG_GUARD:?}; it wrote:\n{wrote}");
     };
     let read = |pipe: Receiver<Vec<u8>>, name: &str| {
-        pipe.recv_timeout(PATIENCE)
-            .unwrap_or_else(|_| panic!("{what}: ended with {status}, and its {name} is still open after {PATIENCE:?}"))
+        guard::recv(&format!("{what}: ended with {status}, and its {name} is closed"), &pipe)
     };
     Output { status, stdout: read(stdout, "standard output"), stderr: read(stderr, "standard error") }
 }
@@ -357,26 +330,17 @@ fn collect<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<Vec<u8>> {
     all
 }
 
-/// The status of `child` if it ends within `wait`.
-pub fn ended_within(child: &mut Child, wait: Duration) -> Option<ExitStatus> {
-    let deadline = Instant::now() + wait;
-    loop {
-        if let Some(status) = child.try_wait().expect("try_wait") {
-            return Some(status);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+/// The status of `child` once it has ended; `None` for one that is still there when the guard's time has passed.
+pub fn ended(child: &mut Child) -> Option<ExitStatus> {
+    guard::poll(|| child.try_wait().expect("try_wait"))
 }
 
-/// Kills `child` and waits for its end, at most `PATIENCE`: a child that is still there then fails the test (in a test
-/// that fails already, it is only said).
+/// Kills `child` and waits for its end: a child that is still there fails the test (in a test that fails already, it is
+/// only said).
 pub fn end(what: &str, child: &mut Child) {
     let _ = child.kill();
-    if ended_within(child, PATIENCE).is_none() {
-        let said = format!("{what}: killed, and still there after {PATIENCE:?}");
+    if ended(child).is_none() {
+        let said = format!("{what}: killed, and still there after {HANG_GUARD:?}");
         if thread::panicking() {
             eprintln!("{said}");
         } else {
@@ -385,16 +349,11 @@ pub fn end(what: &str, child: &mut Child) {
     }
 }
 
-/// Runs `command` to its end, with nothing on standard input; it must end within `PATIENCE`.
+/// Runs `command` to its end, with nothing on standard input.
 pub fn run(command: &mut Command) -> Output {
-    run_within(command, PATIENCE)
-}
-
-/// As [`run`], with `wait` in place of `PATIENCE`.
-pub fn run_within(command: &mut Command, wait: Duration) -> Output {
     let what = format!("{command:?}");
     let child = spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
-    finish_within(&what, child, wait)
+    finish(&what, child)
 }
 
 pub fn text(output: &Output) -> String {

@@ -7,8 +7,8 @@ final class Server {
     private let line: Line
     private let input: Int32
 
-    init(_ holder: Answering, input: Int32, output: Int32) {
-        desk = Desk(holder)
+    init(_ holder: Answering, input: Int32, output: Int32, now: @escaping () -> UInt64 = Call.system) {
+        desk = Desk(holder, now: now)
         self.input = input
         line = Line { frame in Server.write(frame, to: output) }
     }

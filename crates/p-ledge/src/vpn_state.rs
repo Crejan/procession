@@ -328,7 +328,7 @@ fn trust_for_vpn(shared: &Shared) -> std::result::Result<(), String> {
     let state = shared.state_dir();
     let path = state.join(DIR_NAME).join(TLS_ROOT_FILE);
     {
-        let _making = shared.making.lock().map_err(|_| "pledge's lock is poisoned".to_owned())?;
+        let _making = shared.lock_making().map_err(|_| "pledge's lock is poisoned".to_owned())?;
         put(&path.with_extension("pem.new"), &path, root.as_bytes()).map_err(|e| e.to_string())?;
     }
     if shared.host.ipsec_trusts(&path) == Ok(true) {
@@ -444,7 +444,7 @@ pub(crate) fn keep(
 pub fn take(shared: &Shared, args: TakeArgs) -> std::result::Result<Value, Code> {
     let file = STANDARD.decode(args.file).map_err(|_| Code::BadArguments)?;
     // What a setup writes into `vpn/` it writes under this lock.
-    let making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    let making = shared.lock_making().map_err(|_| Code::Unavailable)?;
     let state = shared.state_dir();
     let unavailable = |what: &str, e: &dyn std::fmt::Display| {
         say(&format!("{what}: {e}"));
@@ -507,7 +507,7 @@ pub fn take(shared: &Shared, args: TakeArgs) -> std::result::Result<Value, Code>
 /// A [`Code`]: `no-vpn` where pledge holds no VPN of a bundle, `no-profile` where it has written no profile (no
 /// certificate yet, or not a Mac), `unavailable` where what pledge keeps cannot be read.
 pub fn profile(shared: &Shared) -> std::result::Result<Value, Code> {
-    let making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    let making = shared.lock_making().map_err(|_| Code::Unavailable)?;
     let state = shared.state_dir();
     let site = site_of(state)
         .map_err(|e| {
@@ -535,7 +535,7 @@ pub fn profile(shared: &Shared) -> std::result::Result<Value, Code> {
     let handed = hand_over(shared, &path);
     if handed.opened.is_none() {
         // Handed over: what status says of a renewed profile that waits no longer holds.
-        let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+        let _making = shared.lock_making().map_err(|_| Code::Unavailable)?;
         if let Ok(Some(mut file)) = file_of::<ProfileFile>(state, PROFILE_FILE)
             && file.renewed
         {

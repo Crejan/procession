@@ -2,6 +2,8 @@
 //! put through every output pledge has. The list of sites in `SPEC.md` section 11 ("Strings from outside") is the
 //! checklist; what a person is asked about is refused at entry and tested where it is refused (`agent_conn`, `approvals`).
 
+use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
+
 use serde_json::{Value, json};
 
 use crate::outside::{PROBES, assert_clean, bounded, json as escaped_json};
@@ -208,8 +210,17 @@ fn a_message_on_service_sock_with_a_repeated_key_is_not_taken_as_either_value() 
     // The same member twice with the same value: a reader that took the first or the last would carry it out.
     let first = line.trim_end().split_once(',').expect("a member").0.trim_start_matches('{').to_owned();
     svc.raw(&format!("{{{first},{}\n", line.trim_start().trim_start_matches('{')));
-    // The service gets nothing carried out: the connection is ended or the message ignored; no request was run.
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // The service gets nothing carried out: what comes back, an error, a refusal or the connection's end, comes after
+    // pledge has read the message.
+    let said = svc.lines.read_message(p_act::exchange::ClearancePolicy::Refused);
+    assert!(
+        !matches!(
+            &said,
+            Ok(Some(p_act::exchange::Message::Answer(answer)))
+                if matches!(answer.outcome, p_act::exchange::Outcome::Approved(_))
+        ),
+        "{said:?}"
+    );
     assert!(lab.entries().iter().all(|e| e["type"] != "request" || e["result"] != "approved"), "nothing was approved");
 }
 
@@ -268,23 +279,21 @@ fn key_metadata_with_a_repeated_key_is_no_metadata() {
 
 #[test]
 fn an_entry_is_stamped_under_the_lock_so_writers_cannot_swap() {
-    let rig = Rig::stepping(1000);
-    let shared = std::sync::Arc::clone(&rig.shared);
-    let mut guard = rig.shared.record.lock().expect("lock");
-    // Writer A starts while the record is locked: before the fix it read the clock first (1000) and waited.
-    let a = std::thread::spawn(move || shared.event("a", json!({})));
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    // Writer B gets in first, with a later reading (1001).
-    let mut entry = json!({"type": "event", "event": "b"});
-    entry["x"] = json!(0);
-    guard.append(rig.shared.now(), entry).expect("b");
-    drop(guard);
-    a.join().expect("a");
-    let record = rig.record(); // fails if the record's own check finds a break
-    let time = |name: &str| {
-        record.iter().find(|e| e["event"] == name).and_then(|e| e["time"].as_str().map(str::to_owned)).expect(name)
-    };
-    assert!(time("a") > time("b"), "A was stamped after it got the lock, so after B: {} {}", time("a"), time("b"));
+    // A clock that notes, at each reading, whether the record is locked then.
+    let mut rig = Rig::new([]);
+    let record: Arc<OnceLock<Weak<crate::shared::Shared>>> = Arc::default();
+    let readings: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (seen, noted) = (Arc::clone(&record), Arc::clone(&readings));
+    Arc::get_mut(&mut rig.shared).expect("not shared yet").clock = Box::new(move || {
+        if let Some(shared) = seen.get().and_then(Weak::upgrade) {
+            noted.lock().expect("readings").push(matches!(shared.record.try_lock(), Err(TryLockError::WouldBlock)));
+        }
+        p_act::Timestamp::from_unix(1_800_000_000).expect("time")
+    });
+    record.set(Arc::downgrade(&rig.shared)).expect("once");
+    rig.shared.event("a", json!({}));
+    // A writer that read the time before it had the lock could be overtaken, and written after a later entry.
+    assert_eq!(*readings.lock().expect("readings"), [true]);
 }
 
 #[test]

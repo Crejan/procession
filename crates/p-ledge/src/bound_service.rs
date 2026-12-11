@@ -254,7 +254,6 @@ impl Write for Messages<'_> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
 
     use super::*;
     use crate::agent::message::{self, frame};
@@ -405,7 +404,7 @@ pub(crate) mod tests {
             if !self.far.cancelled.load(Ordering::SeqCst) {
                 self.deliver(if self.satisfies { Event::Data(bytes) } else { Event::End(End::Requirement) });
             }
-            self.came.recv_timeout(Duration::from_secs(20)).expect("an answer or the end")
+            crate::testing::guard::recv("an answer or the end", &self.came)
         }
 
         /// One agent request and its reply: the type byte and the body.

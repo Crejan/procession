@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use common::{PATIENCE, PLEDGE, Server, pty_usable, text};
+use common::{HANG_GUARD, PLEDGE, Server, pty_usable, text};
 use p_ermit::pty::{Options, Session};
 use p_ledge::control::{Client, ClientError};
 use p_ledge::enrolment::Enrolment;
@@ -90,10 +90,13 @@ impl Desk {
     /// Everything `pledge serve` wrote up to and including a line with `until`. `wait_for` drops what comes before.
     fn written_until(&self, until: &str) -> String {
         let mut written = String::new();
-        while !written.contains(until) {
-            let line = self.server.lines.recv_timeout(PATIENCE);
-            written += &line.unwrap_or_else(|e| panic!("no {until:?} ({e}) in:\n{written}"));
+        let found = common::guard::first(&self.server.lines, |line| {
+            written.push_str(line);
             written.push('\n');
+            written.contains(until)
+        });
+        if let Err(e) = found {
+            panic!("no {until:?} ({e}) in:\n{written}");
         }
         written
     }
@@ -239,18 +242,18 @@ fn on_a_terminal_the_code_is_typed_without_echo_and_the_setup_is_made() {
     }
     let mut desk = Desk::new("setup-tty");
     let mut terminal = desk.on_terminal();
-    terminal.read_until(PROMPT, PATIENCE).expect("prompt");
+    terminal.read_until(PROMPT, HANG_GUARD).expect("prompt");
     // A slip, taken back with the keys a person has.
     terminal.type_text("WRONG\u{15}TEST-CODE-ONLY-234X\u{7f}5").expect("type");
     terminal.type_line("").expect("type");
-    terminal.read_until("within 60 seconds", PATIENCE).expect("asks in pledge serve");
+    terminal.read_until("within 60 seconds", HANG_GUARD).expect("asks in pledge serve");
     let question = desk.written_until("set up pledge for kim at the site harbor");
     assert!(question.contains("confirmed, automatic, delegation and connection"), "{question}");
     desk.server.answer("y\n");
-    let shown = terminal.read_until("work.sock", PATIENCE).expect("done");
+    let shown = terminal.read_until("work.sock", HANG_GUARD).expect("done");
     assert!(shown.contains("pledge is set up for kim at the site harbor."), "{shown}");
     assert!(shown.contains("Registering pact with Claude Code, running: "), "{shown}");
-    assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(0));
+    assert_eq!(terminal.wait(HANG_GUARD).expect("ends").code(), Some(0));
     let raw = String::from_utf8_lossy(terminal.raw()).into_owned();
     for typed in ["TEST", "CODE-ONLY", "WRONG"] {
         assert!(!raw.contains(typed), "the code is not shown: {raw:?}");
@@ -282,15 +285,15 @@ fn a_wrong_code_and_ctrl_c_at_the_prompt_make_nothing() {
     }
     let desk = Desk::new("setup-wrong");
     let mut terminal = desk.on_terminal();
-    terminal.read_until(PROMPT, PATIENCE).expect("prompt");
+    terminal.read_until(PROMPT, HANG_GUARD).expect("prompt");
     terminal.type_line("TEST-CODE-ONLY-2346").expect("type");
-    terminal.read_until("do not belong together", PATIENCE).expect("refused");
-    assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(4));
+    terminal.read_until("do not belong together", HANG_GUARD).expect("refused");
+    assert_eq!(terminal.wait(HANG_GUARD).expect("ends").code(), Some(4));
     let mut terminal = desk.on_terminal();
-    terminal.read_until(PROMPT, PATIENCE).expect("prompt");
+    terminal.read_until(PROMPT, HANG_GUARD).expect("prompt");
     terminal.type_text("TEST\u{3}").expect("type");
-    terminal.read_until("stopped", PATIENCE).expect("stopped");
-    assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(4));
+    terminal.read_until("stopped", HANG_GUARD).expect("stopped");
+    assert_eq!(terminal.wait(HANG_GUARD).expect("ends").code(), Some(4));
     desk.untouched();
 }
 

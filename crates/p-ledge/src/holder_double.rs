@@ -4,8 +4,6 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::holder::{
@@ -96,18 +94,10 @@ impl ScriptedHolder {
         match step {
             Step::Yes => Ok(()),
             Step::Cancel => Err(Ending::Declined),
-            Step::Hold => {
-                let until = Instant::now() + ask.wait.timeout;
-                loop {
-                    if (ask.wait.cancelled)() {
-                        return Err(Ending::Closed(Closed::Stopped));
-                    }
-                    if Instant::now() >= until {
-                        return Err(Ending::Closed(Closed::Deadline));
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                }
-            }
+            // The person never lets go: the prompt ends when pledge stops it.
+            Step::Hold => crate::testing::guard::until("pledge stops the prompt", || {
+                (ask.wait.cancelled)().then_some(Err(Ending::Closed(Closed::Stopped)))
+            }),
             Step::Locked => Err(Ending::CannotAskNow),
             Step::NotRecognised => failed(FailReason::NotRecognised, "com.apple.LocalAuthentication", -1),
             Step::Unknown => failed(FailReason::System, "com.apple.LocalAuthentication", -1004),
@@ -228,9 +218,11 @@ mod tests {
     use p_act::exchange::{Outcome as Result_, PledgeReason};
     use p_act::sign::ApprovalKind;
 
+    use std::sync::atomic::Ordering;
+
     use super::{Script, ScriptedHolder, Step};
     use crate::approvals_tests::{Agent, INTERNAL, Lab, approval, dialogs, hold, no, refusal};
-    use crate::dialog::{Answer as Scripted, Outcome};
+    use crate::dialog::Outcome;
 
     /// A lab with the double, an agent issued with one touch of the delegation key, and `steps` to come.
     fn lab(steps: &[Step]) -> (Lab, Script, Agent) {
@@ -271,7 +263,11 @@ mod tests {
     #[test]
     fn a_no_in_the_dialog_stops_the_prompt_and_is_a_decline() {
         let (mut lab, script, agent) = lab(&[Step::Hold]);
-        lab.rig.dialogs.push(Outcome::Answer(Scripted::LateNo));
+        let raised = script.clone();
+        lab.rig.dialogs.once_shown(move || {
+            crate::testing::guard::holds("the prompt is raised with the dialog", || raised.prompts().len() == 2);
+        });
+        lab.rig.dialogs.push(no());
         let (request, sig) = lab.make(&agent, &[], INTERNAL);
         assert!(matches!(lab.connect().ask(&request, &sig).outcome, Result_::Declined));
         assert_eq!(script.prompts().len(), 2, "the prompt was raised with the dialog");
@@ -306,7 +302,13 @@ mod tests {
         let (mut lab, script, agent) = lab(&[Step::Locked, Step::Yes]);
         lab.rig.dialogs.push(hold());
         let (request, sig) = lab.make(&agent, &[], INTERNAL);
-        let answer = lab.connect().ask(&request, &sig);
+        let mut svc = lab.connect();
+        svc.submit(&request, &sig);
+        // The screen is locked: pledge waits a little, then asks again.
+        let paused = &lab.rig.shared.approvals.stops.paused;
+        crate::testing::guard::holds("pledge waits before it asks again", || paused.load(Ordering::SeqCst) == 1);
+        lab.rig.dialogs.hand.advance(std::time::Duration::from_secs(5));
+        let answer = svc.answer();
         assert_eq!(lab.verifies(&request, approval(&answer)), ApprovalKind::Confirmed);
         assert_eq!(script.prompts().len(), 2, "no prompt while locked, one after");
     }

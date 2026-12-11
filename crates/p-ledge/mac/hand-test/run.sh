@@ -1166,7 +1166,7 @@ s_P11() {
 # serving: pledge serve, up to the line that it serves.
 serving() {
   serve_start "$(w P12.run)" || return 1
-  await "$WORK/serve.out" "$(w P12.serving)" 40 "$WORK/serve.rc"
+  await "$WORK/serve.out" "$(w P12.serving)" "$HANG_GUARD" "$WORK/serve.rc"
 }
 s_P12() {
   if ! serving; then
@@ -1269,7 +1269,7 @@ s_P24() {
   say "  4. the words of the system's prompt"
   ready "If the prompt does not let you type here, touch, and answer after."
   beside "$(w P24.run)"
-  await "$WORK/beside.out" "$(w P24.submitted)" 30 "$WORK/beside.rc" || see "the tool did not say $(w P24.submitted) within 30 s"
+  await "$WORK/beside.out" "$(w P24.submitted)" "$HANG_GUARD" "$WORK/beside.rc" || see "the tool did not say $(w P24.submitted) within $HANG_GUARD s"
   sleep 2
   was "a window named $(w P24.window) is up with the title \"$(w P24.title)\"."
   was "the window has the line parameter with first=touch."
@@ -1346,7 +1346,7 @@ s_P30a() {
   delegation=$(awk '$1 == "active" { print $2; exit }' "$WORK/out")
   [ -n "$delegation" ] || { differ "no active delegation: $(said)"; return; }
   beside "$(w P30a.run)"
-  await "$WORK/beside.out" "$(w P30a.submitted)" 30 "$WORK/beside.rc" || see "the tool did not say $(w P30a.submitted) within 30 s"
+  await "$WORK/beside.out" "$(w P30a.submitted)" "$HANG_GUARD" "$WORK/beside.rc" || see "the tool did not say $(w P30a.submitted) within $HANG_GUARD s"
   sleep 10
   [ ! -s "$WORK/beside.rc" ] || differ "the request ended before the delegation was withdrawn"
   run "$(w P30a.withdraw | sed "s|SHA256:\.\.\.|$delegation|")"

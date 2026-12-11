@@ -159,7 +159,7 @@ pub fn run(
     job.step(shared, "making");
     // No key is made or retired beside this from here on, and what was true before the question is looked at again,
     // with the keys as the holder has them now.
-    let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    let _making = shared.lock_making().map_err(|_| Code::Unavailable)?;
     // Gone with the answer on its way: nobody would get the request.
     if gone() {
         return Err(Code::Unavailable);

@@ -3,7 +3,11 @@ import Foundation
 /// Answers at once, or, for the words "wait", when its call is closed.
 final class Stub: Answering {
     let asks = true
+    /// A call that waits has begun to: its deadline is set.
+    let asked = DispatchSemaphore(value: 0)
     let closed = DispatchSemaphore(value: 0)
+    /// The call that waits, or the last that did.
+    private(set) var pending: Call?
     var listed: [ListedKey] = []
 
     func list() -> Reply { .list(listed) }
@@ -13,7 +17,11 @@ final class Stub: Answering {
     func retire(blob: Data, words: String, call: Call) -> Reply { answer(words, call, .done(nil)) }
 
     private func answer(_ words: String, _ call: Call, _ done: Ending) -> Reply {
-        if words == "wait", call.waitToClose() { closed.signal() }
+        if words == "wait" {
+            pending = call
+            asked.signal()
+            if call.waitToClose() { closed.signal() }
+        }
         return .ending(call.answered().map(Ending.closed) ?? done)
     }
 }
@@ -21,6 +29,8 @@ final class Stub: Answering {
 /// A server in a thread, spoken to as pledge speaks to a holder.
 private final class Rig {
     let holder = Stub()
+    /// The clock of the holder's deadlines: it moves only where a test moves it.
+    let hand = Hand()
     private let toHolder = Pipe()
     private let fromHolder = Pipe()
     private let ended = DispatchSemaphore(value: 0)
@@ -30,7 +40,7 @@ private final class Rig {
     init(agree: Bool = true) {
         let server = Server(
             holder, input: toHolder.fileHandleForReading.fileDescriptor,
-            output: fromHolder.fileHandleForWriting.fileDescriptor)
+            output: fromHolder.fileHandleForWriting.fileDescriptor, now: hand.now)
         Thread {
             self.status = server.serve()
             try? self.fromHolder.fileHandleForWriting.close()
@@ -46,19 +56,19 @@ private final class Rig {
 
     func send(_ bytes: Data) { toHolder.fileHandleForWriting.write(bytes) }
 
-    /// The next reply; nil if none comes within `seconds` or the holder has ended its output.
-    func reply(within seconds: Double = 5) -> Reply? {
-        guard let header = read(4, within: seconds) else { return nil }
+    /// The next reply; nil if the holder has ended its output, or none comes while the hang guard waits.
+    func reply() -> Reply? {
+        guard let header = read(4) else { return nil }
         let length = Int(header.reduce(0) { ($0 << 8) | UInt32($1) })
-        return read(length, within: seconds).flatMap { Reply(message: $0) }
+        return read(length).flatMap { Reply(message: $0) }
     }
 
-    private func read(_ count: Int, within seconds: Double) -> Data? {
+    private func read(_ count: Int) -> Data? {
         var bytes = Data()
         let fd = fromHolder.fileHandleForReading.fileDescriptor
         while bytes.count < count {
             var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard poll(&ready, 1, Int32(seconds * 1000)) == 1 else { return nil }
+            guard poll(&ready, 1, Int32(hangGuard * 1000)) == 1 else { return nil }
             var part = [UInt8](repeating: 0, count: count - bytes.count)
             let n = Darwin.read(fd, &part, part.count)
             if n <= 0 { return nil }
@@ -73,19 +83,19 @@ private final class Rig {
     }
 
     /// The status the holder ended with; nil if it still runs.
-    func exit(within seconds: Double = 5) -> Int32? {
-        ended.wait(timeout: .now() + seconds) == .success ? status : nil
+    func exit() -> Int32? {
+        ended.wait(timeout: .now() + hangGuard) == .success ? status : nil
     }
 
     /// The holder must end with `wanted`, and everything it wrote was read before.
     func expectEnd(_ wanted: Int32, _ what: String, line: UInt = #line) {
         let found = exit()
         expect(found == wanted, "\(what): status \(String(describing: found)), wanted \(wanted)", line: line)
-        expect(reply(within: 1) == nil, "\(what): something was written", line: line)
+        expect(reply() == nil, "\(what): something was written", line: line)
     }
 }
 
-private func sign(_ words: String, timeout: UInt32 = 60_000) -> Request {
+private func sign(_ words: String, timeout: UInt32 = millis(60_000)) -> Request {
     .sign(blob: Data([1]), data: Data([2]), words: words, timeout: timeout)
 }
 
@@ -103,7 +113,7 @@ private func isError(_ reply: Reply?) -> Bool {
 func serverTests() {
     Harness.test("nothing_is_answered_before_the_version_is_agreed") {
         let rig = Rig(agree: false)
-        let others = [Request.list, sign("w"), .check(words: "w", timeout: 1), .retire(blob: Data(), words: "w", timeout: 1)]
+        let others = [Request.list, sign("w"), .check(words: "w", timeout: millis(1)), .retire(blob: Data(), words: "w", timeout: millis(1))]
         for request in others {
             rig.send(request)
             expect(isError(rig.reply()), "before any version: \(request)")
@@ -155,22 +165,28 @@ func serverTests() {
         asking.send(sign("wait"))
         asking.send(Wire.u32(0))
         asking.expectEnd(1, "with a prompt open")
-        expect(asking.holder.closed.wait(timeout: .now()) == .success, "the prompt was closed")
+        expectSignal(asking.holder.closed, "the prompt is closed")
     }
 
     Harness.test("stop_ends_the_pending_call_and_has_no_reply_of_its_own") {
         for (what, request) in waiting {
             let rig = Rig()
             rig.send(.stop)
-            rig.send(request(60_000))
-            expect(rig.reply(within: 0.2) == nil, "\(what) waits, and a stop before it counts for nothing")
+            rig.send(request(millis(60_000)))
+            expectSignal(rig.holder.asked, "\(what) is asked")
+            // Had the stop before it counted, the call would end as stopped, not at its deadline.
+            rig.hand.advance(60_000)
+            expectEqual(rig.reply(), .ending(.closed(.deadline)), "\(what): a stop before it counts for nothing")
+            rig.send(request(millis(60_000)))
+            expectSignal(rig.holder.asked, "\(what) is asked again")
             rig.send(.stop)
             expectEqual(rig.reply(), .ending(.closed(.stop)), what)
+            // A late stop has no reply: what comes next is the list's, and nothing after it.
             rig.send(.stop)
             rig.send(.list)
             expectEqual(rig.reply(), .list([]), "the next request after a late stop")
-            expect(rig.reply(within: 0.2) == nil, "a stop was answered")
             rig.hangUp()
+            rig.expectEnd(0, "\(what): a stop was answered")
         }
     }
 
@@ -178,10 +194,10 @@ func serverTests() {
         for (what, request) in waiting {
             for other in [Request.list.message, Request.version(1).message, request(1).message, Data([7, 0]), Data([99])] {
                 let rig = Rig()
-                rig.send(request(60_000))
+                rig.send(request(millis(60_000)))
                 rig.send(HolderProtocol.frame(other))
                 rig.expectEnd(1, "\(what), then \(Array(other.prefix(2)))")
-                expect(rig.holder.closed.wait(timeout: .now()) == .success, "the prompt was closed")
+                expectSignal(rig.holder.closed, "the prompt is closed")
             }
         }
     }
@@ -189,11 +205,16 @@ func serverTests() {
     Harness.test("the_holder_itself_ends_the_prompt_at_the_timeout") {
         for (what, request) in waiting {
             let rig = Rig()
-            let started = Date()
-            rig.send(request(300))
+            // A millisecond before the timeout a stop is still what ends the call; at the timeout it has ended.
+            rig.send(request(millis(300)))
+            expectSignal(rig.holder.asked, "\(what) is asked")
+            rig.hand.advance(299)
+            rig.send(.stop)
+            expectEqual(rig.reply(), .ending(.closed(.stop)), "\(what): before its timeout")
+            rig.send(request(millis(300)))
+            expectSignal(rig.holder.asked, "\(what) is asked again")
+            rig.hand.advance(300)
             expectEqual(rig.reply(), .ending(.closed(.deadline)), what)
-            let took = Date().timeIntervalSince(started)
-            expect(took >= 0.3 && took < 2, "\(what) ended after \(took) s, its timeout is 0.3 s")
             rig.send(.list)
             expectEqual(rig.reply(), .list([]), "and the holder goes on")
             rig.hangUp()
@@ -201,8 +222,9 @@ func serverTests() {
     }
 
     Harness.test("a_stop_that_comes_after_the_deadline_is_the_deadline") {
-        let call = Call(timeout: 1)
-        usleep(20_000)
+        let hand = Hand()
+        let call = Call(timeout: millis(1), now: hand.now)
+        hand.advance(1)
         call.stop()
         expectEqual(call.answered(), .deadline)
     }
@@ -210,10 +232,10 @@ func serverTests() {
     Harness.test("when_pledge_has_gone_the_prompt_is_closed_and_nothing_is_written") {
         for (what, request) in waiting {
             let rig = Rig()
-            rig.send(request(60_000))
+            rig.send(request(millis(60_000)))
             rig.hangUp()
             rig.expectEnd(0, what)
-            expect(rig.holder.closed.wait(timeout: .now()) == .success, "the prompt was closed")
+            expectSignal(rig.holder.closed, "the prompt is closed")
         }
         let idle = Rig()
         idle.hangUp()

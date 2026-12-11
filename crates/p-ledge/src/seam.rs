@@ -152,7 +152,7 @@ mod tests {
         put_string(&mut data, b"");
         put_string(&mut data, b"sha512");
         put_string(&mut data, ring::digest::digest(&ring::digest::SHA512, request).as_ref());
-        let wait = crate::dialog::Wait::up_to(std::time::Duration::from_secs(60));
+        let wait = crate::dialog::Wait::up_to(crate::testing::guard::HANG_GUARD);
         let ask = crate::holder::Ask { words: "words", wait: &wait };
         let blob = shared.sign(&key.blob, &data, &ask).done().expect("signs");
         let before = the_old_writer(&key.blob, "approval-v1@procession", request, &blob);

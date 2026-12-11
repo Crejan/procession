@@ -3,8 +3,8 @@
 //! window (`mac/`). Nothing here starts the real holder or a window.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use p_act::Request;
 use p_act::exchange::PledgeReason;
@@ -18,7 +18,7 @@ use crate::approvals_tests::{INTERNAL, Lab, Material, approval, dialogs, hold, r
 use crate::config::Config as Settings;
 use crate::control::Client;
 use crate::dialog::{Description, Dialogs, Outcome, Wait};
-use crate::dialog_process::{GRACE, ProcessDialogs, impatient};
+use crate::dialog_process::{GRACE, on_clock};
 use crate::holder::{KeyType, Protection};
 use crate::holder_double::{Script, ScriptedHolder, Step};
 use crate::holders::Holders;
@@ -26,7 +26,9 @@ use crate::paths::Paths;
 use crate::policy::Admission;
 use crate::serve::{self, Owner, choose};
 use crate::shared::KeyMeta;
+use crate::testing::guard::{HANG_GUARD, holds};
 use crate::testing::{Rig, TestDir};
+use crate::ticks::Hand;
 
 /// Dialogs a test replaces while pledge runs.
 struct Switch(Mutex<Arc<dyn Dialogs>>);
@@ -81,13 +83,9 @@ fn held(lab: &Lab, protection: Protection) -> Vec<String> {
     purposes
 }
 
-fn eventually(what: &str, mut f: impl FnMut() -> bool) {
-    // A guard, not a measure: room for a busy machine.
-    let end = Instant::now() + Duration::from_secs(60);
-    while !f() {
-        assert!(Instant::now() < end, "not within 15 seconds: {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+#[track_caller]
+fn eventually(what: &str, f: impl FnMut() -> bool) {
+    holds(what, f);
 }
 
 #[test]
@@ -216,16 +214,40 @@ impl Trap {
         self.lab.rig.dialogs.clone()
     }
 
-    /// The request in one step, shown by `dialogs`, with a holder that would answer a prompt with `step`: how it
-    /// ended, how many prompts were raised, and how many answers no prompt came for.
-    fn run(&self, dialogs: ProcessDialogs, what: &Description, step: Step) -> (OneStep, usize, usize) {
-        self.switch.to(Arc::new(dialogs));
+    /// The request in one step, shown by `program` with `arguments`, with a holder that would answer a prompt with
+    /// `step`: how it ended, how many prompts were raised, and how many answers no prompt came for.
+    ///
+    /// The dialog program's time to show a window and to close one runs on a clock the test moves only once it may
+    /// pass: from the start where no window is to come (`no_window`), else once the prompt is raised, which pledge
+    /// raises with a window that is up. A program that is slow to start never runs out of it.
+    fn run(
+        &self,
+        (program, arguments): (&Path, &[&'static str]),
+        what: &Description,
+        step: Step,
+        no_window: bool,
+    ) -> (OneStep, usize, usize) {
+        let hand = Hand::new();
+        self.switch.to(Arc::new(on_clock(program.to_path_buf(), arguments, hand.ticks(), self.rest())));
         let before = self.script.prompts().len();
         self.script.push(step);
         let shared = &self.lab.rig.shared;
         let key = shared.key_with_purpose("confirmed").expect("key");
-        let minute = || Duration::from_secs(60);
-        let ended = one_step(shared, &key, &key.blob, &self.request, what, &minute, &|| false);
+        let long = || HANG_GUARD * 1000;
+        let over = AtomicBool::new(false);
+        let ended = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                holds("the request in one step ends", || {
+                    if no_window || self.script.prompts().len() > before {
+                        hand.advance(GRACE);
+                    }
+                    over.load(Ordering::SeqCst)
+                });
+            });
+            let ended = one_step(shared, &key, &key.blob, &self.request, what, &long, &|| false);
+            over.store(true, Ordering::SeqCst);
+            ended
+        });
         (ended, self.script.prompts().len() - before, self.script.take_unasked())
     }
 }
@@ -240,33 +262,40 @@ const SHOWING: &str = r"printf '\000\000\000\005\003\000\000\000\002'";
 #[test]
 fn no_touch_approves_a_request_whose_dialog_died_or_never_said_that_it_shows() {
     let trap = Trap::new();
-    // A shell stands in for the dialog program. A short time to show only where the window is not to come: where it is,
-    // a shell that is slow to start must not run into it.
-    let shown_within = |script: &'static str, within: Duration| {
-        impatient(PathBuf::from("/bin/sh"), &["-c", script], within, trap.rest())
-    };
-    // The holder would say yes at once: it is never asked.
+    // A shell stands in for the dialog program. One that stays keeps its output open (descriptor 3) while it takes what
+    // pledge writes. The holder would say yes at once: it is never asked.
     for (how, script) in [
         ("it dies", "exit 3"),
-        ("it never says that it shows", "exec /bin/sleep 10"),
-        ("it says what the page does not know", r"printf '\000\000\000\001\011'; exec /bin/sleep 10"),
+        ("it never says that it shows", "exec /bin/cat 3>&1 >/dev/null"),
+        ("it says what the page does not know", r"printf '\000\000\000\001\011'; exec /bin/cat 3>&1 >/dev/null"),
     ] {
-        let without = shown_within(script, Duration::from_millis(300));
-        let (ended, prompts, unasked) = trap.run(without, &what("a request"), Step::Yes);
+        let shell: (&Path, &[&'static str]) = (Path::new("/bin/sh"), &["-c", script]);
+        let (ended, prompts, unasked) = trap.run(shell, &what("a request"), Step::Yes, true);
         assert!(matches!(ended, OneStep::Failed(_)), "{how}: {ended:?}");
         assert_eq!((prompts, unasked), (0, 1), "{how}: a prompt was raised without the dialog");
     }
-    // Up, then gone: the prompt that was raised with it is stopped. The window stays for the time a slow machine needs to
-    // raise the prompt beside it; nothing says here that it is up.
-    let gone: &'static str = Box::leak(format!("{SHOWING}; /bin/sleep 5; exit 3").into_boxed_str());
-    let begun = Instant::now();
-    let (ended, prompts, unasked) = trap.run(shown_within(gone, GRACE), &what("a request"), Step::Hold);
+    // Up, then gone: the prompt that was raised with it is stopped. The window goes when the test says so, which is
+    // once the prompt is up.
+    let dir = TestDir::new("window-gone");
+    let go = dir.path().join("go");
+    let path = std::ffi::CString::new(go.as_os_str().as_encoded_bytes()).expect("a path");
+    // SAFETY: a call with a path that ends in a nul byte and a mode.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "a pipe with a name");
+    let gone: &'static str = Box::leak(format!("{SHOWING}; read _ < '{}'; exit 3", go.display()).into_boxed_str());
+    let raised = trap.script.clone();
+    let before = raised.prompts().len();
+    let told = std::thread::spawn(move || {
+        holds("the prompt is raised", || raised.prompts().len() > before);
+        std::fs::write(go, "go\n").expect("the window reads it");
+    });
+    let (ended, prompts, unasked) =
+        trap.run((Path::new("/bin/sh"), &["-c", gone]), &what("a request"), Step::Hold, false);
+    told.join().expect("told");
     assert!(matches!(ended, OneStep::Failed(_)), "{ended:?}");
     assert_eq!((prompts, unasked), (1, 0), "the prompt comes with the dialog");
-    assert!(begun.elapsed() < Duration::from_secs(20), "the prompt stayed after its dialog had gone");
     // Up and staying: the touch is the yes.
-    let stays: &'static str = Box::leak(format!("{SHOWING}; exec /bin/sleep 10").into_boxed_str());
-    let (ended, prompts, _) = trap.run(shown_within(stays, GRACE), &what("a request"), Step::Yes);
+    let stays: &'static str = Box::leak(format!("{SHOWING}; exec /bin/cat 3>&1 >/dev/null").into_boxed_str());
+    let (ended, prompts, _) = trap.run((Path::new("/bin/sh"), &["-c", stays]), &what("a request"), Step::Yes, false);
     assert!(matches!(ended, OneStep::Signed(_)), "{ended:?}");
     assert_eq!(prompts, 1);
 }
@@ -345,7 +374,7 @@ fn a_key_that_ended_is_shown_as_ended_never_offered_and_never_asked_for_again() 
     assert!(lab.entries()[1]["why"].as_str().is_some_and(|why| why.contains("has ended")), "{}", lab.entries()[1]);
     let shared = &lab.rig.shared;
     let key = shared.key_with_purpose("confirmed").expect("still listed");
-    let wait = Wait::up_to(Duration::from_secs(5));
+    let wait = Wait::up_to(HANG_GUARD);
     let ask = crate::holder::Ask { words: "sign", wait: &wait };
     assert_eq!(shared.sign(&key.blob, b"data", &ask), crate::holder::Ending::KeyEnded);
     assert_eq!(script.prompts().len(), prompts, "the holder was asked for a key that ended");
@@ -426,18 +455,17 @@ mod swift {
     fn no_touch_approves_a_request_whose_swift_dialog_died_or_never_said_that_it_shows() {
         let Some((_, dialog)) = programs() else { return };
         let trap = Trap::new();
-        let shown_within = |within: Duration| impatient(dialog.clone(), &[], within, trap.rest());
+        let program: (&Path, &[&'static str]) = (&dialog, &[]);
         for step in ["die", "mute", "no such step"] {
-            let without = shown_within(Duration::from_millis(300));
-            let (ended, prompts, unasked) = trap.run(without, &what(&format!("a request [{step}]")), Step::Yes);
+            let (ended, prompts, unasked) = trap.run(program, &what(&format!("a request [{step}]")), Step::Yes, true);
             assert!(matches!(ended, OneStep::Failed(_)), "{step}: {ended:?}");
             assert_eq!((prompts, unasked), (0, 1), "{step}: a prompt was raised without the dialog");
         }
         // It says that it shows and is gone at once: whether or not the prompt came up, nothing is signed.
-        let (ended, prompts, unasked) = trap.run(shown_within(GRACE), &what("a request [die-shown]"), Step::Hold);
+        let (ended, prompts, unasked) = trap.run(program, &what("a request [die-shown]"), Step::Hold, false);
         assert!(matches!(ended, OneStep::Failed(_)), "{ended:?}");
         assert_eq!(prompts + unasked, 1);
-        let (ended, ..) = trap.run(shown_within(GRACE), &what("a request [hold]"), Step::Yes);
+        let (ended, ..) = trap.run(program, &what("a request [hold]"), Step::Yes, false);
         assert!(matches!(ended, OneStep::Signed(_)), "{ended:?}");
     }
 }

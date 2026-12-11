@@ -38,11 +38,16 @@ final class Desk {
     }
 
     private let holder: Answering
+    private let now: () -> UInt64
     // What follows is shared with the thread of the pending call.
     private let condition = NSCondition()
     private var pending: Pending?
 
-    init(_ holder: Answering) { self.holder = holder }
+    /// `now` is the clock of a call's deadline, as `Call.init` has it.
+    init(_ holder: Answering, now: @escaping () -> UInt64 = Call.system) {
+        self.holder = holder
+        self.now = now
+    }
 
     /// Takes one message that came on `line`, without its length. False: the message ends that connection.
     func take(_ message: Data, _ line: Line) -> Bool {
@@ -100,7 +105,7 @@ final class Desk {
 
     /// Runs a call that may ask beside the reading of the connections.
     private func start(_ line: Line, _ timeout: UInt32, _ body: @escaping (Call) -> Reply) {
-        let call = Call(timeout: timeout)
+        let call = Call(timeout: timeout, now: now)
         condition.lock()
         pending = Pending(line, call)
         condition.unlock()

@@ -10,9 +10,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
-use common::{Dir, PATIENCE, Server, pty_usable, text};
+use common::{Dir, HANG_GUARD, Server, pty_usable, text};
 use p_act::exchange::{
     Answer, ClearancePolicy, LineReader, Message, Outcome, PledgeReason, Refused, Submit, write_message,
 };
@@ -134,7 +133,7 @@ struct Service {
 impl Service {
     fn connect(server: &Server) -> Self {
         let stream = UnixStream::connect(server.sockets.join("service.sock")).expect("connect to service.sock");
-        stream.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        stream.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
         let lines = LineReader::new(stream.try_clone().expect("clone"));
         Self { stream, lines, signer: Signer::certified(server._dir.join("svc")).expect("svc") }
     }
@@ -351,8 +350,8 @@ fn a_bundle_is_never_written_to_a_terminal() {
     // A yes is waiting: without the guard the delegation would be issued and its key shown on the terminal.
     server.answer("y\n");
     let mut terminal = server.on_terminal(&["agents", "start", "--groups", "admins"]);
-    terminal.read_until("it is not written to a terminal", PATIENCE).expect("the refusal");
-    assert_eq!(terminal.wait(PATIENCE).expect("ends").code(), Some(4));
+    terminal.read_until("it is not written to a terminal", HANG_GUARD).expect("the refusal");
+    assert_eq!(terminal.wait(HANG_GUARD).expect("ends").code(), Some(4));
     terminal.read_available();
     assert!(!String::from_utf8_lossy(terminal.raw()).contains("PRIVATE KEY"));
     assert!(server.ok(&["agents", "list"]).is_empty(), "nothing was issued");
@@ -459,15 +458,18 @@ fn the_harness_and_pledge_do_not_lean_on_the_umask() {
         return;
     }
     let exe = std::env::current_exe().expect("exe");
-    // Two tests, each with waits of its own: longer than one of them may take.
-    let out = common::run_within(
-        Command::new("sh")
-            .args(["-c", "umask 002; exec \"$0\" --test-threads=1 --exact \"$@\"", exe.to_str().expect("path")])
-            .arg("a_bundle_from_agents_start_signs_calls_pledge_approves_and_the_record_holds")
-            .arg("agents_start_refuses_without_services_and_a_delegation_it_could_not_deliver_never_exists")
-            .env("PLEDGE_UMASK_CHILD", "1"),
-        6 * PATIENCE,
-    );
-    let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success() && all.contains("2 passed"), "under umask 002: {all}");
+    // One process for each of the two tests, so that each has the guard's time like any other.
+    for test in [
+        "a_bundle_from_agents_start_signs_calls_pledge_approves_and_the_record_holds",
+        "agents_start_refuses_without_services_and_a_delegation_it_could_not_deliver_never_exists",
+    ] {
+        let out = common::run(
+            Command::new("sh")
+                .args(["-c", "umask 002; exec \"$0\" --test-threads=1 --exact \"$@\"", exe.to_str().expect("path")])
+                .arg(test)
+                .env("PLEDGE_UMASK_CHILD", "1"),
+        );
+        let all = text(&out);
+        assert!(out.status.success() && all.contains("1 passed"), "{test} under umask 002: {all}");
+    }
 }

@@ -30,6 +30,17 @@ cp "$HAND/bound-run.sh" "$HAND/found.sh" "$REPO/"
 C12=$(git -C "$T/repo" rev-parse --short=12 HEAD)
 
 tool() { cat > "$STUBS/bin/$1"; chmod 755 "$STUBS/bin/$1"; }
+. "$HAND/found.sh" || exit 2
+export HANG_GUARD
+export STANDIN_HELPERS=$HAND/found.sh
+# The test's clock. A stand-in that leaves undone what the script waits for writes into $STUBS/instant how many of the
+# script's seconds pass at once. The stand-ins themselves sleep with /bin/sleep.
+tool sleep <<'STUB'
+#!/bin/sh
+left=$(cat "$STUBS/instant" 2> /dev/null)
+[ "${left:-0}" -gt 0 ] || exec /bin/sleep "$@"
+echo "$((left - 1))" > "$STUBS/instant"
+STUB
 # The tool: what it is signed as is its name. A served request is a line of the record. Files "$STUBS/serves-NAME" and
 # "$STUBS/serves-exec" break the property; "$STUBS/deaf" serves nobody; "$STUBS/die" ends the script under test while the
 # agent is stopped; "$STUBS/signal" is sent to it at the control, and to the tool as a terminal would.
@@ -46,8 +57,8 @@ if [ "$verb" = send-then-exec ]; then
   echo "sent; process $$ becomes $4, suspended"
   exec "$4" catalog
 fi
-n=0
-while [ -e "$STUBS/stopped" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
+. "$STANDIN_HELPERS"
+hang_wait '[ ! -e "$STUBS/stopped" ]' 
 if { [ "$me" = drive-preserve ] || [ -e "$STUBS/serves-$me" ]; } && [ ! -e "$STUBS/deaf" ]; then
   enter
   echo "answered, message type 5"
@@ -101,21 +112,24 @@ case "\$1" in
   history) cat "\$STUBS/record" 2> /dev/null; exit 0 ;;
   status) echo "person: not set" ;;
   serve)
-    [ -e "\$STUBS/serve-silent" ] || echo "pledge: the XPC service de.c-it-work.procession.pledge.bound is not served by this pledge: x"
+    if [ -e "\$STUBS/serve-silent" ]; then echo "\$HANG_GUARD" > "\$STUBS/instant"
+    else echo "pledge: the XPC service de.c-it-work.procession.pledge.bound is not served by this pledge: x"; fi
     parent=\$PPID
-    while kill -0 "\$parent" 2> /dev/null; do sleep 1; done ;;
+    . "\$STANDIN_HELPERS"
+    stand_while 'kill -0 "\$parent" 2> /dev/null' ;;
 esac
 STUB
 tool preserve <<'STUB'
 #!/bin/sh
-while [ -d "$STUBS" ]; do sleep 1; done
+. "$STANDIN_HELPERS"
+stand_while '[ -d "$STUBS" ]' 
 STUB
 PATH=$STUBS/bin:$PATH
 export PATH
 
 # go ARGUMENTS...: one run under limits of the kernel; RC, its output in $T/out.
 go() {
-  rm -f "$STUBS/calls" "$STUBS/record" "$STUBS/stopped" "$STUBS/copies-then"
+  rm -f "$STUBS/calls" "$STUBS/record" "$STUBS/stopped" "$STUBS/copies-then" "$STUBS/instant"
   (ulimit -t 60; ulimit -f 20000
    HOME=$T/home TMPDIR=$T/tmp sh -c 'echo $$ > "$STUBS/script.pid"; exec sh "$@"' sh "$REPO/bound-run.sh" --any-os --pledge "$STUBS/bin/pledge" --preserve "$STUBS/bin/preserve" \
      --log "$T/log" "$@") < /dev/null > "$T/out" 2>&1

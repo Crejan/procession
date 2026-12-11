@@ -32,9 +32,9 @@ private let requests: [(String, Request)] = [
     ("list request", .list),
     ("create request",
      .create(keyType: "ecdsa-p256", meta: Data("{}".utf8), protection: .presence, purpose: .confirmed)),
-    ("sign request", .sign(blob: blob, data: Data("hi".utf8), words: "log in", timeout: 60_000)),
-    ("check request", .check(words: "make a key", timeout: 60_000)),
-    ("retire request", .retire(blob: blob, words: "retire", timeout: 60_000)),
+    ("sign request", .sign(blob: blob, data: Data("hi".utf8), words: "log in", timeout: millis(60_000))),
+    ("check request", .check(words: "make a key", timeout: millis(60_000))),
+    ("retire request", .retire(blob: blob, words: "retire", timeout: millis(60_000))),
     ("stop", .stop),
 ]
 
@@ -107,9 +107,9 @@ func codecTests() {
             expect(Request(message: create(protection, purpose)) == nil, "create \(protection) \(purpose)")
         }
         for request in [
-            Request.sign(blob: blob, data: blob, words: "w", timeout: 0),
-            .check(words: "w", timeout: 0),
-            .retire(blob: blob, words: "w", timeout: 0),
+            Request.sign(blob: blob, data: blob, words: "w", timeout: millis(0)),
+            .check(words: "w", timeout: millis(0)),
+            .retire(blob: blob, words: "w", timeout: millis(0)),
         ] {
             expect(Request(message: request.message) == nil, "a timeout of 0: \(request)")
         }
@@ -122,7 +122,7 @@ func codecTests() {
             expect(Request(message: message) == nil, "words that are not UTF-8: \(bytes)")
         }
         // Taken as it is: a byte order mark is part of the words.
-        let marked = Request.check(words: "\u{feff}w", timeout: 1)
+        let marked = Request.check(words: "\u{feff}w", timeout: millis(1))
         expectEqual(Request(message: marked.message)?.message, marked.message, "a byte order mark")
     }
 

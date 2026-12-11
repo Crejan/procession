@@ -21,9 +21,13 @@ private final class FakePeer: Peer, @unchecked Sendable {
 
     func cancel() { cancelled = true }
 
-    /// The next reply; nil if none comes within `seconds`.
-    func reply(within seconds: Double = 5) -> Reply? {
-        guard came.wait(timeout: .now() + seconds) == .success else { return nil }
+    /// Whether nothing was sent that has not been read. A reply to a message is sent while the message is delivered, and
+    /// a call's before its connection is let go: nothing is waited for.
+    var silent: Bool { lock.withLock { frames.isEmpty } }
+
+    /// The next reply; nil if none comes while the hang guard waits.
+    func reply() -> Reply? {
+        guard came.wait(timeout: .now() + hangGuard) == .success else { return nil }
         lock.lock()
         defer { lock.unlock() }
         return HolderProtocol.message(frame: frames.removeFirst()).flatMap { Reply(message: $0) }
@@ -54,7 +58,7 @@ private final class Rig {
     }
 }
 
-private func sign(_ words: String) -> Request { .sign(blob: Data([1]), data: Data([2]), words: words, timeout: 60_000) }
+private func sign(_ words: String) -> Request { .sign(blob: Data([1]), data: Data([2]), words: words, timeout: millis(60_000)) }
 
 func serviceTests() {
     Harness.test("what_xpc_refused_is_never_heard_and_does_not_end_the_holder") {
@@ -68,7 +72,7 @@ func serviceTests() {
         rig.service.refused(second)
         rig.service.ended(second)
         rig.send(.version(1), on: second)
-        expect(other.reply(within: 0.2) == nil, "something was sent to it")
+        expect(other.silent, "something was sent to it")
         rig.send(.list, on: seat)
         expectEqual(pledge.reply(), .list([]), "pledge is served as before")
         expectEqual(rig.finished, 0)
@@ -80,7 +84,7 @@ func serviceTests() {
         let (peer, seat) = rig.connection(user: user + 1)
         rig.send(.version(1), on: seat)
         expect(peer.cancelled, "it is cancelled")
-        expect(peer.reply(within: 0.2) == nil, "it was answered")
+        expect(peer.silent, "it was answered")
         expectEqual(rig.finished, 0, "it was never served")
     }
 
@@ -108,7 +112,7 @@ func serviceTests() {
             let (peer, seat) = rig.agreed()
             rig.service.delivered(frame, on: seat)
             expect(peer.cancelled, what)
-            expect(peer.reply(within: 0.05) == nil, "\(what): answered")
+            expect(peer.silent, "\(what): answered")
             expectEqual(rig.finished, 1, what)
         }
     }
@@ -119,10 +123,14 @@ func serviceTests() {
             let (pledge, seat) = rig.agreed()
             let (other, second) = rig.agreed()
             rig.send(sign("wait"), on: seat)
+            expectSignal(rig.holder.asked, "the call is pending")
             rig.send(request, on: second)
             expect(other.cancelled, "\(request) on another connection")
-            expect(other.reply(within: 0.05) == nil, "\(request): answered")
-            expect(pledge.reply(within: 0.05) == nil && !pledge.cancelled, "\(request): the pending call was touched")
+            expect(other.silent, "\(request): answered")
+            // A stop or an end is on the call as soon as the message is delivered.
+            expect(
+                rig.holder.pending?.closing == nil && pledge.silent && !pledge.cancelled,
+                "\(request): the pending call was touched")
             rig.send(.stop, on: seat)
             expectEqual(pledge.reply(), .ending(.closed(.stop)), "its own stop")
             expectEqual(rig.finished, 0)
@@ -141,8 +149,8 @@ func serviceTests() {
             let (pledge, seat) = rig.agreed()
             rig.send(sign("wait"), on: seat)
             way(rig, seat)
-            expect(rig.holder.closed.wait(timeout: .now()) == .success, "\(what): the prompt was not closed")
-            expect(pledge.reply(within: 0.05) == nil, "\(what): something was written")
+            expectSignal(rig.holder.closed, "\(what): the prompt is closed")
+            expect(pledge.silent, "\(what): something was written")
             expectEqual(rig.finished, 1, what)
         }
     }

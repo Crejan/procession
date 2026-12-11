@@ -567,18 +567,11 @@ mod tests {
         assert!(matches!(bind_socket(&path), Err(Error::Locked(_))));
         drop(listener);
         // Closing a socket takes a moment on some systems: a stale one is replaced once it refuses.
-        let mut replaced = None;
-        for _ in 0..40 {
-            match bind_socket(&path) {
-                Ok(listener) => {
-                    replaced = Some(listener);
-                    break;
-                }
-                Err(Error::Locked(_)) => std::thread::sleep(std::time::Duration::from_millis(50)),
-                Err(e) => panic!("{e}"),
-            }
-        }
-        assert!(replaced.is_some(), "a stale socket is replaced");
+        crate::testing::guard::until("a stale socket is replaced", || match bind_socket(&path) {
+            Ok(listener) => Some(listener),
+            Err(Error::Locked(_)) => None,
+            Err(e) => panic!("{e}"),
+        });
     }
 
     fn own_group_name() -> String {

@@ -100,7 +100,7 @@ pub fn retire(shared: &Shared) -> std::result::Result<Value, Code> {
         None => "retire the VPN key (it is deleted)".to_owned(),
     };
     presence_within(shared, &question, &Wait::up_to(PRESENCE_TIMEOUT))?;
-    let _making = shared.making.lock().map_err(|_| Code::Unavailable)?;
+    let _making = shared.lock_making().map_err(|_| Code::Unavailable)?;
     // The same once more: it may have gone while the question was open.
     if !is_held(state).map_err(|e| unavailable("the VPN key cannot be examined", &e))? {
         return Err(Code::NotFound);

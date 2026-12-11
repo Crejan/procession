@@ -3,13 +3,13 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use p_act::broker::{Secret32, Signed, ToPledge};
+use p_act::broker::{Signed, ToPledge};
 use p_act::exchange::{Answer, Cancel, ClearancePolicy, Message, PledgeReason, Submit};
 use p_act::pact::bundle::Bundle;
 use p_act::rating::Rating;
@@ -19,13 +19,14 @@ use serde_json::{Value, json};
 
 use crate::agents::StartArgs;
 use crate::approvals_tests::{Agent, INTERNAL, Lab, approval, keygen, now, refusal, settle, words, yes};
-use crate::broker_link::{Session, SessionConfig, Transport};
-use crate::broker_tests::{BINDING, NONCE, W, wait_for_line};
+use crate::broker_link::{Session, SessionConfig};
+use crate::broker_tests::{BINDING, NONCE, W, played, wait_for_line};
 use crate::cli::known_services;
 use crate::control::{Client, Code};
 use crate::error::Error;
 use crate::holder::KeyType;
 use crate::known_services::{FILE_NAME, HostKey, KnownServices, MAX_OFFERED, MAX_PER_HOST, MAX_SERVICES, NotOffered};
+use crate::testing::guard::holds;
 use crate::testing::{Gate, TestDir, write_settings};
 
 const URL: &str = "https://a.home.example:8444/mcp";
@@ -147,8 +148,8 @@ pub(crate) fn carry(w: &mut W, entry: &ServiceEntry) {
 }
 
 pub(crate) fn verified(w: &W) {
-    let end = Instant::now() + Duration::from_secs(20);
-    assert!(services(w).wait(services(w).came(), &|| Instant::now() >= end), "verified within 20 s");
+    let came = services(w).came();
+    holds("the entries are verified", || services(w).wait(came, &|| true));
 }
 
 pub(crate) fn take(w: &mut W, made: &Made<'_>) -> ServiceEntry {
@@ -671,9 +672,12 @@ fn the_persons_file_and_an_entry_that_agree_and_the_file_alone_verify_a_request(
 // Entries before requests, and nothing else waits
 // ---------------------------------------------------------------------------
 
+/// pledge holds the request and waits for the entries that came before it: it has not judged it.
 fn no_answer(w: &W, hash: &str) {
     crate::approvals_tests::settle(|| w.lab.rig.shared.approvals.holders(hash) == Some(1));
-    thread::sleep(Duration::from_millis(300));
+    let waits = &services(w).waits;
+    let before = waits.load(Ordering::SeqCst);
+    holds("the request waits for the entries", || waits.load(Ordering::SeqCst) > before || !w.written().is_empty());
     assert!(w.written().is_empty(), "not judged before the entry");
     assert_eq!(w.lab.rig.shared.approvals.holders(hash), Some(1), "held");
 }
@@ -742,35 +746,15 @@ fn a_request_whose_deadline_passes_while_entries_are_verified_is_expired() {
     let carried = entry(&w, &GOOD);
     carry(&mut w, &carried);
     gate.wait_for(1);
-    let (call, call_sig) = w.lab.call(&agent, &[], 2);
+    let (call, call_sig) = w.lab.call(&agent, &[], 300);
     let (request, sig) = w.lab.request(&call, &call_sig, Rating::HARMLESS, "svc");
     submit(&mut w, &request, &sig);
+    no_answer(&w, &request.hash().to_string());
+    w.lab.rig.clock_at(call.deadline().unix());
     settle(|| !w.lab.results().is_empty());
     assert_eq!(w.lab.results(), [("expired".to_owned(), None)]);
     assert!(w.lab.entries()[0]["why"].as_str().is_some_and(|why| why.contains("not verified in time")));
     gate.open();
-}
-
-/// A broker that says its lines one after the other and then nothing; what pledge writes is kept.
-struct Script {
-    lines: std::vec::IntoIter<Vec<u8>>,
-    written: Arc<Mutex<Vec<Vec<u8>>>>,
-}
-
-impl Transport for Script {
-    fn binding(&mut self) -> std::io::Result<Secret32> {
-        Ok(BINDING)
-    }
-    fn write_line(&mut self, line: &[u8]) -> std::io::Result<()> {
-        self.written.lock().expect("written").push(line.to_vec());
-        Ok(())
-    }
-    fn read_line(&mut self, wait: Duration) -> std::io::Result<Option<Vec<u8>>> {
-        Ok(self.lines.next().or_else(|| {
-            thread::sleep(wait.min(Duration::from_millis(5)));
-            None
-        }))
-    }
 }
 
 /// `n` entries of as many hosts, which parse and do not verify.
@@ -791,13 +775,14 @@ fn a_full_list_stops_neither_the_pings_nor_a_dialog() {
     let gate = gate(&w);
     let mut messages = vec![ToPledge::Challenge(NONCE), ToPledge::Ready];
     messages.extend(many(&w, MAX_SERVICES).iter().map(ToPledge::carrying));
-    let lines: Vec<Vec<u8>> = messages.iter().map(|m| m.encode().expect("encodes").trim_ascii_end().to_vec()).collect();
-    let written: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
-    let mut transport = Script { lines: lines.into_iter(), written: Arc::clone(&written) };
+    let (mut transport, mut broker) = played();
+    for message in &messages {
+        broker.say(message);
+    }
+    let written = Arc::clone(&broker.written);
     let site_ca = PublicKey::parse(&w.lab.material.ca_line()).expect("ca");
     let cfg = Arc::new(SessionConfig { person: "jan".into(), site_ca });
     let mut session = Session::new(Arc::clone(&w.lab.rig.shared), Arc::clone(&w.link), cfg, BINDING);
-    session.set_ping(Duration::from_millis(100));
     let (_tx, rx) = mpsc::channel();
     let running = thread::spawn(move || drop(session.run(&mut transport, &rx)));
     // The thread that verifies stands at the first entry; the link has read them all and goes on pinging.
@@ -805,9 +790,12 @@ fn a_full_list_stops_neither_the_pings_nor_a_dialog() {
     settle(|| services(&w).came() == MAX_SERVICES as u64);
     assert_eq!(services(&w).came(), MAX_SERVICES as u64);
     let pings = || written.lock().expect("written").iter().filter(|l| l.windows(6).any(|w| w == b"\"ping\"")).count();
+    broker.heard();
     let before = pings();
-    settle(|| pings() >= before + 3);
-    assert!(pings() >= before + 3, "{} pings, {before} before", pings());
+    for n in 1..=2 {
+        w.lab.rig.dialogs.hand.advance(Duration::from_secs(p_act::limits::PING_INTERVAL_SECONDS));
+        holds("a ping", || pings() >= before + n);
+    }
     // A dialog opens and is answered meanwhile.
     for _ in 0..2 {
         w.lab.rig.dialogs.push(yes());

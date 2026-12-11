@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Mutex, TryLockError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::agent::binding::SessionBinding;
 use crate::agent::known_hosts::HostName;
@@ -148,6 +148,7 @@ pub struct Terminal {
     lines: Mutex<Receiver<String>>,
     out: Mutex<Box<dyn Write + Send>>,
     interactive: bool,
+    ticks: crate::ticks::Ticks,
 }
 
 impl Terminal {
@@ -173,7 +174,8 @@ impl Terminal {
                 }
             }
         });
-        Self { lines: Mutex::new(receiver), out: Mutex::new(Box::new(output)), interactive }
+        let ticks = crate::ticks::Ticks::default();
+        Self { lines: Mutex::new(receiver), out: Mutex::new(Box::new(output)), interactive, ticks }
     }
 
     fn say(&self, text: &str) {
@@ -192,7 +194,7 @@ impl Terminal {
         body: impl FnOnce(&dyn Fn(&str) -> Outcome<String>) -> Outcome<T>,
     ) -> Outcome<T> {
         const SLICE: Duration = Duration::from_millis(25);
-        let until = Instant::now() + wait.timeout;
+        let until = self.ticks.now() + wait.timeout;
         let lines = loop {
             match self.lines.try_lock() {
                 Ok(lines) => break lines,
@@ -201,7 +203,7 @@ impl Terminal {
                     if (wait.cancelled)() {
                         return Outcome::Cancelled;
                     }
-                    if Instant::now() >= until {
+                    if self.ticks.now() >= until {
                         return Outcome::Timeout;
                     }
                     thread::sleep(SLICE);
@@ -220,7 +222,7 @@ impl Terminal {
                 if (wait.cancelled)() {
                     return Outcome::Cancelled;
                 }
-                let left = until.saturating_duration_since(Instant::now());
+                let left = until.saturating_duration_since(self.ticks.now());
                 if left.is_zero() {
                     return Outcome::Timeout;
                 }
@@ -300,6 +302,11 @@ pub struct Scripted {
     closing: Mutex<Option<crate::testing::Gate>>,
     /// What happens once, while the next dialog is open.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What happens once, after the next request's dialog was said to be shown and before it is answered.
+    once_shown: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The clock a held dialog's time runs on: it stands until a test moves it.
+    pub(crate) hand: crate::ticks::Hand,
+    held: std::sync::atomic::AtomicUsize,
 }
 
 /// One scripted answer.
@@ -310,9 +317,7 @@ pub enum Answer {
     Admission(Admission),
     /// To a presence check or a confirmation.
     Yes(bool),
-    /// A no, once the dialog has been open for a moment.
-    LateNo,
-    /// The dialog stays open until it is cancelled or its time is up.
+    /// The dialog stays open until it is cancelled or its time is up on [`Scripted::hand`].
     Hold,
 }
 
@@ -324,7 +329,20 @@ impl Scripted {
             shown: Mutex::new(Vec::new()),
             closing: Mutex::default(),
             meanwhile: Mutex::default(),
+            once_shown: Mutex::default(),
+            hand: crate::ticks::Hand::new(),
+            held: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Runs `what` once the next request's dialog is shown, before it is answered.
+    pub(crate) fn once_shown(&self, what: impl FnOnce() + Send + 'static) {
+        *self.once_shown.lock().expect("lock") = Some(Box::new(what));
+    }
+
+    /// How many dialogs have been held so far, each with its time set: from then on moving the hand counts for it.
+    pub(crate) fn held(&self) -> usize {
+        self.held.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Runs `what` while the next dialog is open, before it is answered.
@@ -352,20 +370,19 @@ impl Scripted {
     }
 
     fn hold<T>(&self, wait: &Wait<'_>) -> Outcome<T> {
-        let until = Instant::now() + wait.timeout;
-        loop {
+        let ticks = self.hand.ticks();
+        let end = ticks.now() + wait.timeout;
+        self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::testing::guard::until("a held dialog is cancelled or its time is up", || {
             if (wait.cancelled)() {
                 let gate = self.closing.lock().expect("lock").clone();
                 if let Some(gate) = gate {
                     gate.pass();
                 }
-                return Outcome::Cancelled;
+                return Some(Outcome::Cancelled);
             }
-            if Instant::now() >= until {
-                return Outcome::Timeout;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+            (ticks.now() >= end).then_some(Outcome::Timeout)
+        })
     }
 
     fn yes_or_hold(&self, text: String, wait: &Wait<'_>) -> Outcome<bool> {
@@ -377,16 +394,16 @@ impl Scripted {
         let next = self.next(text);
         if next != Outcome::Unavailable {
             shown();
+            let once = self.once_shown.lock().expect("lock").take();
+            if let Some(what) = once {
+                what();
+            }
         }
         match next {
             Outcome::Answer(Answer::Hold) => self.hold(wait),
-            Outcome::Answer(Answer::LateNo) => {
-                thread::sleep(Duration::from_millis(300));
-                Outcome::Answer(false)
-            }
             other => other.and_then(|answer| match answer {
                 Answer::Yes(y) => Outcome::Answer(y),
-                Answer::Admission(_) | Answer::Hold | Answer::LateNo => Outcome::Unavailable,
+                Answer::Admission(_) | Answer::Hold => Outcome::Unavailable,
             }),
         }
     }
@@ -397,7 +414,7 @@ impl Dialogs for Scripted {
     fn ask_admission(&self, program: &str, what: &Description, _: bool, _: &Wait<'_>) -> Outcome<Admission> {
         self.next(format!("admission {program}\n{}", what.render())).and_then(|a| match a {
             Answer::Admission(a) => Outcome::Answer(a),
-            Answer::Yes(_) | Answer::Hold | Answer::LateNo => Outcome::Unavailable,
+            Answer::Yes(_) | Answer::Hold => Outcome::Unavailable,
         })
     }
     fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
@@ -418,9 +435,10 @@ impl Dialogs for Scripted {
 mod tests {
     use std::io::Cursor;
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
 
     use super::*;
+    use crate::testing::guard::{HANG_GUARD, holds};
+    use crate::ticks::Hand;
 
     /// A writer whose contents can be read back.
     #[derive(Clone, Default)]
@@ -449,16 +467,9 @@ mod tests {
         }
     }
 
-    fn until(what: &str, done: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(60);
-        while !done() {
-            assert!(Instant::now() < end, "never: {what}");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn second() -> Wait<'static> {
-        Wait::up_to(Duration::from_secs(1))
+    /// A dialog that is answered from what is already there: its time is not what the test is about.
+    fn answered() -> Wait<'static> {
+        Wait::up_to(HANG_GUARD)
     }
 
     fn what() -> Description {
@@ -487,7 +498,7 @@ mod tests {
         ] {
             let (terminal, _) = terminal(typed);
             assert_eq!(
-                terminal.ask_admission("/usr/bin/git", &what(), true, &second()),
+                terminal.ask_admission("/usr/bin/git", &what(), true, &answered()),
                 Outcome::Answer(expected),
                 "{typed:?}"
             );
@@ -497,7 +508,7 @@ mod tests {
     #[test]
     fn the_dialog_shows_the_program_and_every_field_as_it_is() {
         let (terminal, capture) = terminal("y\n");
-        assert_eq!(terminal.presence("/usr/bin/ssh", &what(), &second()), Outcome::Answer(true));
+        assert_eq!(terminal.presence("/usr/bin/ssh", &what(), &answered()), Outcome::Answer(true));
         let text = capture.text();
         assert!(text.contains("program: /usr/bin/ssh\n"), "{text}");
         assert!(text.contains("    user: jan\n    host: a.example\n"), "{text}");
@@ -509,61 +520,66 @@ mod tests {
             [("y\n", true), ("yes\n", true), ("Y\n", false), ("\n", false), ("n\n", false), ("yy\n", false)]
         {
             let (terminal, _) = terminal(typed);
-            assert_eq!(terminal.confirm("make a key", &second()), Outcome::Answer(expected), "{typed:?}");
+            assert_eq!(terminal.confirm("make a key", &answered()), Outcome::Answer(expected), "{typed:?}");
         }
+    }
+
+    /// A terminal on a clock of the test's own.
+    fn timed(input: impl std::io::Read + Send + 'static, interactive: bool) -> (Arc<Terminal>, Capture, Hand) {
+        let (capture, hand) = (Capture::default(), Hand::new());
+        let mut terminal = Terminal::new(input, capture.clone(), interactive);
+        terminal.ticks = hand.ticks();
+        (Arc::new(terminal), capture, hand)
     }
 
     #[test]
     fn no_input_is_unavailable_and_silence_is_a_timeout() {
         let (terminal, _) = terminal("");
-        assert_eq!(terminal.presence("p", &what(), &second()), Outcome::Unavailable);
-        let (sender, receiver) = std::os::unix::net::UnixStream::pair().expect("pair");
-        let silent = Terminal::new(receiver, Capture::default(), false);
-        assert_eq!(silent.presence("p", &what(), &Wait::up_to(Duration::from_millis(50))), Outcome::Timeout);
-        drop(sender);
+        assert_eq!(terminal.presence("p", &what(), &answered()), Outcome::Unavailable);
+        let (_sender, receiver) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let (silent, capture, hand) = timed(receiver, false);
+        let asked = thread::spawn(move || silent.presence("p", &what(), &Wait::up_to(Hand::secs(60))));
+        holds("the prompt", || capture.text().contains("[y/N]"));
+        hand.advance(Hand::secs(60));
+        assert_eq!(asked.join().expect("thread"), Outcome::Timeout);
     }
 
     #[test]
     fn an_interactive_terminal_discards_lines_typed_before_the_dialog() {
         let (mut writer, reader) = std::os::unix::net::UnixStream::pair().expect("pair");
-        let (reads, capture) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Capture::default());
-        let terminal = Terminal::new(Reads(reader, Arc::clone(&reads)), capture.clone(), true);
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (terminal, capture, _) = timed(Reads(reader, Arc::clone(&reads)), true);
         writer.write_all(b"y\n").expect("write");
-        until("the stray line is read", || reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
-        assert_eq!(
-            terminal.presence("p", &what(), &Wait::up_to(Duration::from_millis(100))),
-            Outcome::Timeout,
-            "the stray y did not answer"
-        );
-        let typed = thread::spawn(move || {
-            // Once the second dialog shows: what came before its prompt is discarded.
-            until("the second prompt", || capture.text().matches("program: p\n").count() == 2);
-            writer.write_all(b"y\n").expect("write");
-        });
-        let minute = Wait::up_to(Duration::from_secs(60));
-        assert_eq!(terminal.presence("p", &what(), &minute), Outcome::Answer(true), "typed while the dialog is open");
-        typed.join().expect("thread");
+        holds("the stray line is read", || reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        let asked = thread::spawn(move || terminal.presence("p", &what(), &answered()));
+        // Once the dialog shows: what came before its prompt is discarded, and the stray y answers nothing.
+        holds("the prompt", || capture.text().contains("[y/N]"));
+        writer.write_all(b"n\n").expect("write");
+        assert_eq!(asked.join().expect("thread"), Outcome::Answer(false), "the no typed while the dialog is open");
     }
 
     #[test]
     fn a_dialog_closes_when_it_is_cancelled_and_one_that_waits_its_turn_counts_the_wait() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let (_keep, reader) = std::os::unix::net::UnixStream::pair().expect("pair");
-        let capture = Capture::default();
-        let terminal = Arc::new(Terminal::new(reader, capture.clone(), false));
+        let (terminal, capture, hand) = timed(reader, false);
         let cancelled = Arc::new(AtomicBool::new(false));
         let first = {
             let (terminal, cancelled) = (Arc::clone(&terminal), Arc::clone(&cancelled));
             thread::spawn(move || {
                 let is_cancelled = || cancelled.load(Ordering::SeqCst);
-                terminal.ask_request(&what(), &Wait { timeout: Duration::from_secs(120), cancelled: &is_cancelled })
+                terminal.ask_request(&what(), &Wait { timeout: Hand::secs(120), cancelled: &is_cancelled })
             })
         };
-        until("the first dialog shows", || !capture.text().is_empty());
+        holds("the first dialog shows", || !capture.text().is_empty());
         // A second dialog waits behind the first, and gives up at its own deadline.
-        let started = Instant::now();
-        assert_eq!(terminal.ask_request(&what(), &Wait::up_to(Duration::from_millis(200))), Outcome::Timeout);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        let second = {
+            let terminal = Arc::clone(&terminal);
+            thread::spawn(move || terminal.ask_request(&what(), &Wait::up_to(Hand::secs(60))))
+        };
+        holds("the second has set its time and waits", || hand.looks(second.thread().id()) >= 2);
+        hand.advance(Hand::secs(60));
+        assert_eq!(second.join().expect("thread"), Outcome::Timeout);
         assert!(!capture.text().contains("[closed]"), "the one that never showed prints nothing");
         cancelled.store(true, Ordering::SeqCst);
         assert_eq!(first.join().expect("thread"), Outcome::Cancelled);

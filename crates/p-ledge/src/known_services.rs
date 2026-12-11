@@ -298,6 +298,9 @@ pub struct KnownServices {
     /// Passed by the thread that verifies, before each entry.
     #[cfg(test)]
     pub(crate) gate: Mutex<crate::testing::Gate>,
+    /// How often a caller of [`wait`](Self::wait) has found its entries not through and gone to sleep.
+    #[cfg(test)]
+    pub(crate) waits: std::sync::atomic::AtomicUsize,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -327,6 +330,8 @@ impl KnownServices {
             told: Mutex::default(),
             #[cfg(test)]
             gate: Mutex::default(),
+            #[cfg(test)]
+            waits: std::sync::atomic::AtomicUsize::default(),
         })
     }
 
@@ -464,6 +469,8 @@ impl KnownServices {
             if closed() {
                 return false;
             }
+            #[cfg(test)]
+            self.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let waited = self.moved.wait_timeout(queue, Duration::from_millis(50));
             queue = waited.unwrap_or_else(PoisonError::into_inner).0;
         }

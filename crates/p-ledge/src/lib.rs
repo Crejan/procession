@@ -87,6 +87,7 @@ pub mod strict;
 #[cfg(any(target_os = "macos", test))]
 mod target_service;
 pub(crate) mod terminal;
+pub mod ticks;
 pub mod version;
 pub mod vpn;
 pub mod vpn_certificate;

@@ -201,6 +201,7 @@ pub struct ProcessDialogs {
     one_at_a_time: Mutex<()>,
     /// Where the questions go that the dialog program cannot ask.
     rest: Option<Arc<dyn Dialogs>>,
+    ticks: crate::ticks::Ticks,
 }
 
 impl ProcessDialogs {
@@ -215,6 +216,7 @@ impl ProcessDialogs {
             grace: GRACE,
             one_at_a_time: Mutex::new(()),
             rest: None,
+            ticks: crate::ticks::Ticks::default(),
         }
     }
 
@@ -228,12 +230,12 @@ impl ProcessDialogs {
     /// A question the dialog program cannot ask, put to the dialogs beside it in its turn.
     fn elsewhere<T>(&self, wait: &Wait<'_>, ask: impl FnOnce(&dyn Dialogs, &Wait<'_>) -> Outcome<T>) -> Outcome<T> {
         let Some(rest) = &self.rest else { return Outcome::Unavailable };
-        let until = Instant::now() + wait.timeout;
+        let until = self.ticks.now() + wait.timeout;
         let _turn = match self.turn(wait, until) {
             Ok(turn) => turn,
             Err(outcome) => return outcome,
         };
-        let left = Wait { timeout: until.saturating_duration_since(Instant::now()), cancelled: wait.cancelled };
+        let left = Wait { timeout: until.saturating_duration_since(self.ticks.now()), cancelled: wait.cancelled };
         ask(rest.as_ref(), &left)
     }
 
@@ -248,7 +250,7 @@ impl ProcessDialogs {
                     if (wait.cancelled)() {
                         return Err(Outcome::Cancelled);
                     }
-                    if Instant::now() >= until {
+                    if self.ticks.now() >= until {
                         return Err(Outcome::Timeout);
                     }
                     thread::sleep(SLICE);
@@ -305,7 +307,7 @@ impl ProcessDialogs {
             });
         }
         let _ = to_child.send(show);
-        let show_by = Instant::now() + self.grace;
+        let show_by = self.ticks.now() + self.grace;
         let mut course = Course { choices, ..Course::default() };
         let mut give_up: Option<Instant> = None;
         let outcome = loop {
@@ -327,7 +329,7 @@ impl ProcessDialogs {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            let now = Instant::now();
+            let now = self.ticks.now();
             match give_up {
                 None => {
                     let stop = if (wait.cancelled)() {
@@ -371,7 +373,7 @@ impl ProcessDialogs {
     /// Shows `what` with the buttons `choices` beside the one that declines, in its turn, and gives what the person
     /// did. Never a yes: the button is a step before a touch, or an answer that only narrows.
     fn pick(&self, what: &Description, choices: &[&str], wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<Pick> {
-        let until = Instant::now() + wait.timeout;
+        let until = self.ticks.now() + wait.timeout;
         let _turn = match self.turn(wait, until) {
             Ok(turn) => turn,
             Err(outcome) => return outcome,
@@ -379,7 +381,7 @@ impl ProcessDialogs {
         if (wait.cancelled)() {
             return Outcome::Cancelled;
         }
-        let left = until.saturating_duration_since(Instant::now());
+        let left = until.saturating_duration_since(self.ticks.now());
         if left.is_zero() {
             return Outcome::Timeout;
         }
@@ -451,16 +453,17 @@ impl Dialogs for ProcessDialogs {
     }
 }
 
-/// Dialogs shown by `program`, started with `arguments` (a shell that stands in for a dialog program), which take
-/// a program as broken after `grace`, not after [`GRACE`]; `rest` as in [`ProcessDialogs::beside`].
+/// Dialogs shown by `program`, started with `arguments` (a shell that stands in for a dialog program), on the clock
+/// `ticks`: the time to show a window and to close one passes as the test moves it. `rest` as in
+/// [`ProcessDialogs::beside`].
 #[cfg(test)]
-pub(crate) fn impatient(
+pub(crate) fn on_clock(
     program: PathBuf,
     arguments: &[&'static str],
-    grace: Duration,
+    ticks: crate::ticks::Ticks,
     rest: Arc<dyn Dialogs>,
 ) -> ProcessDialogs {
-    ProcessDialogs { arguments: arguments.to_vec(), grace, ..ProcessDialogs::beside(program, rest) }
+    ProcessDialogs { arguments: arguments.to_vec(), ticks, ..ProcessDialogs::beside(program, rest) }
 }
 
 #[cfg(test)]
@@ -470,13 +473,19 @@ pub(crate) mod tests {
     use p_ermit::spawn::leak::{Leak, assert_free};
 
     use super::*;
+    #[cfg(target_os = "macos")]
+    use crate::testing::guard::ran;
+    use crate::testing::guard::{HANG_GUARD, holds, recv};
+    use crate::ticks::Hand;
 
     fn description(title: &str) -> Description {
         Description { title: title.into(), fields: vec![("action", "restart".into()), ("host", "a.example".into())] }
     }
 
-    fn dialogs(program: &Path, arguments: &[&'static str], grace: Duration) -> ProcessDialogs {
-        ProcessDialogs { arguments: arguments.to_vec(), grace, ..ProcessDialogs::new(program.to_path_buf()) }
+    /// Dialogs on a clock that stands unless `hand` moves it: no program is called broken for being slow to start.
+    fn dialogs(program: &Path, arguments: &[&'static str], hand: &Hand) -> ProcessDialogs {
+        let ticks = hand.ticks();
+        ProcessDialogs { arguments: arguments.to_vec(), ticks, ..ProcessDialogs::new(program.to_path_buf()) }
     }
 
     /// The hex blocks of `doc/dialog-protocol.md` section 9, by their example names.
@@ -600,8 +609,8 @@ pub(crate) mod tests {
             ("a paragraph separator", with("t", "a\u{2029}b", "v")),
         ];
         // Never started: a program of this name does not exist, and a question that cannot be shown does not get so far.
-        let none = dialogs(Path::new("/nonexistent/pledge-dialog"), &[], GRACE);
-        let second = Wait::up_to(Duration::from_secs(1));
+        let none = dialogs(Path::new("/nonexistent/pledge-dialog"), &[], &Hand::new());
+        let second = Wait::up_to(HANG_GUARD);
         for (what, description) in &broken {
             assert_eq!(show_frame(description, 1), None, "{what}");
             assert_eq!(none.ask_request(description, &second), Outcome::Unavailable, "{what}");
@@ -632,7 +641,7 @@ pub(crate) mod tests {
     /// and waits: it stands in for the dialog program.
     fn saying(then: &'static str) -> Vec<&'static str> {
         let script: &'static str = Box::leak(
-            format!(r"printf '\000\000\000\005\003\000\000\000\002'; printf '{then}'; exec /bin/sleep 10")
+            format!(r"printf '\000\000\000\005\003\000\000\000\002'; printf '{then}'; exec /bin/cat 3>&1 >/dev/null")
                 .into_boxed_str(),
         );
         vec!["-c", script]
@@ -646,10 +655,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_button_that_goes_on_is_not_a_yes_and_the_other_ways_out_are_a_no_or_no_answer() {
-        let minute = Wait::up_to(Duration::from_secs(60));
+        let minute = Wait::up_to(HANG_GUARD);
         let ask = |then: &'static str| {
             let arguments = saying(then);
-            dialogs(Path::new("/bin/sh"), &arguments, Duration::from_secs(2)).go_on("q", &description("t"), &minute)
+            dialogs(Path::new("/bin/sh"), &arguments, &Hand::new()).go_on("q", &description("t"), &minute)
         };
         assert_eq!(ask(CHOSE_FIRST), Outcome::Answer(true), "the one button");
         assert_eq!(ask(DECLINED_FRAME), Outcome::Answer(false));
@@ -657,16 +666,16 @@ pub(crate) mod tests {
         assert_eq!(ask(r"\000\000\000\002\005\003"), Outcome::Answer(false), "the window closed");
         // A request has no button to press.
         let arguments = saying(CHOSE_FIRST);
-        let dialogs = dialogs(Path::new("/bin/sh"), &arguments, Duration::from_secs(2));
+        let dialogs = dialogs(Path::new("/bin/sh"), &arguments, &Hand::new());
         assert_eq!(dialogs.ask_request(&description("t"), &minute), Outcome::Unavailable);
     }
 
     #[test]
     fn each_button_of_the_question_about_an_unknown_program_is_one_answer_and_decline_is_no_admission() {
-        let minute = Wait::up_to(Duration::from_secs(60));
+        let minute = Wait::up_to(HANG_GUARD);
         let ask = |then: &'static str, general: bool| {
             let arguments = saying(then);
-            dialogs(Path::new("/bin/sh"), &arguments, Duration::from_secs(2)).ask_admission(
+            dialogs(Path::new("/bin/sh"), &arguments, &Hand::new()).ask_admission(
                 "/usr/bin/git",
                 &description("sign in over SSH"),
                 general,
@@ -688,13 +697,22 @@ pub(crate) mod tests {
     /// A program that says the window is up and then neither answers nor closes: a shell stands in for it.
     #[test]
     fn a_dialog_program_that_does_not_close_is_ended_and_the_question_could_not_be_asked() {
-        let deaf = ["-c", r"printf '\000\000\000\005\003\000\000\000\002'; exec /bin/sleep 10"];
-        let dialogs = dialogs(Path::new("/bin/sh"), &deaf, Duration::from_millis(300));
-        let begun = Instant::now();
-        let outcome = dialogs.ask_request(&description("t"), &Wait::up_to(Duration::from_millis(200)));
-        assert_eq!(outcome, Outcome::Unavailable, "no ending after the stop at the deadline");
-        assert!(begun.elapsed() >= Duration::from_millis(500), "before the stop's time was up");
-        assert!(begun.elapsed() < Duration::from_secs(8), "the program was waited for, not ended");
+        let deaf = ["-c", r"printf '\000\000\000\005\003\000\000\000\002'; exec /bin/sleep 86400"];
+        let hand = Hand::new();
+        let dialogs = dialogs(Path::new("/bin/sh"), &deaf, &hand);
+        let (up, is_up) = std::sync::mpsc::channel();
+        let asked = thread::spawn(move || {
+            let wait = Wait::up_to(Hand::secs(60));
+            dialogs.show_request(&description("t"), &wait, &|| up.send(()).expect("the test waits"))
+        });
+        recv("the window is up", &is_up);
+        // The deadline passes: pledge says stop, and gives the program its time to close.
+        hand.advance(Hand::secs(60));
+        hand.looked_again();
+        assert!(!asked.is_finished(), "before the stop's time was up");
+        hand.advance(GRACE);
+        holds("the program that does not close is ended", || asked.is_finished());
+        assert_eq!(asked.join().expect("thread"), Outcome::Unavailable);
     }
 
     #[cfg(target_os = "macos")]
@@ -743,7 +761,7 @@ pub(crate) mod tests {
         }
 
         fn minute() -> Wait<'static> {
-            Wait::up_to(Duration::from_secs(60))
+            Wait::up_to(HANG_GUARD)
         }
 
         #[test]
@@ -765,35 +783,58 @@ pub(crate) mod tests {
             assert_eq!(dialogs.ask_request(&description("a request [choose 0]"), &minute()), Outcome::Unavailable);
         }
 
+        /// Dialogs of `program` on a clock of the test's own.
+        fn clocked(program: &Path) -> (Arc<ProcessDialogs>, Hand) {
+            let hand = Hand::new();
+            (Arc::new(super::dialogs(program, &[], &hand)), hand)
+        }
+
+        /// The request `title` of `dialogs`, asked on a thread of its own; returns once the window is up.
+        fn up(dialogs: &Arc<ProcessDialogs>, title: &str, wait: Duration) -> thread::JoinHandle<Outcome<bool>> {
+            let (dialogs, what) = (Arc::clone(dialogs), description(title));
+            let (up, is_up) = std::sync::mpsc::channel();
+            let asked = thread::spawn(move || {
+                dialogs.show_request(&what, &Wait::up_to(wait), &|| up.send(()).expect("the test waits"))
+            });
+            recv("the window is up", &is_up);
+            asked
+        }
+
         #[test]
         fn the_dialog_closes_at_the_deadline_and_on_stop() {
             let Some(program) = scripted() else { return };
-            let dialogs = ProcessDialogs::new(program);
+            let (dialogs, hand) = clocked(&program);
             let held = description("nobody answers [hold]");
-            // The dialog's own timeout, long before pledge's.
-            let begun = Instant::now();
+            // The dialog's own timeout, while pledge's clock stands: the program's own time, waited for as its answer.
+            let (own, until) = (Arc::clone(&dialogs), hand.ticks().now() + HANG_GUARD);
             let show = show_frame(&held, 200).expect("a show");
-            let outcome = dialogs.ask(show, 0, &minute(), Instant::now() + Duration::from_secs(60), &|| {});
+            let outcome = ran("the program closes at its deadline", move || own.ask(show, 0, &minute(), until, &|| {}));
             assert_eq!(outcome, Outcome::Timeout, "closed at its deadline");
-            assert!(begun.elapsed() >= Duration::from_millis(200), "before its time");
-            assert!(begun.elapsed() < GRACE, "long after its time");
             // pledge's deadline.
-            let begun = Instant::now();
-            assert_eq!(dialogs.ask_request(&held, &Wait::up_to(Duration::from_millis(200))), Outcome::Timeout);
-            assert!(begun.elapsed() >= Duration::from_millis(200), "before its time");
-            assert!(begun.elapsed() < GRACE, "long after its time");
+            let asked = up(&dialogs, "nobody answers [hold]", Hand::secs(60));
+            hand.advance(Hand::secs(60));
+            holds("the window closes at pledge's deadline", || asked.is_finished());
+            assert_eq!(asked.join().expect("thread"), Outcome::Timeout);
             // No longer wanted.
-            let begun = Instant::now();
-            let cancelled = move || begun.elapsed() > Duration::from_millis(100);
-            let wait = Wait { timeout: Duration::from_secs(600), cancelled: &cancelled };
-            assert_eq!(dialogs.ask_request(&held, &wait), Outcome::Cancelled);
-            assert!(begun.elapsed() < GRACE, "the window stayed after stop");
+            let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (up, is_up) = std::sync::mpsc::channel();
+            let (asking, no_more) = (Arc::clone(&dialogs), Arc::clone(&cancelled));
+            let asked = thread::spawn(move || {
+                let cancelled = || no_more.load(std::sync::atomic::Ordering::SeqCst);
+                let wait = Wait { timeout: HANG_GUARD, cancelled: &cancelled };
+                asking.show_request(&held, &wait, &|| up.send(()).expect("the test waits"))
+            });
+            recv("the window is up", &is_up);
+            cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            holds("the window goes on stop", || asked.is_finished());
+            assert_eq!(asked.join().expect("thread"), Outcome::Cancelled);
         }
 
         #[test]
         fn a_dialog_program_that_dies_or_says_what_the_page_does_not_know_is_never_a_yes_and_not_a_no() {
             let Some(program) = scripted() else { return };
-            let dialogs = ProcessDialogs::new(program.clone());
+            // pledge's clock stands: none of these is ended by a time pledge gives a program.
+            let (dialogs, hand) = clocked(&program);
             // Dead before and after the window is up; then, with the window up: the key holder's "done", types the
             // page does not have, a byte too many, a cause it does not have, showing twice, a stop nobody sent.
             for step in [
@@ -809,43 +850,41 @@ pub(crate) mod tests {
                 "say 0502",
                 "no such step",
             ] {
-                let begun = Instant::now();
-                let outcome = dialogs.ask_request(&description(&format!("a request [{step}]")), &minute());
+                let (asking, what) = (Arc::clone(&dialogs), description(&format!("a request [{step}]")));
+                let outcome = ran(step, move || asking.ask_request(&what, &minute()));
                 assert_eq!(outcome, Outcome::Unavailable, "{step}");
-                assert!(begun.elapsed() < GRACE, "{step}: waited for");
             }
-            // The window never comes up.
-            let impatient = super::dialogs(&program, &[], Duration::from_millis(300));
-            let begun = Instant::now();
-            assert_eq!(impatient.ask_request(&description("a request [mute]"), &minute()), Outcome::Unavailable);
-            assert!(begun.elapsed() >= Duration::from_millis(300), "before the time to show was up");
-            assert!(begun.elapsed() < GRACE, "waited for");
+            // The window never comes up: pledge's time to show it passes.
+            let mute = thread::spawn(move || dialogs.ask_request(&description("a request [mute]"), &minute()));
+            holds("the program that shows nothing is given up", || {
+                hand.advance(GRACE);
+                mute.is_finished()
+            });
+            assert_eq!(mute.join().expect("thread"), Outcome::Unavailable);
         }
 
         #[test]
         fn one_dialog_at_a_time_and_the_wait_counts() {
             let Some(program) = scripted() else { return };
-            let dialogs = ProcessDialogs::new(program);
-            let begun = Instant::now();
-            let (up, is_up) = std::sync::mpsc::channel();
-            thread::scope(|scope| {
-                let first = scope.spawn(|| {
-                    let wait = Wait::up_to(Duration::from_secs(5));
-                    dialogs.show_request(&description("first [hold]"), &wait, &|| {
-                        let _ = up.send(());
-                    })
-                });
-                // The second is asked once the first is on the screen, not after a time in which it should be.
-                is_up.recv_timeout(Duration::from_secs(60)).expect("the first is shown");
-                // Gives up at its own deadline, behind the first.
-                let waited =
-                    dialogs.ask_request(&description("second [decline]"), &Wait::up_to(Duration::from_millis(100)));
-                assert_eq!(waited, Outcome::Timeout, "answered while another dialog was open");
-                // Has the time to wait for its turn.
-                assert_eq!(dialogs.ask_request(&description("third [decline]"), &minute()), Outcome::Answer(false));
-                assert!(begun.elapsed() >= Duration::from_secs(5), "shown beside the first");
-                assert_eq!(first.join().expect("thread"), Outcome::Timeout);
-            });
+            let (dialogs, hand) = clocked(&program);
+            let first = up(&dialogs, "first [hold]", Hand::secs(60));
+            let behind = |title: &str, wait: Duration| {
+                let (dialogs, what) = (Arc::clone(&dialogs), description(title));
+                let asked = thread::spawn(move || dialogs.ask_request(&what, &Wait::up_to(wait)));
+                holds("it waits for its turn", || hand.looks(asked.thread().id()) >= 2 || asked.is_finished());
+                assert!(!asked.is_finished(), "answered while another dialog was open");
+                asked
+            };
+            // Gives up at its own deadline, behind the first.
+            let second = behind("second [decline]", Hand::secs(10));
+            hand.advance(Hand::secs(10));
+            assert_eq!(second.join().expect("thread"), Outcome::Timeout);
+            // Has the time to wait for its turn, which comes when the first's has passed.
+            let third = behind("third [decline]", Hand::secs(600));
+            hand.advance(Hand::secs(60));
+            holds("the third gets its turn", || third.is_finished());
+            assert_eq!(first.join().expect("thread"), Outcome::Timeout);
+            assert_eq!(third.join().expect("thread"), Outcome::Answer(false));
         }
     }
 
@@ -855,8 +894,8 @@ pub(crate) mod tests {
         let report = dir.path().join("report");
         let leak = Leak::new();
         let script: &'static str = Box::leak(leak.script(&report).into_boxed_str());
-        let dialogs = dialogs(Path::new("/bin/sh"), &["-c", script], GRACE);
-        let asked = dialogs.ask_request(&description("t"), &Wait::up_to(Duration::from_secs(20)));
+        let dialogs = dialogs(Path::new("/bin/sh"), &["-c", script], &Hand::new());
+        let asked = dialogs.ask_request(&description("t"), &Wait::up_to(HANG_GUARD));
         assert_eq!(asked, Outcome::Unavailable);
         assert_free(&report, "the dialog program");
     }

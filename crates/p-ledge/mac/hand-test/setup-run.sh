@@ -332,7 +332,7 @@ must() { [ "$RC" = 0 ] || stop "step $STEP failed (exit $RC): $(said)"; }
 # serving: pledge serve, up to the line that it serves.
 serving() {
   serve_start "$(w 7.run)" || return 1
-  await "$WORK/serve.out" "$(w 7.serving)" 40 "$WORK/serve.rc"
+  await "$WORK/serve.out" "$(w 7.serving)" "$HANG_GUARD" "$WORK/serve.rc"
 }
 
 # own_fingerprints: of what pledge keys list printed in $WORK/out, the fingerprints of the keys that are pledge's own.

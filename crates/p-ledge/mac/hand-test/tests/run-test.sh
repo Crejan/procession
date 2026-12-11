@@ -30,6 +30,8 @@ moved "$HERE/../run.sh" "$TREE/mac/hand-test/run.sh"
 moved "$HERE/../../../doc/first-approval-on-a-mac.md" "$TREE/doc/first-approval-on-a-mac.md"
 moved "$HERE/../../../doc/holder-for-a-mac.md" "$TREE/doc/holder-for-a-mac.md"
 cp "$HERE/../found.sh" "$TREE/mac/hand-test/found.sh"
+. "$HERE/../found.sh"
+export STANDIN_HELPERS=$HERE/../found.sh
 echo target/ > "$T/repo/.gitignore"
 (
   cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
@@ -105,18 +107,23 @@ S
 # 30a for the withdrawal of the delegation.
 cat > "$T/ask-pledge" <<S
 #!/bin/sh
+. "\$STANDIN_HELPERS"
 case "\$*" in
   *"--deadline 600"*)
     echo "submitted: hand check of probe on mac.example, rated internal"
     [ "\${STUB_EARLY:-0}" = 0 ] || { echo "after 0.1 s: expired"; exit 4; }
-    sleep 6; echo "after 6.0 s: approved: a confirmed approval, verified with ssh-keygen" ;;
+    # The touch comes when the script asks for it, after its questions.
+    hang_wait 'grep -q "^Now touch" "$T/out"' 
+    echo "after 6.0 s: approved: a confirmed approval, verified with ssh-keygen" ;;
   *"--deadline 20"*) echo "after 20.0 s: expired"; exit 4 ;;
   *"--deadline 60"*)
-    n=0; while [ ! -e "$F/killed" ] && [ "\$n" -lt 300 ]; do sleep 0.1; n=\$((n + 1)); done
+    # It ends once the window's program was ended and the serving pledge has said so.
+    hang_wait '[ -e "$F/said" ]' 
     echo "after 10.0 s: refused: unavailable"; exit 4 ;;
   *"--deadline 90"*)
     echo "submitted: hand check of probe on mac.example, rated internal"
-    n=0; while [ ! -e "$F/withdrawn" ] && [ "\$n" -lt 150 ]; do sleep 0.1; n=\$((n + 1)); done
+    # It ends once the script has asked pledge to withdraw: refused where that withdrew, expired where it did not.
+    hang_wait '[ -e "$F/withdraw-asked" ]' 
     [ -e "$F/withdrawn" ] || { echo "after 90.0 s: expired"; exit 4; }
     echo "after 10.1 s: refused: delegation-withdrawn"; exit 4 ;;
 esac
@@ -137,10 +144,11 @@ case "\$1 \$2" in
     else echo "pledge: WARNING: keys in files"; fi
     echo "pledge: serving. SSH agent socket: \$state/agent.sock"
     said=0
-    while :; do
-      if [ "\$said" = 0 ] && [ -e "$F/killed" ]; then echo "pledge: the dialog program ended without an answer"; said=1; fi
-      sleep 0.2
-    done ;;
+    . "\$STANDIN_HELPERS"
+    say_end() {
+      if [ "\$said" = 0 ] && [ -e "$F/killed" ]; then echo "pledge: the dialog program ended without an answer"; : > "$F/said"; said=1; fi
+    }
+    stand_while 'say_end; [ -d "$F" ]' ;;
   "keys create")
     [ "\$3" != "\${STUB_NO_KEY:-}" ] || { echo "pledge keys: unavailable"; exit 1; }
     echo "\$3 SHA256:run+\$3/1" >> "$F/holder"; echo "SHA256:run+\$3/1" >> "\$state/own-keys.json"
@@ -158,7 +166,7 @@ case "\$1 \$2" in
   "agents start") echo "pledge: delegation SHA256:d valid until tomorrow" ;;
   "agents list") echo "active    SHA256:d+/1  until tomorrow  groups [\\"admins\\"]" ;;
   # STUB_NO_WITHDRAW=1: pledge says it withdrew and the request goes on waiting.
-  "agents withdraw") [ "\${STUB_NO_WITHDRAW:-0}" != 0 ] || echo "\$3" > "$F/withdrawn" ;;
+  "agents withdraw") [ "\${STUB_NO_WITHDRAW:-0}" != 0 ] || echo "\$3" > "$F/withdrawn"; : > "$F/withdraw-asked" ;;
 esac
 S
 chmod +x "$SYS/usr/local/bin/pledge"
@@ -195,8 +203,7 @@ check "the window's program of the package is the one ended" 'grep -q "libexec/p
 check "the three keys of the run are retired and the person's is not" 'test "$(retired)" = "$ALL_OWN" && persons_stays'
 check "nothing is left: no state, no directory, no pledge serve" '! test -e "$STATE" && no_directory && no_serve'
 
-fresh; started=$(date +%s); go --installed --steps 30a; rc=$?
-echo "step 30a alone, the script's part with its preparation and undo: $(($(date +%s) - started - 1)) s"
+fresh; go --installed --steps 30a; rc=$?
 check "step 30a alone: its keys are made and retired, and no other step runs" \
   'test "$rc" -eq 0 && test "$(steps)" = "30a " && test "$(retired)" = "$ALL_OWN" && persons_stays && ! test -e "$F/killed" && ! test -e "$STATE"'
 fresh; STUB_NO_WITHDRAW=1 go --installed --steps 30a; rc=$?

@@ -490,6 +490,7 @@ mod tests {
 
     use super::*;
     use crate::testing::TestDir;
+    use crate::testing::guard::{HANG_GUARD, holds};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_unix(secs).expect("time")
@@ -668,7 +669,6 @@ mod tests {
 
     #[test]
     fn a_second_serve_never_writes_to_an_unlinked_record() {
-        const WAIT: Duration = Duration::from_secs(60);
         let dir = TestDir::new("record-unlinked");
         let path = dir.path().join("record.jsonl");
         let (mut first, _) = Record::open(&path, at(NOW)).expect("open");
@@ -676,12 +676,9 @@ mod tests {
         let at_path = || fs::metadata(&path).map(|meta| (meta.dev(), meta.ino())).expect("the record");
         let old = at_path();
         std::thread::scope(|scope| {
-            let second = scope.spawn(|| Record::open_waiting(&path, at(NOW), WAIT).expect("open after the first").0);
-            let until = Instant::now() + WAIT;
-            while descriptors_on(old, false) < 2 {
-                assert!(Instant::now() < until, "the second opens the record as it is before the trim");
-                std::thread::yield_now();
-            }
+            let second =
+                scope.spawn(|| Record::open_waiting(&path, at(NOW), HANG_GUARD).expect("open after the first").0);
+            holds("the second opens the record as it is before the trim", || descriptors_on(old, false) >= 2);
             let later = at(NOW + KEEP_SECONDS + 1);
             first.trim(later).expect("trim").expect("the old entry is removed");
             first.append(later, json!({"type":"event","event":"first"})).expect("append");

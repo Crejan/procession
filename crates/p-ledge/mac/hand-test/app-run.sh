@@ -50,8 +50,9 @@ ROOT=$(cd "$HERE/../../../.." && pwd -P) || exit 2
 APPS=$ROOT/mac/apps
 ONE=/usr/bin/example-one
 TWO=/usr/bin/example-two
-# How long the script waits for what a press of the person does (APP_RUN_PATIENCE: for its test).
-PATIENCE=${APP_RUN_PATIENCE:-120}
+. "$HERE/found.sh" || exit 2
+# How long the script waits for what a press of the person does.
+PATIENCE=$HANG_GUARD
 
 usage() {
   cat <<'USAGE'
@@ -258,7 +259,7 @@ yes_to_pledge() { say "the script answers pledge's question: yes"; printf 'yes\n
 seed() {
   p "$@" > "$W/seed.out" 2>&1 &
   seeding=$!
-  until_true 20 '[ "$(questions)" -gt "$ASKED" ]' || stop "pledge did not ask for: $*: $(tail -n 3 "$W/seed.out")"
+  until_true "$HANG_GUARD" '[ "$(questions)" -gt "$ASKED" ]' || stop "pledge did not ask for: $*: $(tail -n 3 "$W/seed.out")"
   printf 'yes\n' >&4; ASKED=$((ASKED + 1))
   wait "$seeding" || stop "pledge $* failed: $(tail -n 3 "$W/seed.out")"
 }
@@ -325,7 +326,7 @@ s_4() {
   mkfifo "$W/answers" && exec 4<> "$W/answers" || stop "cannot make the pipe for pledge's questions"
   HOME=$W/home TMPDIR=$W "$W/bin/pledge" serve --state-dir "$W/state" --socket-dir "$W/run" < "$W/answers" > "$W/serve.out" 2>&1 4>&- &
   SERVE_PID=$!
-  until_true 30 'grep -q "^pledge: serving" "$W/serve.out"' || stop "pledge serve did not start: $(tail -n 3 "$W/serve.out")"
+  until_true "$HANG_GUARD" 'grep -q "^pledge: serving" "$W/serve.out"' || stop "pledge serve did not start: $(tail -n 3 "$W/serve.out")"
   seed keys create shared
   seed keys create delegation
   seed agents start --groups admins --service mac.example/probe=http://127.0.0.1:8443/mcp --output "$W/agent-bundle"
@@ -378,7 +379,7 @@ s_7() {
   drop_typed
   printf 'Then press return here: '
   answer
-  if until_true 20 '[ "$(pbpaste)" = "$PUBLIC" ]'; then say "the clipboard holds the shared key's public line"
+  if until_true "$HANG_GUARD" '[ "$(pbpaste)" = "$PUBLIC" ]'; then say "the clipboard holds the shared key's public line"
   elif [ "$(pbpaste 2> /dev/null)" = "app-run marker" ]; then differ "nothing was copied"
   else differ "the clipboard holds something else than the shared key's public line (it is not written down)"
   fi
@@ -402,7 +403,7 @@ s_9() {
     shared_there || differ "the key is gone before pledge's question was answered"
     waits_line "Retire the key"
     yes_to_pledge
-    until_true 20 '! shared_there' || differ "the key is still there after the yes (a question left over a minute is closed)"
+    until_true "$HANG_GUARD" '! shared_there' || differ "the key is still there after the yes (a question left over a minute is closed)"
     look "Is the shared key gone from Keys, and the waiting line with it?"
   fi
   ASKED=$(questions)
@@ -430,7 +431,7 @@ s_11() {
     [ "$(program_is "$ONE")" = blocked ] || differ "the program is $(program_is "$ONE") before pledge's question was answered"
     waits_line "Admit $ONE"
     yes_to_pledge
-    until_true 20 '[ "$(program_is "$ONE")" = admitted ]' || differ "the program is $(program_is "$ONE") after the yes (a question left over a minute is closed)"
+    until_true "$HANG_GUARD" '[ "$(program_is "$ONE")" = admitted ]' || differ "the program is $(program_is "$ONE") after the yes (a question left over a minute is closed)"
     look "Does $ONE now say admitted?"
   fi
   ASKED=$(questions)
@@ -444,7 +445,7 @@ s_12() {
     [ "$(program_is "$TWO")" = blocked ] || differ "the block is gone before pledge's question was answered"
     waits_line "Forget the rule for $TWO"
     yes_to_pledge
-    until_true 20 '[ "$(program_is "$TWO")" = none ]' || differ "$TWO is still $(program_is "$TWO") after the yes (a question left over a minute is closed)"
+    until_true "$HANG_GUARD" '[ "$(program_is "$TWO")" = none ]' || differ "$TWO is still $(program_is "$TWO") after the yes (a question left over a minute is closed)"
     look "Is $TWO gone from Programs?"
   fi
   ASKED=$(questions)

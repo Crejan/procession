@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use p_act::Document as _;
 use p_act::exchange::{ClearancePolicy, Message, Outcome, Submit};
@@ -19,6 +19,7 @@ use crate::approvals_tests::{Lab, yes};
 use crate::broker_link::{self, BrokerLink, DynTransport, SessionConfig, TlsLines};
 use crate::broker_state::Withdrawal;
 use crate::testing::TestDir;
+use crate::testing::guard::{HANG_GUARD, holds};
 
 /// The broker's clock: the real time, which a test can move to a date its own certificate is not valid at.
 struct MovableClock(std::sync::atomic::AtomicI64);
@@ -125,7 +126,7 @@ impl Site2 {
         let connect = Box::new(move || -> std::io::Result<Box<dyn DynTransport>> {
             attempts.fetch_add(1, Ordering::SeqCst);
             let stream = std::os::unix::net::UnixStream::connect(&socket)?;
-            Ok(Box::new(TlsLines::connect(Arc::clone(&tls), "broker.test", stream, Duration::from_secs(10))?))
+            Ok(Box::new(TlsLines::connect(Arc::clone(&tls), "broker.test", stream, HANG_GUARD)?))
         });
         let cfg =
             SessionConfig { person: person.into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
@@ -148,7 +149,7 @@ impl Site2 {
             tokio::spawn(p_age::net::serve_connection(server, [3; 32], Arc::clone(&self.broker)));
             let (rd, mut wr) = tokio::io::split(client);
             wr.write_all(line).await.expect("write");
-            let mut lines = Lines::new(rd, Duration::from_secs(20));
+            let mut lines = Lines::new(rd, HANG_GUARD);
             lines.read(None).await.expect("read").expect("an answer")
         })
     }
@@ -160,16 +161,9 @@ impl Site2 {
     }
 }
 
-fn eventually(what: &str, mut f: impl FnMut() -> bool) {
-    // A guard, not a measure: room for a busy machine.
-    let end = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < end {
-        if f() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("not within 15 s: {what}");
+#[track_caller]
+fn eventually(what: &str, f: impl FnMut() -> bool) {
+    holds(what, f);
 }
 
 fn delegation_key(lab: &Lab) -> String {
@@ -263,8 +257,11 @@ fn a_person_the_broker_does_not_know_by_this_key_never_gets_in_is_told_once_and_
     // Signs in as a person whose connection key is another one: the broker refuses the sign-in.
     let link = site.link(&lab, "eva", Arc::clone(&attempts));
     eventually("the refusal is recorded", || lab.rig.record().iter().any(|e| e["event"] == "broker-signin-refused"));
-    // Asked again about every minute, not from 1 s.
-    std::thread::sleep(Duration::from_millis(2500));
+    // Asked again about every minute, not from 1 s: just short of that, pledge has its chance.
+    let hand = &lab.rig.dialogs.hand;
+    hand.looked_again();
+    hand.advance(broker_link::PAUSE_RETRY - Duration::from_secs(1));
+    hand.looked_again();
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert!(!link.can_issue());
     assert!(!lab.rig.shared.broker_state.is_blocked());
@@ -279,6 +276,10 @@ fn a_connection_the_broker_cuts_is_made_again_and_signed_in_again() {
     eventually("ready", || link.can_issue());
     site.cut();
     eventually("not ready after the cut", || !link.can_issue());
+    // pledge waits about a second before it connects again.
+    let hand = &lab.rig.dialogs.hand;
+    hand.looked_again();
+    hand.advance(Duration::from_secs(2));
     eventually("ready again", || link.can_issue() && attempts.load(Ordering::SeqCst) >= 2);
 }
 
