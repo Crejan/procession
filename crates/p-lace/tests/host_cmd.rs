@@ -466,6 +466,8 @@ struct Host {
     state: tempfile::TempDir,
     cfg: tempfile::TempDir,
     env: HostEnv,
+    /// What went to the system log.
+    journal: Arc<Mutex<Vec<String>>>,
 }
 
 impl Host {
@@ -477,7 +479,10 @@ impl Host {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let state = dir();
         let api: Arc<dyn HostApi> = Arc::new(s.api(s.token("ws01")));
+        let journal = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&journal);
         let env = HostEnv {
+            journal: Some(Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_owned()))),
             vars: Some(vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>()),
             api: Some(api),
             accounts: Some(Arc::new(Accounts { groups_fail: false })),
@@ -485,7 +490,7 @@ impl Host {
             state_dir: Some(state.path().to_owned()),
             sudo: None,
         };
-        Host { s, state, cfg, env }
+        Host { s, state, cfg, env, journal }
     }
 
     fn run(&self, args: &[&str]) -> p_lace::cli::Outcome {
@@ -620,6 +625,57 @@ fn place_host_gate_denies_only_when_sure() {
     h.env.vars.as_mut().unwrap().insert("PAM_USER".into(), "dave".into());
     h.env.accounts = Some(Arc::new(Accounts { groups_fail: true }));
     assert_eq!(gate(&h).code, 0);
+    // a PAM line with something the program does not take
+    h.env.accounts = Some(Arc::new(Accounts { groups_fail: false }));
+    for sub in ["gate", "notice"] {
+        let o = h.run(&["--state-dir", "/run/place", sub, "--no-such-option"]);
+        assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (0, "", ""), "{sub}");
+    }
+    assert_eq!(h.journal.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_gate_that_cannot_read_its_settings_lets_everyone_in_and_tells_the_admin() {
+    let mut h = Host::new(&[("PAM_USER", "dave"), ("PAM_TYPE", "open_session")]);
+    fixture(h.state.path(), Mode::Enforce, &[("alice", None)], &["alice"], now());
+    let path = h.cfg.path().join("p-lace.toml");
+    let whole = std::fs::read_to_string(&path).unwrap();
+    let put = |text: &str, mode: u32| {
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let states: [(&str, &dyn Fn()); 5] = [
+        ("not TOML", &|| put("[host\n", 0o644)),
+        ("a value it cannot take", &|| put("[host]\nstale_after = \"soon\"\n", 0o644)),
+        ("group-writable", &|| put(&whole, 0o664)),
+        ("missing", &|| std::fs::remove_file(&path).unwrap()),
+        ("cannot be read as a file", &|| {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }),
+    ];
+    for (what, set_up) in states {
+        put(&whole, 0o644);
+        set_up();
+        for user in ["root", "dave"] {
+            h.env.vars.as_mut().unwrap().insert("PAM_USER".into(), user.into());
+            h.journal.lock().unwrap().clear();
+            let o = h.run(&["gate"]);
+            assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (0, "", ""), "{what}, {user}");
+            let said = h.journal.lock().unwrap().clone();
+            assert!(said.len() == 1 && said[0].contains(&path.display().to_string()), "{what}: {said:?}");
+        }
+        // the notice fails no login either, and says nothing of the fault to the person
+        let o = h.run(&["notice"]);
+        assert_eq!((o.code, o.stderr.as_str()), (0, ""), "{what}");
+        assert!(o.stdout.starts_with("reserved by Name alice") && !o.stdout.contains("p-lace.toml"), "{what}: {o:?}");
+    }
+    // a whole file again: the person who is not let in is refused, and there is nothing to tell
+    std::fs::remove_dir(&path).unwrap();
+    put(&whole, 0o644);
+    h.journal.lock().unwrap().clear();
+    assert_eq!(h.run(&["gate"]).code, 1);
+    assert!(h.journal.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -898,6 +898,15 @@ PAM through `pam_exec`, reading only the local file:
   request. GDM's greeter replaces it at once with its own "authentication
   didn't work", so a person refused there is not told why. GDM does not
   apply the refusal to a screen unlock.
+- **A fault of the check itself lets the login go on.** With a settings
+  file that `gate` cannot use (missing, unreadable, refused for its owner
+  or mode, not TOML, a value it cannot take) it exits 0; `notice` then
+  reads the copy with the default settings and exits 0. So does either one
+  with a command line it does not take. The cause, with the file's path,
+  goes to the system log (facility `auth`) and nothing of it to the
+  person: `pam_exec` hands the service both output streams. A program that
+  cannot be run is not covered: `pam_exec` counts that as a failed command,
+  so the `requisite` line then refuses every login on those services.
 
 Installed into the named PAM service files only, never into a common
 stack: `cron`, `sudo`, `su`, `systemd-user` and the console `login` must

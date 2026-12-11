@@ -66,8 +66,9 @@ futures-util = { version = "0.3", default-features = false }
 p-act = { path = "../p-act", version = "0.0.0", default-features = false, features = ["https-client"] }
 # Pinned like p-act's (`=3.5.2`): the workspace has one version of `ureq`.
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
-# `signal`: an adapter's process group is killed as a whole (SPEC 7.2).
-nix = { version = "0.30", default-features = false, features = ["user", "hostname", "signal"] }
+# `signal`: an adapter's process group is killed as a whole (SPEC 7.2). `syslog`: what a login's `gate` and `notice` tell
+# the administrator (SPEC 8.2).
+nix = { version = "0.30", default-features = false, features = ["user", "hostname", "signal", "syslog"] }
 
 # --- Status sources (SPEC 9): instant queries to Prometheus. HTTP/1 only, no proxy from the environment, no provider of its own:
 # --- the TLS configuration is always place's (`rustls` with `ring`, TLS 1.3 only, one root from a PEM).

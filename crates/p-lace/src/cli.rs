@@ -1007,6 +1007,31 @@ fn actor_of(env: &Env) -> Result<Actor, String> {
     })
 }
 
+/// Whether a command line that does not parse was meant as `host gate` or `host notice`: the first subcommand of
+/// `host` named in it, wherever the options stand.
+fn names_a_logins_check(words: &[OsString]) -> bool {
+    const OF_HOST: [&str; 8] = ["sync", "claim", "unclaim", "notice", "gate", "busy", "install", "uninstall"];
+    words
+        .iter()
+        .skip_while(|w| *w != "host")
+        .find(|w| OF_HOST.iter().any(|c| *w == c))
+        .is_some_and(|w| w == "gate" || w == "notice")
+}
+
+/// Success with nothing to say.
+fn silent() -> Outcome {
+    Outcome { code: 0, stdout: String::new(), stderr: String::new() }
+}
+
+/// The settings `host gate` decides with. Unlike elsewhere a missing file is not the defaults: a host without one has
+/// no sync that keeps its copy, and the gate refuses only when sure.
+fn gate_settings(path: &std::path::Path) -> Result<Config, String> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Err(format!("{}: does not exist", path.display()));
+    }
+    Config::load(path).map_err(|e| e.to_string())
+}
+
 fn error_outcome(format: Format, e: &ApiError) -> Outcome {
     match format {
         Format::Json => Outcome { code: 1, stdout: format!("{}\n", e.to_json()), stderr: String::new() },
@@ -1020,10 +1045,19 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = match Cli::try_parse_from(args) {
+    let words: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let cli = match Cli::try_parse_from(&words) {
         Ok(c) => c,
         Err(e) => {
             let text = e.to_string();
+            // A PAM line that names the gate or the notice with something this program does not take fails no login.
+            if e.use_stderr() && names_a_logins_check(&words) {
+                env.host.tell_admin(&format!(
+                    "place host: the command line of a login's check is not understood, nothing was checked: {}",
+                    text.lines().next().unwrap_or_default()
+                ));
+                return silent();
+            }
             return if e.use_stderr() {
                 Outcome { code: 2, stdout: String::new(), stderr: text }
             } else {
@@ -1035,9 +1069,25 @@ where
     if matches!(cli.command, Command::Serve) {
         return serve(&cli);
     }
-    let config = match Config::load(cli.config.as_deref().unwrap_or_else(|| std::path::Path::new(DEFAULT_PATH))) {
-        Ok(c) => c,
-        Err(e) => return fail(1, &e.to_string()),
+    let path = cli.config.as_deref().unwrap_or_else(|| std::path::Path::new(DEFAULT_PATH));
+    // `gate` and `notice` run inside a login (SPEC 8.2): a settings file they cannot use fails none, and what is wrong goes
+    // to the system log, because `pam_exec` hands both of their output streams to the person.
+    let config = match &cli.command {
+        Command::Host { command: HostCommand::Gate, .. } => match gate_settings(path) {
+            Ok(c) => c,
+            Err(why) => {
+                env.host.tell_admin(&format!("place host gate: the login was let in unchecked: {why}"));
+                return silent();
+            }
+        },
+        Command::Host { command: HostCommand::Notice { .. }, .. } => Config::load(path).unwrap_or_else(|e| {
+            env.host.tell_admin(&format!("place host notice: the default settings are used: {e}"));
+            Config::default()
+        }),
+        _ => match Config::load(path) {
+            Ok(c) => c,
+            Err(e) => return fail(1, &e.to_string()),
+        },
     };
     if let Command::Host { command, state_dir } = cli.command {
         let mut host = env.host.clone();

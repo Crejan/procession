@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use nix::syslog::{Facility, Priority, Severity};
 use serde_json::{Value, json};
 
 use crate::api::{Reply, ReservationRecord};
@@ -719,7 +720,12 @@ pub struct HostEnv {
     pub state_dir: Option<PathBuf>,
     /// The `sudo` program; `None` is `sudo` from the path.
     pub sudo: Option<PathBuf>,
+    /// Where [`HostEnv::tell_admin`] writes; `None` is the system log.
+    pub journal: Option<Journal>,
 }
+
+/// A sink for lines to the host's administrator.
+pub type Journal = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl fmt::Debug for HostEnv {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -734,6 +740,19 @@ impl HostEnv {
         match &self.vars {
             Some(m) => m.get(name).cloned(),
             None => std::env::var(name).ok(),
+        }
+    }
+
+    /// One line for the host's administrator, from a command that a login runs: to the system log (facility `auth`),
+    /// never to standard output or error. Text from outside is escaped. A log that cannot be written fails nothing.
+    pub fn tell_admin(&self, line: &str) {
+        let line = crate::api::shown(line, 600);
+        match &self.journal {
+            Some(sink) => sink(&line),
+            None => {
+                let priority = Priority::new(Severity::LOG_ERR, Facility::LOG_AUTH);
+                let _ = nix::syslog::syslog(priority, line.as_str());
+            }
         }
     }
 
