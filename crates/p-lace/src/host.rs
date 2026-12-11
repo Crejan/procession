@@ -13,6 +13,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
 use p_ermit::text;
@@ -131,6 +132,19 @@ impl NoticeFile {
         }
     }
 
+    /// The `ETag` of the body this file holds ([`NoticeBody::etag`]).
+    pub(crate) fn etag(&self) -> String {
+        NoticeBody {
+            schema_version: self.schema_version,
+            resource: self.resource.clone(),
+            mode: self.mode,
+            exempt_groups: self.exempt_groups.clone(),
+            holders: self.holders.clone(),
+            allowed_logins: self.allowed_logins.clone(),
+        }
+        .etag()
+    }
+
     /// A file that fails this is refused whole (README: a state file of a program's own that fails validation when
     /// read back).
     pub(crate) fn validate(&self) -> std::result::Result<(), &'static str> {
@@ -196,13 +210,21 @@ pub fn read_notice_file(path: &Path) -> std::result::Result<Option<NoticeFile>, 
 /// I/O.
 pub fn write_notice_file(dir: &Path, file: &NoticeFile) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(file).map_err(std::io::Error::other)?;
-    let tmp = dir.join(".reservation.json.tmp");
-    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(&tmp)?;
-    f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
-    f.write_all(&bytes)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, dir.join("reservation.json"))
+    // A name of its own for every write: the sync service and a claim or release on the host write beside each other.
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let nth = WRITES.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".reservation.json.{}.{nth}.tmp", std::process::id()));
+    let written = (|| {
+        let mut f = OpenOptions::new().write(true).create_new(true).mode(0o644).open(&tmp)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, dir.join("reservation.json"))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 // --- the server's read model ---------------------------------------------------------------------------------

@@ -95,10 +95,15 @@ impl Server {
     }
 
     /// Someone reserves through the web.
-    fn reserve(&self, who: &str, resource: &str, purpose: &str) {
+    fn reserve(&self, who: &str, resource: &str, purpose: &str) -> uuid::Uuid {
         let a = Actor::new(who, &["users"], Surface::Web);
         self.state.core.see(who, who, "", &["users".to_owned()], Surface::Web, now()).unwrap();
-        self.state.core.reserve(&a, resource, purpose, None, now()).unwrap();
+        self.state.core.reserve(&a, resource, purpose, None, now()).unwrap().id
+    }
+
+    fn release(&self, who: &str, id: uuid::Uuid) {
+        let a = Actor::new(who, &["users"], Surface::Web);
+        self.state.core.release(&a, id, now()).unwrap();
     }
 }
 
@@ -261,6 +266,44 @@ fn an_answer_that_is_not_this_hosts_notice_is_not_written() {
     let api = Script::new(vec![answer(304, "", None)]);
     let mut st = SyncState { etag: Some("\"x\"".into()), failing: false };
     assert!(matches!(hostcmd::sync_once(&api, d.path(), "ws01", now(), &mut st), Err(SyncError::Invalid(_))));
+}
+
+// The service writes the copy every poll, and `claim` and `unclaim` on the host write it too; nothing locks them out of
+// each other.
+#[test]
+fn writers_of_the_copy_at_the_same_time_publish_whole_files_only() {
+    let d = dir();
+    std::thread::scope(|s| {
+        for (i, holders) in [0usize, 1, 40, 200].into_iter().enumerate() {
+            let d = d.path();
+            s.spawn(move || {
+                let names: Vec<String> = (0..holders).map(|n| format!("u{n}")).collect();
+                let held: Vec<(&str, Option<Timestamp>)> = names.iter().map(|n| (n.as_str(), None)).collect();
+                for round in 0..200 {
+                    fixture(d, Mode::Warn, &held, &[], now());
+                    let seen = read_notice_file(&d.join("reservation.json"));
+                    assert!(matches!(seen, Ok(Some(_))), "writer {i}, round {round}: {seen:?}");
+                }
+            });
+        }
+    });
+    let left: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["reservation.json"], "no temporary file is left");
+}
+
+#[test]
+fn a_tag_never_renews_a_copy_that_another_writer_put_there() {
+    let s = Server::new();
+    let api = s.api(s.token("ws01"));
+    let d = dir();
+    let mut service = SyncState::default();
+    hostcmd::sync_once(&api, d.path(), "ws01", now(), &mut service).unwrap();
+    // a claim on the host writes the copy beside the service; the release comes from elsewhere before the next poll
+    let id = s.reserve("alice", "ws01", "latency tests");
+    hostcmd::sync_once(&api, d.path(), "ws01", at(1), &mut SyncState::default()).unwrap();
+    s.release("alice", id);
+    assert_eq!(hostcmd::sync_once(&api, d.path(), "ws01", at(30), &mut service), Ok(hostcmd::SyncResult::Updated));
+    assert_eq!(read(d.path()).unwrap().holders, vec![], "the release reaches the host");
 }
 
 #[test]

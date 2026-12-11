@@ -294,8 +294,10 @@ pub fn sync_once(
 ) -> Result<SyncResult, SyncError> {
     let path = state_dir.join(STATE_FILE);
     let current = read_notice_file(&path).ok().flatten().filter(|f| f.resource == resource);
-    if current.is_none() {
-        st.etag = None; // the copy is gone (a reboot wipes /run): ask for the whole thing
+    // "Not modified" renews the copy, so ask for it only while the copy is the one the tag is for. A reboot wipes /run,
+    // and a claim or release on this host writes the copy too.
+    if current.as_ref().map(NoticeFile::etag) != st.etag {
+        st.etag = None;
     }
     let route = format!("/api/v1/resources/{resource}/notice");
     let answer = api.request("GET", &route, None, st.etag.as_deref()).map_err(|e| SyncError::Unreachable(e.0))?;

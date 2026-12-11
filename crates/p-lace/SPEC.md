@@ -829,10 +829,11 @@ do on the server. The host pulls, so the server's part is a read model
 `place host sync` runs on the host as a systemd service, polls
 `GET /api/v1/resources/<id>/notice` every `poll` seconds (default 30)
 with its `host:<id>` token from `token_file` (0600 root), sends
-`If-None-Match` with the last ETag, and writes
-`/run/place/reservation.json` atomically (temp file in the same
-directory, `0644 root:root`, rename) with the time of the last successful
-fetch.
+`If-None-Match` with the last ETag while the copy is still the one that
+tag is for, and writes `/run/place/reservation.json` atomically (a temp
+file of its own in the same directory, `0644 root:root`, rename) with
+the time of the last successful fetch. `claim` and `unclaim` on the host
+write the same file, with no lock between them and the service.
 
 Pull, because:
 
