@@ -7,11 +7,13 @@
 //! from any thread, inside another runtime or not.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::pin::Pin;
+use std::os::fd::AsFd;
+use std::pin::{Pin, pin};
 use std::process::Stdio;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use p_lace_adapter::{
@@ -23,6 +25,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::runtime::Runtime;
 use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinHandle;
 
 use crate::config::AdapterConfig;
 
@@ -31,8 +34,11 @@ pub const MAX_STDERR: usize = 64 * 1024;
 /// How long a read waits for `status` calls before it shows `unknown`; the call goes on and a later read has it.
 // ASSUMED (SPEC 7.3 names no limit for a read): a page must not hang as long as an adapter's time limit.
 pub const STATUS_WAIT: Duration = Duration::from_secs(5);
-/// How long pipes that a finished adapter left open are read before its group is killed.
+/// How long a pipe that a finished adapter left open is read before the pipe is cut and the group is killed.
 const PIPE_GRACE: Duration = Duration::from_millis(500);
+/// Most bytes read from a pipe after its cut: more than a pipe holds unless someone with privileges widened it (Linux
+/// `fs.pipe-max-size`), so all that was in it is read, and a writer that goes on does not hold the call.
+const MAX_AT_THE_CUT: usize = 1024 * 1024;
 
 /// How a call ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,9 +166,21 @@ struct Shared {
     status_slots: Semaphore,
     stop: watch::Sender<bool>,
     timer: Timer,
+    /// Where a unit test holds the readers of a call's pipes back: a runtime that runs only when the test says so.
+    #[cfg(test)]
+    readers: Option<tokio::runtime::Handle>,
 }
 
 impl Shared {
+    /// Starts a reader of one of a call's pipes, beside the call.
+    fn start_reader<T: Send + 'static>(&self, reader: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+        #[cfg(test)]
+        if let Some(held) = &self.readers {
+            return held.spawn(reader);
+        }
+        tokio::spawn(reader)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         // Every change of the state is one insert or remove: a panic elsewhere leaves it whole.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -213,6 +231,8 @@ impl Adapters {
                 status_slots: Semaphore::new(parallel),
                 stop: watch::channel(false).0,
                 timer: Timer::default(),
+                #[cfg(test)]
+                readers: None,
             }),
             runtime: OnceLock::new(),
             status_ttl,
@@ -532,26 +552,56 @@ impl Drop for Group {
     }
 }
 
-/// Read to the end, keeping at most `keep` bytes; `over` runs once if there was more.
-async fn drain(from: impl AsyncRead + Unpin, keep: usize, into: Arc<Mutex<(Vec<u8>, bool)>>, over: impl FnOnce()) {
-    let mut from = from;
+/// Keeps what of `bytes` fits in `keep`; whether there was ever more than that.
+fn keep_of(into: &Mutex<(Vec<u8>, bool)>, keep: usize, bytes: &[u8]) -> bool {
+    let mut got = into.lock().unwrap_or_else(PoisonError::into_inner);
+    let room = keep - got.0.len();
+    got.0.extend_from_slice(&bytes[..bytes.len().min(room)]);
+    got.1 |= bytes.len() > room;
+    got.1
+}
+
+/// Read to the end, keeping at most `keep` bytes; `over` runs once if there was more. At the `cut` it waits for nothing
+/// further and takes what the pipe holds, which is everything written before. Whether the pipe ended: if not, a process
+/// still holds it.
+async fn drain(
+    mut from: impl AsyncRead + AsFd + Unpin,
+    keep: usize,
+    into: Arc<Mutex<(Vec<u8>, bool)>>,
+    over: impl FnOnce(),
+    mut cut: watch::Receiver<bool>,
+) -> bool {
     let mut chunk = [0u8; 8192];
     let mut over = Some(over);
-    while let Ok(n) = from.read(&mut chunk).await {
-        if n == 0 {
-            break;
-        }
-        let more = {
-            let mut got = into.lock().unwrap_or_else(PoisonError::into_inner);
-            let room = keep - got.0.len();
-            got.0.extend_from_slice(&chunk[..n.min(room)]);
-            got.1 |= n > room;
-            got.1
-        };
-        if more && let Some(f) = over.take() {
-            f();
+    loop {
+        tokio::select! {
+            biased;
+            _ = cut.changed() => break,
+            read = from.read(&mut chunk) => match read {
+                Ok(0) | Err(_) => return true,
+                Ok(n) => {
+                    if keep_of(&into, keep, &chunk[..n]) && let Some(f) = over.take() {
+                        f();
+                    }
+                }
+            },
         }
     }
+    // From the descriptor itself, which does not block: what the pipe holds does not depend on what the runtime has
+    // noticed of it so far.
+    let mut left = MAX_AT_THE_CUT;
+    while left > 0 {
+        match nix::unistd::read(from.as_fd(), &mut chunk) {
+            Ok(0) => return true,
+            Ok(n) => {
+                keep_of(&into, keep, &chunk[..n]);
+                left = left.saturating_sub(n);
+            }
+            Err(Errno::EINTR) => {}
+            Err(_) => break,
+        }
+    }
+    false
 }
 
 fn taken(b: &Mutex<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
@@ -592,39 +642,24 @@ async fn run(shared: &Shared, definition: &Definition, call: &Call) -> Ran {
     });
     let out = Arc::new(Mutex::new((Vec::new(), false)));
     let err = Arc::new(Mutex::new((Vec::new(), false)));
-    let mut read_out = tokio::spawn(drain(stdout, MAX_STDOUT, Arc::clone(&out), move || {
+    let (cut, at_the_cut) = watch::channel(false);
+    let over = move || {
         if let Some(leader) = leader {
             let _ = killpg(leader, Signal::SIGKILL);
         }
-    }));
-    let mut read_err = tokio::spawn(drain(stderr, MAX_STDERR, Arc::clone(&err), || {}));
-    let to_the_end = async {
-        let status = child.wait().await;
-        let both = async {
-            let _ = (&mut read_out).await;
-            let _ = (&mut read_err).await;
-        };
-        // What the adapter left behind holds a pipe open: the group goes, and the answer is what was written.
-        tokio::select! {
-            biased;
-            () = both => {}
-            () = (shared.timer.0)(PIPE_GRACE) => group.kill(),
-        }
-        status
     };
+    let read_out = shared.start_reader(drain(stdout, MAX_STDOUT, Arc::clone(&out), over, at_the_cut.clone()));
+    let read_err = shared.start_reader(drain(stderr, MAX_STDERR, Arc::clone(&err), || {}, at_the_cut));
+    // The time limit and a stop are for the process: once it has ended, what is left is only to read what it wrote.
     let ended = tokio::select! {
         biased;
-        status = to_the_end => Some(Ok(status)),
+        status = child.wait() => Some(Ok(status)),
         () = (shared.timer.0)(definition.timeout) => Some(Err(())),
         _ = stop.changed() => None,
     };
     writer.abort();
     let status = match ended {
-        Some(Ok(Ok(status))) => {
-            // It ended by itself and was waited for: its group id is no longer this call's to signal.
-            group.0 = None;
-            Ok(status)
-        }
+        Some(Ok(Ok(status))) => Ok(status),
         Some(Ok(Err(e))) => Err(format!("cannot be waited for: {}", e.kind())),
         Some(Err(())) => Err("the time limit".to_owned()),
         None => Err("the server stops".to_owned()),
@@ -632,10 +667,24 @@ async fn run(shared: &Shared, definition: &Definition, call: &Call) -> Ran {
     if status.is_err() {
         group.kill();
         let _ = child.wait().await;
-        group.0 = None;
     }
-    read_out.abort();
-    read_err.abort();
+    // The process is gone: all it wrote is read or in the pipes. One it left behind may hold a pipe open and has the
+    // grace to close it; at the cut the readers still take all the pipes hold, however late they get to run.
+    let mut both = pin!(async { tokio::join!(read_out, read_err) });
+    let closed = tokio::select! {
+        biased;
+        closed = &mut both => closed,
+        () = (shared.timer.0)(PIPE_GRACE) => {
+            cut.send_replace(true);
+            both.await
+        }
+    };
+    // A pipe is still held: what holds it goes with the group, and what it writes from here on is no part of the answer.
+    if !matches!(closed, (Ok(true), Ok(true))) {
+        group.kill();
+    }
+    // The leader was waited for: its group id is no longer this call's to signal.
+    group.0 = None;
     let (stdout, too_much) = taken(&out);
     let (stderr, _) = taken(&err);
     let stderr = p_ermit::text::escape_bytes(&stderr).text;
@@ -657,4 +706,86 @@ async fn run(shared: &Shared, definition: &Definition, call: &Call) -> Ran {
         },
     };
     Ran { outcome, stderr }
+}
+
+#[cfg(test)]
+#[path = "../tests/guard/mod.rs"]
+mod guard;
+
+#[cfg(test)]
+mod tests {
+    use std::task::Poll;
+
+    use tokio::sync::Notify;
+
+    use super::guard::{HANG_GUARD, awaited};
+    use super::*;
+
+    /// One call on a machine so busy that the readers of its pipes do not run until the adapter is gone, the grace for
+    /// its pipes has passed and its time limit too.
+    fn call_with_the_readers_held_back(definition: Definition) -> Ran {
+        let runtime = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (calls, readers) = (runtime(), runtime());
+        let (grace, limit) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let timer = {
+            let (grace, limit) = (Arc::clone(&grace), Arc::clone(&limit));
+            Timer::new(move |wait| {
+                if wait == PIPE_GRACE {
+                    grace.notify_one();
+                    Box::pin(std::future::ready(()))
+                } else {
+                    let limit = Arc::clone(&limit);
+                    Box::pin(async move { limit.notified().await })
+                }
+            })
+        };
+        let mut adapters = Adapters::with(BTreeMap::new(), 1, 1, Duration::ZERO);
+        let shared = Arc::get_mut(&mut adapters.shared).unwrap();
+        shared.timer = timer;
+        shared.readers = Some(readers.handle().clone());
+        let call = Call::Describe { config: Map::new() };
+        let mut ran = pin!(run(&adapters.shared, &definition, &call));
+        let early = calls.block_on(async {
+            tokio::select! {
+                biased;
+                ran = &mut ran => Some(ran),
+                () = grace.notified() => None,
+            }
+        });
+        if let Some(ran) = early {
+            return ran;
+        }
+        limit.notify_one();
+        let once = calls.block_on(std::future::poll_fn(|cx| Poll::Ready(ran.as_mut().poll(cx))));
+        match once {
+            Poll::Ready(ran) => ran,
+            Poll::Pending => readers.block_on(ran),
+        }
+    }
+
+    #[test]
+    fn an_adapters_answer_written_before_its_exit_is_read_whole_however_busy_the_machine() {
+        // Small enough for any pipe, so the adapter ends although nothing reads yet.
+        let answers = "printf '%032d' 7; printf why >&2";
+        // The second also leaves a process behind that holds both pipes, and `alive`, which ends when it is gone.
+        let leaves = format!("exec 3>\"$0\"; sleep 600 & exec 3>&-; {answers}");
+        for (left_behind, script) in [(false, answers), (true, leaves.as_str())] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let alive = dir.path().join("alive");
+            assert!(std::process::Command::new("mkfifo").arg(&alive).status().unwrap().success());
+            let gone = left_behind.then(|| {
+                let alive = alive.clone();
+                std::thread::spawn(move || std::fs::read(alive).unwrap())
+            });
+            let script = format!("ulimit -t 20; ulimit -f 4096; {script}");
+            let command = ["/bin/sh", "-c", &script, alive.to_str().unwrap()].map(str::to_owned).to_vec();
+            let definition = Definition { command, timeout: HANG_GUARD, config: Map::new() };
+            let ran = awaited("the call ends", move || call_with_the_readers_held_back(definition));
+            assert_eq!(ran.outcome, Outcome::Done(format!("{:032}", 7).into_bytes()), "left behind: {left_behind}");
+            assert_eq!(ran.stderr, "why", "left behind: {left_behind}");
+            if let Some(gone) = gone {
+                awaited("the process left behind goes with the group", move || gone.join().unwrap());
+            }
+        }
+    }
 }

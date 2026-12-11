@@ -528,7 +528,10 @@ every input carries `config`: the other keys of the adapter's
 configuration table. Process handling with `tokio::process` (own process
 group, killed with the group at the time limit, `kill_on_drop`); stdout
 limited to 1 MiB, stderr kept (64 KiB) for the log and for a row that waits
-or differs (7.3).
+or differs (7.3). The time limit is for the process: what it wrote before it
+ended is read whole, however late the core gets to it. A process it left
+behind that holds one of these pipes open has 500 ms to close it; then the
+group is killed, and what is written after that is no part of the answer.
 
 | Verb | stdin | stdout |
 |---|---|---|
