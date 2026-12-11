@@ -614,6 +614,97 @@ fn cancel_on_a_live_connection_is_sent_and_the_connection_closed() {
     assert_eq!(rig.broker.count_soon("cancel", 1), 1);
 }
 
+/// A wire that counts its writes that failed: the proof that a test reached the state it is about.
+struct Counted(UnixStream, Arc<std::sync::atomic::AtomicUsize>);
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for Counted {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf).inspect_err(|_| {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl crate::broker_tls::Wire for Counted {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.0.set_write_timeout(timeout)
+    }
+}
+
+#[test]
+fn a_line_the_broker_sent_before_it_closed_is_acted_on_whatever_the_link_was_about_to_write() {
+    const REFUSAL: &str = "\"result\":\"refused\",\"by\":\"broker\",\"reason\":\"too-many-waiting\"";
+    // The link reads its clock just before the submit goes out (reading 1) and again before it decides on a ping
+    // (reading 2). One of the two is held until the broker has said its line and closed, so the write after it fails.
+    // `code` is the `error` the broker says; with none it refuses the request, which it can only after the submit.
+    for (reading, code, told, exact) in [
+        (1, Some("busy"), "refused/try-later", "broker-busy"),
+        (2, None, "refused/try-later", "broker:too-many-waiting"),
+        (2, Some("busy"), "refused/try-later", "broker-busy"),
+        (2, Some("superseded"), "unavailable", "no-route:broker-error-superseded"),
+    ] {
+        let (closed, wait) = std::sync::mpsc::channel();
+        let rig = BrokerRig::new(|_| {
+            move |conn: &mut Conn| {
+                // A second submit of the same bytes would find a broker that now says something else.
+                if conn.index > 0 {
+                    let submit = conn.submit();
+                    say(conn, &raw(&submit, DECLINED));
+                    conn.until_closed();
+                    return;
+                }
+                let submit = (reading == 2).then(|| conn.submit());
+                match code {
+                    Some(code) => say(conn, &error(code)),
+                    None => say(conn, &raw(&submit.expect("a submit to refuse"), REFUSAL)),
+                }
+                conn.close();
+                closed.send(()).unwrap();
+            }
+        });
+        let (from, times, wait) = (Ticks::new().from, documented(), Mutex::new(wait));
+        let readings = std::sync::atomic::AtomicUsize::new(0);
+        let clock = move || {
+            let n = readings.fetch_add(1, Ordering::SeqCst);
+            if n == reading {
+                recv("the broker has closed", &wait.lock().unwrap());
+            }
+            if n >= 2 { from + times.ping } else { from }
+        };
+        let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (socket, count) = (rig.broker.socket().to_path_buf(), failed.clone());
+        let connector = Box::new(move || {
+            UnixStream::connect(&socket)
+                .map(|s| Box::new(Counted(s, count.clone())) as Box<dyn crate::broker_tls::Wire>)
+        });
+        let Approver::Broker(settled) = rig.settings.approver() else { panic!("broker") };
+        let link = BrokerLink::with_connector(settled, connector, times).unwrap().with_monotonic(clock);
+        let BrokerRig { keys, pki, broker, service, log, settings } = rig;
+        let service = service.with_broker_link(link);
+        let rig = BrokerRig { keys, pki, broker, service, log, settings };
+        let (outcome, line) = rig.run(30);
+        let case = format!("reading {reading}, {code:?}");
+        let said = outcome.reason().map_or_else(|| outcome.word().to_string(), |r| format!("{}/{r}", outcome.word()));
+        assert_eq!((said.as_str(), rig.broker.connections()), (told, 1), "{case}: {line}");
+        assert!(exact_is(&line, exact), "{case}: {line}");
+        assert!(failed.load(Ordering::SeqCst) > 0, "{case}: no write failed, so nothing was shown");
+    }
+}
+
 #[test]
 fn a_broker_that_cannot_be_reached_is_tried_for_the_window_and_then_unavailable_with_the_reason() {
     // Every attempt to connect takes four seconds of the link's clock and fails: the third ends past the ten of the

@@ -456,6 +456,30 @@ mod tests {
     }
 
     #[test]
+    fn what_the_broker_said_of_an_entry_before_it_closed_is_read_though_the_entry_could_not_be_written() {
+        let (closed, wait) = std::sync::mpsc::channel();
+        let broker = ScriptedBroker::start(move |conn: &mut Conn| {
+            conn.send(&EntryAnswer::Error(ErrorCode::Busy).encode().unwrap());
+            conn.close();
+            closed.send(()).unwrap();
+        });
+        let bench = Bench::new(broker.root_pem());
+        let mut sender = bench.sender(broker.connector());
+        // The link reads its clock just before the entry goes out: held there until the broker has closed.
+        let (still, wait) = (std::time::Instant::now(), Mutex::new(wait));
+        let held = std::sync::atomic::AtomicBool::new(false);
+        sender.link = sender.link.with_monotonic(move || {
+            if !held.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                crate::testing::recv("the broker has closed", &wait.lock().unwrap());
+            }
+            still
+        });
+        sender.step(at(0));
+        let said = bench.said();
+        assert!(said.iter().any(|line| line.ends_with("the broker ended the connection: busy")), "{said:?}");
+    }
+
+    #[test]
     fn both_settings_or_neither_and_a_url_agents_can_reach() {
         let path = Path::new("/etc/ssh/host-cert.pub");
         let url = "https://a.example:8444/mcp";

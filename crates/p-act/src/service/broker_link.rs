@@ -23,6 +23,8 @@
 //!   `result` this program does not know is no answer: no `ack`, and it goes on waiting (3.6).
 //! - After any answer it knows for its hash (approved, declined, refused, expired) it sends `ack`, best effort, **before**
 //!   anything is verified; a failed `ack` changes nothing.
+//! - A write that fails (a `submit`, a `ping`, an entry) decides nothing yet: what the broker sent before it closed is read
+//!   and acted on by the rules above, and only where nothing more comes is the connection lost.
 //!
 //! What an answer means to the call (the approval, the clearance) is the core's to verify, not this module's.
 
@@ -206,16 +208,17 @@ impl BrokerLink {
         let mut conn = TlsLines::connect(self.config.clone(), &self.name, wire, self.timing.io)
             .map_err(|e| format!("tls:{}", tls_words(&e)))?;
         let line = message.encode().map_err(|e| e.to_string())?;
-        conn.write_line(&line, self.timing.io).map_err(|e| word("send", &e))?;
         let until = (self.mono)() + ENTRY_WITHIN;
+        let unsent = conn.write_line(&line, self.timing.io).err().map(|e| word("send", &e));
         while (self.mono)() < until {
             match conn.read_line(self.timing.tick) {
                 Ok(Some(line)) => return EntryAnswer::parse(&line).map_err(|_| "answer:not-understood".into()),
-                Ok(None) => {}
-                Err(e) => return Err(word("answer", &e)),
+                Ok(None) if unsent.is_none() => {}
+                Ok(None) => break,
+                Err(e) => return Err(unsent.unwrap_or_else(|| word("answer", &e))),
             }
         }
-        Err("answer:none".into())
+        Err(unsent.unwrap_or_else(|| "answer:none".into()))
     }
 
     /// The pause before a new attempt, looking at the deadline and the cancel each tick.
@@ -259,9 +262,10 @@ impl BrokerLink {
         };
         // The silence and the first ping count from before the submit is on its way, never from after the broker has it.
         let submitted_at = (self.mono)();
-        if let Err(e) = write(&mut conn, &FromService::Exchange(Box::new(Message::Submit(submit.clone())))) {
-            return again(format!("submit:{}", e.kind()), false);
-        }
+        let submit_line = FromService::Exchange(Box::new(Message::Submit(submit.clone())));
+        // Why a write failed, if one did: it ends the connection only once no more of what the broker sent comes.
+        let mut failed = write(&mut conn, &submit_line).err().map(|e| format!("submit:{}", e.kind()));
+        let sent = failed.is_none();
         let (mut last_ping, mut last_heard) = (submitted_at, submitted_at);
         loop {
             if now() >= deadline.unix() {
@@ -272,22 +276,25 @@ impl BrokerLink {
                 return Attempt::Over(Waited::Cancelled);
             }
             let at = (self.mono)();
-            if at.saturating_duration_since(last_heard) >= self.timing.silence {
-                return again("silence".into(), true);
-            }
-            if at.saturating_duration_since(last_ping) >= self.timing.ping {
-                if let Err(e) = write(&mut conn, &FromService::Ping) {
-                    return again(format!("ping:{}", e.kind()), true);
+            if failed.is_none() {
+                if at.saturating_duration_since(last_heard) >= self.timing.silence {
+                    return again("silence".into(), true);
                 }
-                last_ping = at;
+                if at.saturating_duration_since(last_ping) >= self.timing.ping {
+                    failed = write(&mut conn, &FromService::Ping).err().map(|e| format!("ping:{}", e.kind()));
+                    last_ping = at;
+                }
             }
             let line = match conn.read_line(self.timing.tick) {
                 Ok(Some(line)) => line,
-                Ok(None) => continue,
+                Ok(None) => match failed {
+                    Some(why) => return again(why, sent),
+                    None => continue,
+                },
                 Err(e) if e.get_ref().is_some_and(|inner| inner.is::<LineTooLong>()) => {
                     return refuse_line(&mut conn, &write);
                 }
-                Err(e) => return again(format!("lost:{}", e.kind()), true),
+                Err(e) => return again(failed.unwrap_or_else(|| format!("lost:{}", e.kind())), sent),
             };
             last_heard = (self.mono)();
             let message = match ToService::parse(&line, POLICY) {
@@ -318,11 +325,11 @@ impl BrokerLink {
                     Message::Answer(_) | Message::Cancel(_) => note("a message for a request not held: ignored"),
                     Message::Error(ErrorMessage { error }) => {
                         return match error {
-                            ErrorCode::Timeout => again("broker-timeout".into(), true),
+                            ErrorCode::Timeout => again("broker-timeout".into(), sent),
                             ErrorCode::Busy if first_attempt => {
                                 Attempt::Over(Waited::Ended(Told::Refused(Why::TryLater), "broker-busy".into()))
                             }
-                            ErrorCode::Busy => again("broker-busy".into(), true),
+                            ErrorCode::Busy => again("broker-busy".into(), sent),
                             ErrorCode::Superseded => {
                                 note("the broker says these bytes were submitted by someone else: superseded");
                                 Attempt::Over(Waited::Ended(

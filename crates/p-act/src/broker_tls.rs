@@ -151,7 +151,7 @@ impl<W: Wire> TlsLines<W> {
     }
 
     /// The next line without its `\n`, waiting at most about `wait` for it: `Ok(None)` if there is none yet (what has
-    /// arrived of a line stays for the next call).
+    /// arrived of a line stays for the next call). What arrived is given also after a write of ours has failed.
     ///
     /// # Errors
     /// The peer closed (`UnexpectedEof`), the connection broke, or a line is longer than the bound.
@@ -165,12 +165,33 @@ impl<W: Wire> TlsLines<W> {
             // If the timeout cannot be set because the peer has gone, the read below shows it.
             let _ = self.stream.sock.set_read_timeout(Some(wait.max(Duration::from_millis(1))));
             let mut chunk = [0_u8; 8192];
-            match self.stream.read(&mut chunk) {
+            match self.read_plain(&mut chunk) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(n) => self.lines.push(&chunk[..n]),
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(None),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// As the stream's own read, except that no failed write hides what arrived: `StreamOwned` first writes what is still
+    /// queued and reads nothing if that fails, so what the peer sent before it closed would be lost behind our write.
+    fn read_plain(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let StreamOwned { conn, sock } = &mut self.stream;
+        loop {
+            match conn.reader().read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                read => return read,
+            }
+            // What is queued (rustls's own, or what a failed write left): tried, never required.
+            if conn.wants_write() {
+                let _ = conn.write_tls(sock);
+            }
+            conn.read_tls(sock)?;
+            if let Err(e) = conn.process_new_packets() {
+                let _ = conn.write_tls(sock); // the alert
+                return Err(io::Error::new(io::ErrorKind::InvalidData, e));
             }
         }
     }

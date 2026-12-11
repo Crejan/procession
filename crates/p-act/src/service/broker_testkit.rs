@@ -200,6 +200,11 @@ impl Conn {
         let _ = self.tls.flush();
     }
 
+    /// Closes the connection under the service: what was sent stays to be read, and the service's next write fails.
+    pub fn close(&mut self) {
+        let _ = self.tls.sock.shutdown(std::net::Shutdown::Both);
+    }
+
     /// Answers every `ping` with a `pong` until the service closes the connection.
     ///
     /// # Panics
