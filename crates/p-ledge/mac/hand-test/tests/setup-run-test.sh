@@ -79,12 +79,15 @@ case "$1" in
     # "$STUBS/other-key" makes it name another key than the one the holder lists.
     named=AAAAbound
     [ ! -e "$STUBS/other-key" ] || named=AAAAother
+    # The signer's files there already are older than this request, and what the signer saves from now on is newer: the
+    # times are set, not waited for.
+    for f in "$HOME"/Downloads/*.vpn; do [ ! -e "$f" ] || touch -t 200001010000 "$f"; done
     (umask 077; perl -MJSON::PP -MMIME::Base64 -e '
        my %doc = (person => $ARGV[0]);
        $doc{backup_key} = "ecdsa-sha2-nistp256 $ARGV[2]" if $ARGV[1];
        print encode_json({ doc => encode_base64(encode_json(\%doc), "") });' \
        "$person" "$(of backup_login)" "$named" > "$dir/$person-$site.enrolment")
-    sleep 1
+    touch -t 200101010000 "$dir/$person-$site.enrolment"
     case "$dir" in
       */second)
         echo "pledge: the keys of $person are there already, and the request names the four keys there are."

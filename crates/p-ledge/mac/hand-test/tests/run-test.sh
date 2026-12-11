@@ -174,13 +174,24 @@ chmod +x "$SYS/usr/local/bin/pledge"
 RUN=$TREE/mac/hand-test/run.sh
 RECORDS=$T/home/procession-archives/hand-checks
 STATE=$RECORDS/installed-approval.state
+# The test's calendar: a record's name holds the second it was begun in. Each look at it is one second later, so no two
+# runs share a record.
+cat > "$T/stubs/date" <<STUB
+#!/bin/sh
+if [ "\$*" = "-u +%Y%m%dT%H%M%SZ" ]; then
+  n=\$((\$(cat "$T/calendar" 2> /dev/null || echo 0) + 1)); echo "\$n" > "$T/calendar"
+  printf '20261211T%06dZ\\n' "\$n"
+else
+  exec /bin/date "\$@"
+fi
+STUB
+chmod +x "$T/stubs/date"
 # go ARGS: a fresh holder with one key of the person's own, and a person who answers y to everything.
 fresh() {
   rm -f "${F:?}"/*
   echo "confirmed SHA256:the+persons/own" > "$F/holder"
 }
 go() {
-  sleep 1
   n=0; : > "$T/answers"; while [ "$n" -lt 60 ]; do echo y >> "$T/answers"; n=$((n + 1)); done
   HOME=$T/home TMPDIR=$T/tmp SSH_CONNECTION='' PATH="$T/stubs:$PATH" sh "$RUN" "$@" > "$T/out" 2>&1 < /dev/null
 }

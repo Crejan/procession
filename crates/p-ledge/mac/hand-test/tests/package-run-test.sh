@@ -271,10 +271,21 @@ echo > "$T/return"
 # For preserve's app: the return, then what the person says of the Setup pane. A whole run reads it too.
 printf '\ny\n' > "$T/sees"
 printf '\npledge is not running.\n' > "$T/sees-other"
+# The test's calendar: a record's name holds the second it was begun in. Each look at it is one second later, so no two
+# runs share a record.
+cat > "$T/stubs/date" <<STUB
+#!/bin/sh
+if [ "\$*" = "-u +%Y%m%dT%H%M%SZ" ]; then
+  n=\$((\$(cat "$T/calendar" 2> /dev/null || echo 0) + 1)); echo "\$n" > "$T/calendar"
+  printf '20261211T%06dZ\\n' "\$n"
+else
+  exec /bin/date "\$@"
+fi
+STUB
+chmod +x "$T/stubs/date"
 # go ARGUMENTS...: one run, under limits of the kernel; the person's return is on its input, unless $IN says otherwise.
 go() {
   rm -f "$F/sudo.log" "$F/forgot" "$F/dropped" "$F/instant"
-  sleep 1
   ( ulimit -t 60; ulimit -f 20000
     HOME=$T/home TMPDIR=$T PATH="$T/stubs:$PATH" sh "$RUN" "$@" ) > "$T/out" 2>&1 < "${IN:-$T/return}"
 }

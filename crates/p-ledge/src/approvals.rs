@@ -259,6 +259,12 @@ impl Approvals {
         self.inflight.lock().ok()?.get(hash).map(|entry| entry.responders.len())
     }
 
+    /// How many services' entries the open request `hash` is to be judged after; `None` if pledge does not hold it.
+    #[cfg(test)]
+    pub(crate) fn judged_after(&self, hash: &str) -> Option<u64> {
+        self.inflight.lock().ok()?.get(hash).map(|entry| entry.entries.load(Ordering::SeqCst))
+    }
+
     /// How many submitters wait for the request `hash` to close; `None` if pledge does not hold it.
     #[cfg(test)]
     pub(crate) fn late(&self, hash: &str) -> Option<usize> {

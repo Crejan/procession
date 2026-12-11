@@ -733,6 +733,9 @@ fn a_request_submitted_again_while_it_waits_is_judged_after_what_came_before_tha
     // The thread has taken out the first alone: the second is through some time after it.
     carry(&mut w, &second);
     submit(&mut w, &request, &sig);
+    // The request carries the later mark before anything is verified.
+    let hash = request.hash().to_string();
+    crate::approvals_tests::settle(|| w.lab.rig.shared.approvals.judged_after(&hash) == Some(2));
     gate.open();
     let answer = answered(&w);
     approval(&answer);
