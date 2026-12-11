@@ -172,13 +172,20 @@ timeout_line() { grep "^$TIMEOUT_MARK " "$1" 2>/dev/null | head -n 1; }
 
 # run_limited SECONDS COMMAND...: the command in the background, waited for. Past SECONDS it gets TERM, and KILL 10 s later.
 # Returns the command's exit code, or 124 if it was stopped. While it runs, CHILD is its pid and WATCH the watchdog's, so
-# that a trap can end both. The watchdog looks once a second and ends by itself within a second of the command; it is never
-# killed (a kill can come before it is ready), and its output goes nowhere, so that it holds no pipe of the caller open.
+# that a trap can end both. A script's trap for INT, TERM and HUP calls `signalled STATUS`: a signal that comes while the
+# child is started waits until CHILD records it. The watchdog looks once a second and ends by itself within a second of the
+# command; it is never killed (a kill can come before it is ready), and its output goes nowhere, so that it holds no pipe of
+# the caller open.
+STARTING='' HELD=''
+signalled() { if [ -n "$STARTING" ]; then HELD=$1; else exit "$1"; fi; }
 run_limited() {
   rl_limit=$1; shift
   rl_start=$(date +%s)
+  STARTING=1
   "$@" 3>&- 4>&- &
   CHILD=$!
+  STARTING=
+  [ -z "$HELD" ] || exit "$HELD"
   (
     n=0
     while [ "$n" -lt "$rl_limit" ]; do sleep 1; kill -0 "$CHILD" 2>/dev/null || exit 0; n=$((n + 1)); done

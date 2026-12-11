@@ -711,6 +711,27 @@ same "exit code 0" "$RC" 0
 has "warm: the interrupted run left the cache usable" "$OUTDIR/RESULT.txt" "build cache:   $CACHE2, warm"
 SHARED=
 
+echo "== a TERM between the start of a child and its record"
+# The moment is set up with bash, which run.sh runs under here: its DEBUG trap sends run.sh the TERM before the command that
+# records the child of the step clippy.
+W=$T/moment; mkdir -p "$W/state" && mkfifo "$W/held" || exit 2
+cat > "$W/bash-env" <<'HOOK'
+unset BASH_ENV
+set -T
+trap 'if [ "$BASH_COMMAND" = "CHILD=\$!" ]; then case " $* " in *" clippy "*) trap - DEBUG; echo "$!" > "$FAKE_STATE/child.pid"; kill -TERM $$ ;; esac; fi' DEBUG
+HOOK
+# Everything the run starts holds descriptor 9, a pipe: its reader comes to its end only once all of that has ended.
+( time_limit "$HANG_GUARD" cat "$W/held" > /dev/null && : > "$W/all-gone" ) &
+READER=$!
+time_limit "$HANG_GUARD" env BASH_ENV="$W/bash-env" FAKE_STATE="$W/state" FAKE_HANG=clippy CONTAINER_BIN="$BIN/container-stand-in" \
+  CI_LINUX_DF="$BIN/df-stand-in" CI_LINUX_STATE="$W/home" bash "$CI/run.sh" --cpus 4 --out "$W/out" "$REPO" > "$W/screen" 2>&1 9> "$W/held"
+MOMENT_RC=$?
+wait "$READER"
+holds "the TERM came between the start of the child and its record" [ -s "$W/state/child.pid" ]
+same "the run ends with 143" "$MOMENT_RC" 143
+if [ -e "$W/all-gone" ]; then ok "a TERM between the start of a child and its record leaves no child"
+else bad "a TERM between the start of a child and its record left the child running"; kill "$(cat "$W/state/child.pid")"; fi
+
 mkdir "$T/kept"; SHARED=$T/kept
 drive "--keep" -- --keep "$REPO"
 same "exit code 0" "$RC" 0

@@ -209,6 +209,7 @@ watch() {
   out=$WORK/$name.out
   : > "$out"
   WHY=''
+  PID=starting  # an interrupt before PID is recorded only sets INTR, as one during the run does
   "$@" < /dev/null > "$out" 2>&1 &
   PID=$!
   start=$(now) last=$start size=0 shown=$start
@@ -222,6 +223,7 @@ watch() {
     if [ $((t - start)) -ge "$limit" ]; then WHY="took longer than $limit s"; break; fi
     if [ $((t - shown)) -ge 30 ]; then shown=$t; printf '  ... %s s, %s bytes of output\n' "$((t - start))" "$size"; fi
   done
+  [ "$INTR" = 0 ] || WHY=${WHY:-interrupted}  # also where CMD ended before the loop looked
   [ -z "$WHY" ] || end_tree "$PID"
   wait "$PID" 2> /dev/null
   RC=$?

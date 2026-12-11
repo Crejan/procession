@@ -26,10 +26,14 @@ time_limit() {
   perl -e '
     use POSIX ();
     my $seconds = shift @ARGV;
+    # Held back until the handlers know the child: a signal in between would end this process and leave the group running.
+    my $held = POSIX::SigSet->new(POSIX::SIGINT(), POSIX::SIGTERM(), POSIX::SIGHUP());
+    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
     my $pid = fork;
     defined $pid or die "time_limit: fork: $!\n";
     if (!$pid) {
       setpgrp(0, 0);
+      POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), $held);
       exec { $ARGV[0] } @ARGV;
       print STDERR "time_limit: $ARGV[0]: $!\n";
       POSIX::_exit(127);
@@ -38,6 +42,7 @@ time_limit() {
     my $over = 0;
     $SIG{ALRM} = sub { kill($over ? "KILL" : "TERM", -$pid); $over = 1; alarm 5 };
     for my $name (qw(INT TERM HUP)) { $SIG{$name} = sub { kill($name, -$pid) } }
+    POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), $held);
     alarm $seconds;
     waitpid($pid, 0) == $pid or die "time_limit: wait: $!\n";
     my $status = $?;

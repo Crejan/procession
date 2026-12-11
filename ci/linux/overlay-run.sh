@@ -525,9 +525,12 @@ cleanup() {
   RUNS=
 }
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# A signal that comes while start_root starts its process waits until CHILDREN records it, so that cleanup ends it.
+STARTING='' HELD=''
+signalled() { if [ -n "$STARTING" ]; then HELD=$1; else exit "$1"; fi; }
+trap 'signalled 129' HUP
+trap 'signalled 130' INT
+trap 'signalled 143' TERM
 
 # The load: a runner whose neighbours take its time. LOAD busy loops on every CPU of the runs, which the scheduler then shares
 # between them and the tests, and a writer that has 64 MiB written through to the disk of STATE about once a second. Each of
@@ -570,11 +573,14 @@ new_run() {
 # start_root LIMIT CPULIST LOG MODE BASE FIRST COUNT TOTAL: the root of RUN, in the background; its process is CHILD.
 start_root() {
   hosthex=$(printf '%s' "$RUN" | cksum | awk '{ printf "%012x", $1 }')
+  STARTING=1
   timeout -k 30 "$1" unshare --user --map-user=1000 --map-group=1000 --keep-caps --mount --net --pid --fork --kill-child \
     --uts --ipc --mount-proc sh "$SELF" --ns "$RUN" "$HOME" "$2" "$hosthex" "$RESTIC" "$SELF" "$4" "$5" "$6" "$7" "$8" "$STEPLIMIT" \
     < /dev/null >> "$3" 2>&1 &
   CHILD=$!
   CHILDREN="$CHILDREN $CHILD"
+  STARTING=
+  [ -z "$HELD" ] || exit "$HELD"
 }
 
 {

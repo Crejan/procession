@@ -321,9 +321,9 @@ on_exit() {
 }
 exec 3>&1 4>&2
 trap on_exit EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+trap 'signalled 130' INT
+trap 'signalled 143' TERM
+trap 'signalled 129' HUP
 
 # The lock comes first: a run that would wait for another one stops before it makes anything.
 if [ "$CACHE_MODE" = cached ]; then
