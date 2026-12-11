@@ -598,8 +598,10 @@ read the test, or hold up one side of it on purpose. Nor does it show what is li
 shows: docker's limits, the runner's kernel and disk.
 
 The full sweep keeps its one run on 4 CPUs; the repeats are not part of it (they are the step before a candidate, not before
-every rollout), and not part of the landing check. On a red repeat the test is mended by its cause: a wait follows the event
-it waits for, and a longer limit is only for what no event can say.
+every rollout), and not part of the landing check. On a red repeat the test is mended by its cause, never by a longer
+limit: [a test waits for an event or moves its own clock](../../doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md).
+`--candidate` also runs `ci/sweep/waits.py --candidate` on the commit before anything is built, and is red where a wait
+is unlisted or a file is still to be mended.
 
 ### What this run shows, and what only GitHub's runner shows
 

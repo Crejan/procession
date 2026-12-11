@@ -2,7 +2,8 @@
 # Sweep of the checkout this script lies in. One line `<step> exit N` per step, full logs under $TMPDIR/sweep (without
 # TMPDIR: a new directory /tmp/sweep.*, named at the start), exit 1 if any step failed.
 #
-#   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, one test
+#   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, the check
+#                                          of how tests wait (the step waits), one test
 #                                          round over the workspace, the p-reserve engine tests, the checks of mac/apps,
 #                                          clippy and the clippy sets below, the Linux check, the release's test part
 #                                          on an overlay root as a fresh account (overlay-run), ci/linux's tests, the
@@ -10,10 +11,15 @@
 #                                          Linux, p-robe's run against the real broker. On a Mac the hand session at a
 #                                          release candidate runs it, last and with nobody (ci/hand-test/session.sh,
 #                                          which reads the line each step prints here)
-#   sh ci/sweep/sweep.sh --since <commit>  the landing check: the format check and a workspace build, then tests, clippy
+#   sh ci/sweep/sweep.sh --since <commit>  the landing check: the step waits, whatever changed, the format check and a
+#                                          workspace build, then tests, clippy
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
 #                                          docslint alone when only documentation changed
+#
+# The step waits is ci/sweep/waits.py: every real-time wait in test code and test scripts is the hang guard or is named in
+# ci/sweep/waits.list (doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md). It reads files only (python3, a few
+# seconds). The script's head says what it cannot see.
 #
 # The step probe-broker (p-robe's tests/stage2_broker.rs; Linux only; with --since where p-robe changed) runs the real
 # `page`, `pledge serve` and `pact` against probe's service over TCP and TLS: an approved and a declined call, and a
@@ -38,6 +44,7 @@
 # The shell tests, none of them a cargo step. A changed `.md` file runs none of them.
 #   ci-linux-tests       ci/linux/tests/run-tests.sh, where a file under ci/linux or ci/package changed.
 #   sweep-tests          ci/sweep/tests/mac-apps-test.sh, where a file under ci/sweep changed.
+#   sweep-waits-test     ci/sweep/tests/waits-test.sh, where a file under ci/sweep changed: the step waits' own script.
 #   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
 #                        changed crate, with the real cargo on a small workspace of its own.
 #   package-scripts-tests  ci/package/tests/scripts-test.sh, on any system: the package's preinstall, postinstall and
@@ -306,6 +313,7 @@ ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests
 sweep_tests() {
   run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh
   run sweep-features-test '^(FAIL|STOP)' sh ci/sweep/tests/features-test.sh
+  run sweep-waits-test '^(FAIL|STOP)' sh ci/sweep/tests/waits-test.sh
 }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
 release_script_test() {
@@ -383,9 +391,11 @@ crate_features() {
 
 # The whole workspace, in both forms. The formatter is the one of the cargo that builds and tests here.
 format_check() { run fmt '^Diff in' cargo fmt --all --check; }
+waits_check() { run waits '^(FAIL|red|green)' python3 ci/sweep/waits.py; }
 
 if [ -z "$since" ]; then
   format_check
+  waits_check
   run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"
   run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features "$round_features"
   reserve_step
@@ -447,6 +457,7 @@ else
     esac
   done
   echo "changed crates:${changed:- none}"
+  waits_check
   [ -z "$docs" ] || echo "docs and other files:$docs"
   [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the changed crates and the shell tests of the changed paths only"
   if [ -z "$changed" ] && [ -z "$infra" ]; then

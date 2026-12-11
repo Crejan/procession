@@ -583,6 +583,23 @@ start_root() {
 } > "$LOG"
 echo "log: $LOG"
 
+# A candidate also holds the rule on how tests wait, with no wait left to be mended (ci/sweep/waits.py --candidate), on
+# the commit's own files. Red ends the run before anything is built.
+if [ -n "$CANDIDATE" ]; then
+  command -v python3 > /dev/null 2>&1 || stop "python3 is not installed"
+  WAITS=$(mktemp -d "$STATE/waits.XXXXXX") || stop "cannot make a directory in $STATE"
+  RUNS="$RUNS $WAITS"
+  git -C "$REPO" archive -o "$WAITS/commit.tar" "$SHA" && tar -x -f "$WAITS/commit.tar" -C "$WAITS" ||
+    stop "cannot unpack $SHA"
+  if ! python3 "$WAITS/ci/sweep/waits.py" --candidate > "$WAITS/waits.out" 2>&1; then
+    cat "$WAITS/waits.out" >> "$LOG"
+    grep '^FAIL' "$WAITS/waits.out" | head -n 20
+    echo "RESULT red: a test waits for the machine, or is still to be mended (ci/sweep/waits.py --candidate)" | tee -a "$LOG"
+    exit 1
+  fi
+  tail -n 1 "$WAITS/waits.out" | tee -a "$LOG"
+fi
+
 if [ -z "$REPEAT" ]; then
   start_load
   i=0

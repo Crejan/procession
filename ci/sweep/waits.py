@@ -19,7 +19,8 @@ under tests/, Tests/, FrontChecks/, fake/, scripted/, tools/ and hand-test/.
 
 WHAT IS A WAIT. By kind: `sleep`; `timed-wait` (a receive, wait or join with a limit); `socket-limit` (a read, write or
 connect limit); `clock` (the real clock read: a deadline poll, an assertion on elapsed time); `duration` (a literal
-length of real time in Rust or Swift test code, which is a limit a program under test then waits out);
+length of real time on a line of Rust or Swift test code that names it as a limit: timeout, deadline, window, grace,
+tick, pause and the like, which a program under test then waits out);
 `command-limit` (a limit around a command, and a script's own patience variable). Shell lines inside a Rust or Swift
 string (a stand-in program) count too.
 
@@ -33,6 +34,7 @@ under hand-test/ outside its tests/, under tools/ or under examples/). A new wai
 WHAT THIS CANNOT SEE, and the list does not cover:
   - a test that waits out a limit of the product without naming a length (a product constant it simply runs into);
   - a wait inside product code or inside another crate's product code that a test calls;
+  - a length of time whose line does not name it as a limit (an argument by its place alone);
   - a deadline computed from the wall clock (SystemTime::now, `date` without +%s) with no sleep or limit beside it;
   - a wait spelled in a way the patterns below do not know (a busy loop, a count of iterations without a pause, a
     number of seconds handed to a script's own waiting function);
@@ -291,6 +293,8 @@ def module_files(rel, module, path, known):
 
 
 GUARD_ARGUMENT = re.compile(r"[(,]\s*(?:Some\(\s*)?(?:[A-Za-z_]\w*::)*HANG_GUARD\s*(?:\)|,|$)")
+LIMIT_NAME = re.compile(r"(?i)time_?outs?|deadline|window|grace|patience|within|limit|wait|pause|\bping|\btick|interval|"
+                        r"silen|idle|settl|keep_?alive|handshake|\bio\s*:|until|up_to")
 FAKE_TIME = re.compile(r"\badvance\w*\(|UNIX_EPOCH|since_unix_epoch|from_unix")
 
 RUST = (
@@ -355,7 +359,8 @@ def rust_hits(rel, text, code, strings, whole):
             for kind in matches(RUST, line):
                 if guarded and kind in ("timed-wait", "socket-limit"):
                     continue
-                if kind == "duration" and (FAKE_TIME.search(line) or re.search(r"const\s+HANG_GUARD\b", line)):
+                if kind == "duration" and (not LIMIT_NAME.search(line) or FAKE_TIME.search(line)
+                                           or re.search(r"const\s+HANG_GUARD\b", line)):
                     continue
                 if kind == "clock" and "UNIX_EPOCH" in line:
                     continue

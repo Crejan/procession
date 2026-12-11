@@ -80,8 +80,9 @@ are its three parts, and `p-act` is what they share.
   a flush, a shutdown, setting a timeout), unless that result is the thing
   under test. A test that cannot run where it is run says SKIPPED and has a
   strict mode in which that is a failure. A test's files and directories
-  get their modes explicitly, never from the umask. No test waits a fixed
-  time for another process to be ready; it waits for the thing itself. A
+  get their modes explicitly, never from the umask. A test waits for an
+  event or moves its own clock, never for the machine:
+  [the record](doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md). A
   test's directory is made new (creating it fails if the name exists, so a
   test never starts in what an earlier process left) and is removed when
   the test ends, also when it fails; nothing a test run makes stays behind
