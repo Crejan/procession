@@ -24,6 +24,9 @@ pub mod socket;
 /// A program started with its standard streams and no other descriptor of this process.
 #[cfg(unix)]
 pub mod spawn;
+/// The hang guard of this crate's tests and of its test helpers.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub mod text;
 /// libxpc for macOS: a client of a Mach service, a listener, and the events and peers both talk about.
 #[cfg(unix)]

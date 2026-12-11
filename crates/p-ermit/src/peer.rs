@@ -816,7 +816,8 @@ mod tests {
     #[test]
     fn accept_drops_and_reports_through_the_callers_sink() {
         let file = std::fs::File::open("/dev/null").unwrap();
-        let mut throttle = ten();
+        // An interval that never passes: `accept` reads the real clock, and the passing of an interval is the test above.
+        let mut throttle = Throttle::new("prog", Duration::MAX);
         let mut lines: Vec<String> = Vec::new();
         for _ in 0..5 {
             assert_eq!(

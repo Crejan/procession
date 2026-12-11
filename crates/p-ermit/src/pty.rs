@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::testing::HANG_GUARD;
+
 use crate::spawn::StdioOnly as _;
 
 /// What to start and how.
@@ -178,7 +180,7 @@ impl fmt::Display for WaitError {
 
 impl std::error::Error for WaitError {}
 
-/// How long a killed child is given to end while its terminal is read, and once more after the terminal is closed.
+/// How long a killed child is given to end while its terminal is read, before the terminal is closed.
 const REAP: Duration = Duration::from_secs(5);
 
 /// The pause between two looks at the child.
@@ -479,6 +481,20 @@ impl Session {
         };
         let before = self.raw.len();
         Self::wait_ready(fd, wait, false)?;
+        if self.read_all(fd)? {
+            return Ok(());
+        }
+        // We hold the slave open, so the terminal does not end by itself: it ended when the child has and a read made
+        // after that finds nothing. The read above may have found nothing before the child wrote its last bytes and
+        // ended, so it is made again once the end is known.
+        if self.raw.len() == before && self.exited() && !self.read_all(fd)? && self.raw.len() == before {
+            self.closed = true;
+        }
+        Ok(())
+    }
+
+    /// Read until nothing more is there. `true`: the terminal closed.
+    fn read_all(&mut self, fd: RawFd) -> io::Result<bool> {
         loop {
             let mut buffer = [0_u8; 4096];
             // SAFETY: `buffer` is valid for the length given.
@@ -489,26 +505,20 @@ impl Session {
             }
             if n == 0 {
                 self.closed = true;
-                return Ok(());
+                return Ok(true);
             }
             let e = errno();
             match e.raw_os_error() {
-                Some(libc::EAGAIN) => break,
+                Some(libc::EAGAIN) => return Ok(false),
                 Some(libc::EINTR) => continue,
                 // Linux: the child side is gone. (macOS says end of file, above.)
                 Some(libc::EIO) => {
                     self.closed = true;
-                    return Ok(());
+                    return Ok(true);
                 }
                 _ => return Err(e),
             }
         }
-        // We hold the slave open, so the terminal does not end by itself: it ended when the child has and a read finds
-        // nothing more (the exit is looked at after the read, so output written just before it is not lost).
-        if self.raw.len() == before && self.exited() {
-            self.closed = true;
-        }
-        Ok(())
     }
 
     fn take(&mut self, end: usize) -> String {
@@ -563,7 +573,7 @@ impl Session {
             match e.raw_os_error() {
                 Some(libc::EINTR) => {}
                 Some(libc::EAGAIN) => {
-                    if started.elapsed() > Duration::from_secs(10) {
+                    if started.elapsed() > HANG_GUARD {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "the terminal does not take input"));
                     }
                     let _ = Self::wait_ready(fd, Duration::from_millis(100), true);
@@ -609,7 +619,8 @@ impl Session {
     }
 
     /// Kill the child and everything in its process group, and reap it. What it still wrote is read meanwhile; if it has
-    /// not ended after [`REAP`], the terminal is closed, which discards the rest, and it is given [`REAP`] once more.
+    /// not ended after [`REAP`], the terminal is closed, which discards the rest, and it is waited for under the hang
+    /// guard.
     ///
     /// # Panics
     ///
@@ -628,13 +639,13 @@ impl Session {
         let mut ended = !matches!(self.ended_within(REAP), Ok(None));
         if !ended {
             self.close_terminal();
-            ended = !matches!(self.ended_within(REAP), Ok(None));
+            ended = !matches!(self.ended_within(HANG_GUARD), Ok(None));
         }
         // Ended or not, it is not signalled or waited for again.
         self.reaped = true;
         if !ended {
             let what = format!(
-                "pty: the killed child {} did not end: waited {REAP:?} with its terminal read, then {REAP:?} more \
+                "pty: the killed child {} did not end: waited {REAP:?} with its terminal read, then {HANG_GUARD:?} \
                  with it closed",
                 self.child.id()
             );
@@ -663,6 +674,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::HANG_GUARD;
     use std::fs::File;
     use std::os::unix::process::ExitStatusExt;
 
@@ -671,7 +683,6 @@ mod tests {
         status.code().or_else(|| status.signal().map(|s| 128 + s))
     }
 
-    const SECONDS: Duration = Duration::from_secs(10);
 
     fn sh(script: &str) -> Options {
         Options::new("/bin/sh").arg("-c").arg(script)
@@ -697,10 +708,10 @@ mod tests {
             return;
         }
         let mut s = Session::spawn(sh(r#"printf 'Question? '; read a; echo "got:$a"; exit 3"#)).unwrap();
-        assert_eq!(s.read_until("Question? ", SECONDS).unwrap(), "Question? ");
+        assert_eq!(s.read_until("Question? ", HANG_GUARD).unwrap(), "Question? ");
         s.type_line("yes please").unwrap();
-        assert_eq!(s.read_until("got:yes please\n", SECONDS).unwrap(), "got:yes please\n");
-        assert_eq!(code(s.wait(SECONDS).unwrap()), Some(3));
+        assert_eq!(s.read_until("got:yes please\n", HANG_GUARD).unwrap(), "got:yes please\n");
+        assert_eq!(code(s.wait(HANG_GUARD).unwrap()), Some(3));
     }
 
     #[test]
@@ -712,11 +723,11 @@ mod tests {
             r#"[ -t 0 ] && [ -t 1 ] && [ -t 2 ] && echo "tty012"; tty; echo "sid:$(ps -o sess= -p $$ 2>/dev/null | tr -d ' ')""#,
         ))
         .unwrap();
-        assert!(s.read_until("tty012\n", SECONDS).is_ok());
-        let device = s.read_until("\n", SECONDS).unwrap();
+        assert!(s.read_until("tty012\n", HANG_GUARD).is_ok());
+        let device = s.read_until("\n", HANG_GUARD).unwrap();
         assert!(device.starts_with("/dev/tty") || device.starts_with("/dev/pts"), "{device:?}");
         // Its own session: the child leads it, so its session id is its own process id, not the runner's.
-        let line = s.read_until("\n", SECONDS).unwrap();
+        let line = s.read_until("\n", HANG_GUARD).unwrap();
         // SAFETY: `getsid(0)` has no preconditions.
         let ours = unsafe { libc::getsid(0) };
         assert!(!line.contains(&format!("sid:{ours}\n")), "{line:?}");
@@ -730,11 +741,13 @@ mod tests {
         // `cat` shows each typed line once; with the terminal echoing it would show it twice.
         let mut off = Session::spawn(Options::new("/bin/cat")).unwrap();
         off.type_line("typed-1").unwrap();
-        assert_eq!(off.read_until("typed-1\n", SECONDS).unwrap(), "typed-1\n");
-        assert!(matches!(off.read_until("typed-1", Duration::from_millis(400)), Err(ReadError::Timeout { .. })));
+        assert_eq!(off.read_until("typed-1\n", HANG_GUARD).unwrap(), "typed-1\n");
+        // End of file ends `cat`: an echo, or a second copy, would be shown before the terminal ends.
+        off.send_eof().unwrap();
+        assert_eq!(off.read_until("typed-1", HANG_GUARD), Err(ReadError::Closed { shown: String::new() }));
         let mut on = Session::spawn(Options::new("/bin/cat").echo(true)).unwrap();
         on.type_line("typed-2").unwrap();
-        assert!(on.read_until("typed-2\ntyped-2\n", SECONDS).is_ok(), "the echo, then cat's own");
+        assert!(on.read_until("typed-2\ntyped-2\n", HANG_GUARD).is_ok(), "the echo, then cat's own");
     }
 
     #[test]
@@ -742,17 +755,17 @@ mod tests {
         if !usable() {
             return;
         }
-        let mut s = Session::spawn(sh("printf 'partial'; sleep 30")).unwrap();
-        // The child has written before the short wait begins: how long it takes to start is the machine's.
-        assert!(Session::wait_ready(s.fd().unwrap(), SECONDS, false).unwrap());
-        let started = Instant::now();
-        let e = s.read_until("never", Duration::from_millis(500)).unwrap_err();
+        // `read` never ends by itself: nothing is typed.
+        let mut s = Session::spawn(sh("printf 'partial'; read x")).unwrap();
+        // The child has written before the deadline is set: how long it takes to start is the machine's.
+        assert!(Session::wait_ready(s.fd().unwrap(), HANG_GUARD, false).unwrap());
+        // Any deadline passes while the child waits: the pattern never comes and the terminal never ends.
+        let e = s.read_until("never", Duration::from_millis(1)).unwrap_err();
         assert_eq!(e, ReadError::Timeout { shown: "partial".into() });
-        assert!(started.elapsed() >= Duration::from_millis(500) && started.elapsed() < Duration::from_secs(5));
         assert!(e.to_string().contains("partial"));
         assert_eq!(s.read_available(), "partial", "kept for the next call");
         assert_eq!(s.read_available(), "");
-        assert!(matches!(s.wait(Duration::from_millis(100)), Err(WaitError::Timeout)));
+        assert!(matches!(s.wait(Duration::ZERO), Err(WaitError::Timeout)));
     }
 
     #[test]
@@ -761,11 +774,11 @@ mod tests {
             return;
         }
         let mut s = Session::spawn(sh(r#"printf '\033[31mred\033[0m one\ntwo\n'"#)).unwrap();
-        assert_eq!(s.read_until("one\n", SECONDS).unwrap(), "red one\n", "escapes and carriage returns stripped");
-        assert_eq!(s.read_until("two\n", SECONDS).unwrap(), "two\n");
+        assert_eq!(s.read_until("one\n", HANG_GUARD).unwrap(), "red one\n", "escapes and carriage returns stripped");
+        assert_eq!(s.read_until("two\n", HANG_GUARD).unwrap(), "two\n");
         assert!(s.raw().windows(5).any(|w| w == b"\x1b[31m"), "the raw bytes are kept");
         let mut keep = Session::spawn(sh(r#"printf '\033[1mx\033[0m\n'"#).keep_ansi()).unwrap();
-        assert!(keep.read_until("\u{1b}[0m", SECONDS).unwrap().starts_with('\u{1b}'));
+        assert!(keep.read_until("\u{1b}[0m", HANG_GUARD).unwrap().starts_with('\u{1b}'));
     }
 
     #[test]
@@ -775,60 +788,50 @@ mod tests {
         }
         let mut s = Session::spawn(Options::new("/bin/cat")).unwrap();
         s.type_line("a").unwrap();
-        assert!(s.read_until("a\n", SECONDS).is_ok());
+        assert!(s.read_until("a\n", HANG_GUARD).is_ok());
         s.send_eof().unwrap();
-        assert_eq!(code(s.wait(SECONDS).unwrap()), Some(0), "cat ends at end of file");
+        assert_eq!(code(s.wait(HANG_GUARD).unwrap()), Some(0), "cat ends at end of file");
         let mut closed = Session::spawn(sh("read x; echo after")).unwrap();
         closed.close_terminal();
         assert!(closed.type_line("x").is_err());
-        assert!(code(closed.wait(SECONDS).unwrap()).is_some());
-        assert!(matches!(closed.read_until("never", Duration::from_millis(100)), Err(ReadError::Closed { .. })));
+        assert!(code(closed.wait(HANG_GUARD).unwrap()).is_some());
+        assert!(matches!(closed.read_until("never", HANG_GUARD), Err(ReadError::Closed { .. })));
     }
 
     #[test]
     fn dropping_kills_and_reaps_the_child_and_its_group() {
+        use std::io::{BufRead, BufReader, Read};
         if !usable() {
             return;
         }
-        let s = Session::spawn(sh("sleep 100 & sleep 100")).unwrap();
+        // The second process of the group never ends by itself, and ignores the SIGHUP of its terminal's end: only the
+        // signal to the group ends it. Both hold the write end of the pipe.
+        let mut s =
+            Session::spawn(sh("trap '' HUP; tail -f /dev/null & echo ready; wait").stdout_pipe()).unwrap();
         let pid = libc::pid_t::try_from(s.pid()).unwrap();
+        let mut out = BufReader::new(s.take_stdout().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n", "the second process is started");
         drop(s);
-        // SAFETY: signal 0 only asks whether the process, and then its group, exists.
-        let (alive, error, group) = unsafe {
+        // SAFETY: signal 0 only asks whether the process exists.
+        let (alive, error) = unsafe {
             let alive = libc::kill(pid, 0);
-            let error = errno().raw_os_error();
-            (alive, error, libc::kill(-pid, 0))
+            (alive, errno().raw_os_error())
         };
         assert_eq!((alive, error), (-1, Some(libc::ESRCH)), "reaped: no such process");
-        // The child is ours and is reaped by `drop`. The others in its group (the shell's background `sleep`) are killed
-        // by the same signal but are not our children: they are reparented to init, which reaps them when it gets to it,
-        // and until then a killed member is a zombie that still counts as being in the group. So the group is waited for,
-        // and what must hold in the end is that nothing is alive in it.
-        let started = std::time::Instant::now();
-        let mut left = group;
-        while left == 0 && !only_zombies_in_group(pid) && started.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(20));
-            // SAFETY: signal 0 only asks whether the group exists.
-            left = unsafe { libc::kill(-pid, 0) };
+        // End of file comes when the last process that holds the pipe has ended.
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut rest = Vec::new();
+            let _ = ended.send(out.read_to_end(&mut rest).map(|_| rest));
+        });
+        let rest = end.recv_timeout(HANG_GUARD);
+        if rest.is_err() {
+            // SAFETY: the group of the child this test started.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
         }
-        assert!(left == -1 || only_zombies_in_group(pid), "something is alive in its group");
-    }
-
-    /// Whether every member of process group `pgid` is a zombie (Linux: `/proc`; elsewhere the answer is `false`, and the
-    /// caller waits for the group to be gone).
-    fn only_zombies_in_group(pgid: libc::pid_t) -> bool {
-        let Ok(entries) = std::fs::read_dir("/proc") else { return false };
-        for entry in entries.flatten() {
-            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-            // `pid (comm) state ppid pgrp ...`: the name may hold anything, so read after the last `)`.
-            let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else { continue };
-            let mut fields = rest.split_whitespace();
-            let (state, _ppid, group) = (fields.next(), fields.next(), fields.next());
-            if group.and_then(|g| g.parse::<libc::pid_t>().ok()) == Some(pgid) && state != Some("Z") {
-                return false;
-            }
-        }
-        true
+        assert_eq!(rest.expect("something is alive in its group").unwrap(), b"");
     }
 
     #[test]
@@ -844,7 +847,7 @@ mod tests {
             r#"for n in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sh -c "[ -e /dev/fd/$n ] && echo open$n"; done; echo end"#,
         ))
         .unwrap();
-        let shown = s.read_until("end\n", SECONDS).unwrap();
+        let shown = s.read_until("end\n", HANG_GUARD).unwrap();
         assert!(!shown.contains("open"), "a descriptor above 2 reached a grandchild: {shown:?}");
     }
 
@@ -867,7 +870,7 @@ mod tests {
         let mut err = String::new();
         s.take_stderr().unwrap().read_to_string(&mut err).unwrap();
         assert_eq!(err, "err\n");
-        let shown = s.read_until("nohome\n", SECONDS).unwrap();
+        let shown = s.read_until("nohome\n", HANG_GUARD).unwrap();
         assert_eq!(shown, format!("out\nvalue:{}\nnohome\n", dir.display()));
         let mut piped = Session::spawn(sh("echo to-pipe; [ -t 0 ] && echo stdin-tty").stdout_pipe()).unwrap();
         let mut out = String::new();
@@ -882,11 +885,11 @@ mod tests {
         if !usable() {
             return;
         }
-        let mut s = Session::spawn(sh("sleep 100")).unwrap();
+        let mut s = Session::spawn(sh("read x")).unwrap();
         s.kill();
-        assert_eq!(s.wait(SECONDS).unwrap().signal(), Some(libc::SIGKILL));
+        assert_eq!(s.wait(HANG_GUARD).unwrap().signal(), Some(libc::SIGKILL));
         let mut t = Session::spawn(sh("exit 7")).unwrap();
-        assert_eq!(code(t.wait(SECONDS).unwrap()), Some(7));
+        assert_eq!(code(t.wait(HANG_GUARD).unwrap()), Some(7));
     }
 
     /// macOS keeps a session leader in its exit until the output of its terminal is read: a kill and a wait read it.
@@ -895,13 +898,13 @@ mod tests {
         if !usable() {
             return;
         }
-        let mut killed = Session::spawn(sh("echo unread; sleep 100")).unwrap();
+        let mut killed = Session::spawn(sh("echo unread; read x")).unwrap();
         // Shown, and not read.
-        assert!(Session::wait_ready(killed.fd().unwrap(), SECONDS, false).unwrap());
+        assert!(Session::wait_ready(killed.fd().unwrap(), HANG_GUARD, false).unwrap());
         killed.kill();
         assert_eq!(killed.status.and_then(|s| s.signal()), Some(libc::SIGKILL), "reaped by the kill");
         let mut ended = Session::spawn(sh("echo unread")).unwrap();
-        assert_eq!(code(ended.wait(SECONDS).unwrap()), Some(0), "ends by itself");
+        assert_eq!(code(ended.wait(HANG_GUARD).unwrap()), Some(0), "ends by itself");
         assert_eq!(ended.read_available(), "unread\n", "and what it wrote is kept");
     }
 
