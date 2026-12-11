@@ -319,8 +319,9 @@ impl Transport for HeldAtPing {
             self.at_ping.send(()).expect("the test listens");
             recv("the test says to go on", &self.go);
             // That the broker's task has ended does not say that its socket is closed (a program another test is
-            // starting can hold it a moment longer), so a write could still be taken. This one fails for certain.
-            self.wire.shutdown(Shutdown::Write)?;
+            // starting can hold it a moment longer), so a write could still be taken. This one fails for certain: where
+            // the shutdown is refused, the broker's socket is closed already.
+            let _ = self.wire.shutdown(Shutdown::Write);
         }
         self.inner.write_line(line).inspect_err(|_| {
             self.failed.fetch_add(1, Ordering::SeqCst);
@@ -358,7 +359,8 @@ fn a_block_of_the_connection_key_said_before_the_broker_closed_is_kept_though_th
     let by = p_age::register::Actor::Administrator { uid: 0, account: None };
     let _ = site.rt.block_on(site.broker.block_key(key, by));
     eventually("the broker has said it and ended", || {
-        site.tasks.lock().expect("tasks").iter().all(|t| t.is_finished())
+        let tasks = site.tasks.lock().expect("tasks");
+        !tasks.is_empty() && tasks.iter().all(tokio::task::JoinHandle::is_finished)
     });
     go.send(()).expect("pledge waits");
     eventually("the connection is over", || link.status().last_failure.is_some());
