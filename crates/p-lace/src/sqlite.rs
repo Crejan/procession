@@ -221,6 +221,19 @@ impl SqliteStore {
         Self::open_with(path, DEFAULT_BUSY_TIMEOUT)
     }
 
+    /// Asks `handler` in place of the busy timeout whether a locked database is waited for once more; it is given how
+    /// often it has been asked for this wait. For a test that has to know that a writer waits.
+    ///
+    /// # Errors
+    /// `Storage`.
+    pub fn on_busy(&self, handler: fn(i32) -> bool) -> Result<()> {
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .busy_handler(Some(handler))
+            .map_err(|e| db(&e))
+    }
+
     /// As [`SqliteStore::open`] with another busy timeout.
     ///
     /// # Errors

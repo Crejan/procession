@@ -3,21 +3,24 @@
 //! before `act`, a `secret-url` kept nowhere, the reconciling of a resource with the register, and the pages made from a
 //! `describe`.
 
+mod guard;
+
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
 use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode};
+use guard::{HANG_GUARD, awaited};
 use http_body_util::BodyExt;
 use jiff::{SignedDuration, Timestamp};
 use p_lace::acts::Reconciled;
-use p_lace::adapters::{Adapters, Known};
+use p_lace::adapters::{Adapters, Known, Timer};
 use p_lace::config::{AdapterConfig, ServerConfig};
 use p_lace::identity::{LocalAccounts, ProxyTrust};
 use p_lace::model::{Actor, EventKind, ResourceDef, Surface, SyncRow, SyncState};
@@ -26,6 +29,7 @@ use p_lace::sqlite::SqliteStore;
 use p_lace::{Code, Core, Error, Policy, Store};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 const DUMMY: &str = env!("CARGO_BIN_EXE_place-dummy-adapter");
@@ -77,6 +81,46 @@ fn adapter(command: &[&str], timeout: &str, extra: Value) -> AdapterConfig {
     serde_json::from_value(o).unwrap()
 }
 
+/// The time of the adapters' limits in these tests: it passes when the test says so (and at the hang guard, so that
+/// an adapter that never ends is a failure).
+fn held_timer() -> (Timer, Arc<Notify>) {
+    let pass = Arc::new(Notify::new());
+    let passed = Arc::clone(&pass);
+    let timer = Timer::new(move |_| {
+        let passed = Arc::clone(&passed);
+        Box::pin(async move {
+            tokio::select! {
+                () = passed.notified() => {}
+                () = tokio::time::sleep(HANG_GUARD) => {}
+            }
+        })
+    });
+    (timer, pass)
+}
+
+/// Named pipes in `w`'s directory, through which a test and the adapter's script wait for each other.
+fn pipes(w: &World, names: &[&str]) {
+    for name in names {
+        assert!(std::process::Command::new("mkfifo").arg(w.path(name)).status().unwrap().success());
+    }
+}
+
+/// An `act.sh` whose first run says it is running and then waits for the test to let it go.
+const HELD_ONCE: &str = "if [ ! -e \"$d/went\" ]; then\ntouch \"$d/went\"\necho > \"$d/running\"\nread x < \"$d/go\"\n\
+                         fi\necho '{\"schema_version\":1}'";
+
+/// Waits until the script of [`HELD_ONCE`] runs.
+fn running(w: &World) {
+    let pipe = w.path("running");
+    awaited("the adapter's script runs", move || std::fs::read_to_string(pipe).unwrap());
+}
+
+/// Lets the script of [`HELD_ONCE`] end.
+fn go(w: &World) {
+    let pipe = w.path("go");
+    awaited("the adapter's script waits to be let go", move || std::fs::write(pipe, "go\n").unwrap());
+}
+
 struct World {
     dir: TempDir,
     core: Core<SqliteStore>,
@@ -86,8 +130,19 @@ impl World {
     /// A core with the adapters of `config` (described), persons alice, bob and boss seen, and `ws01` with
     /// `capabilities`.
     fn new(dir: TempDir, config: BTreeMap<String, AdapterConfig>, retries: u32, capabilities: Value) -> World {
-        let adapters = Arc::new(Adapters::new(&config, 4, retries, Duration::ZERO));
-        adapters.describe_all(Duration::from_secs(30));
+        World::with_timer(dir, config, retries, capabilities, held_timer().0)
+    }
+
+    fn with_timer(
+        dir: TempDir,
+        config: BTreeMap<String, AdapterConfig>,
+        retries: u32,
+        capabilities: Value,
+        timer: Timer,
+    ) -> World {
+        let adapters = Adapters::new(&config, 4, retries, Duration::ZERO).with_waits(timer, HANG_GUARD);
+        let adapters = Arc::new(adapters);
+        adapters.describe_all(HANG_GUARD);
         let store = SqliteStore::open(&dir.path().join("place.db")).unwrap();
         let policy = Policy { admin_groups: vec!["site-admins".into()], ..Policy::default() };
         let core = Core::new(store, policy).with_adapters(adapters);
@@ -176,7 +231,7 @@ fn every_verb_gets_its_input_as_the_contract_says() {
     assert_eq!(code(w.core.create_resource(&boss(), bad, t(0))), Code::Invalid);
 
     let r = w.core.reserve(&alice(), "ws01", "latency", None, t(1)).unwrap();
-    let panel = w.core.panels(&alice(), &[w.core.view("ws01", t(2)).unwrap()], Duration::from_secs(20)).unwrap();
+    let panel = w.core.panels(&alice(), &[w.core.view("ws01", t(2)).unwrap()], HANG_GUARD).unwrap();
     let panel = &panel[0][0];
     let status = w.called("status").pop().unwrap();
     assert_eq!(status["resource"]["settings"], json!({"label": "bench"}));
@@ -300,7 +355,7 @@ fn the_dummy_adapter_resolves_the_choices_the_core_does() {
     for (caller, holder) in [(alice(), Some("alice")), (bob(), Some("alice")), (boss(), Some("boss")), (carol(), None)]
     {
         let view = w.core.view("ws02", t(3)).unwrap();
-        let panels = w.core.panels(&caller, &[view], Duration::from_secs(20)).unwrap();
+        let panels = w.core.panels(&caller, &[view], HANG_GUARD).unwrap();
         let offered = &panels[0][0].actions.iter().find(|a| a.name == "start").unwrap().choices;
         let accounts: Vec<&str> = holder.into_iter().chain(["shared01"]).collect();
         assert_eq!(offered["as"], accounts, "{}", caller.login);
@@ -380,19 +435,13 @@ fn fixture(dir: &Path, timeout: &str) -> AdapterConfig {
     adapter(&["/bin/sh", dir.join("adapter.sh").to_str().unwrap()], timeout, json!({}))
 }
 
-fn alive(pid: i32) -> bool {
-    // A process that has ended and is not yet reaped is not alive.
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .map(|s| s.rsplit(')').next().is_some_and(|rest| !rest.trim_start().starts_with('Z')))
-        .unwrap_or(false)
-}
-
 #[test]
 fn exit_codes_the_time_limit_and_bad_output_end_as_the_contract_says() {
     let dir = private_dir();
     let broken = adapter(&["/bin/sh", "-c", "echo not-json; echo why >&2", "broken"], "20s", json!({}));
-    let config = [("fixture".to_owned(), fixture(dir.path(), "2s")), ("broken".to_owned(), broken)].into();
-    let w = World::new(dir, config, 2, json!({"fixture": {}}));
+    let config = [("fixture".to_owned(), fixture(dir.path(), "60s")), ("broken".to_owned(), broken)].into();
+    let (timer, limit) = held_timer();
+    let w = World::with_timer(dir, config, 2, json!({"fixture": {}}), timer);
     // A broken `describe`: its actions are gone, the rest runs.
     assert!(matches!(w.core.adapters().known("broken"), Some(Known::Broken { .. })));
     assert!(w.core.adapters().described("fixture").is_some());
@@ -416,17 +465,28 @@ fn exit_codes_the_time_limit_and_bad_output_end_as_the_contract_says() {
     assert!(why.contains("answer"), "{why}");
     let (_, why) = run("head -c 3000000 /dev/zero");
     assert!(why.contains("1 MiB"), "{why}");
-    // At the time limit the whole process group is killed, a child the script left too.
-    let started = Instant::now();
-    let (_, why) = run("sleep 60 &\necho $! > \"$d/child\"\nsleep 60");
-    assert!(why.contains("time limit"), "{why}");
-    assert!(started.elapsed() < Duration::from_secs(30));
-    let child: i32 = std::fs::read_to_string(w.path("child")).unwrap().trim().parse().unwrap();
-    let until = Instant::now() + Duration::from_secs(60);
-    while alive(child) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(!alive(child), "the child outlived the time limit");
+    // At the time limit the whole process group is killed, a child the script left too. The script and its child hold
+    // the pipe `alive` open: it ends when both are gone.
+    pipes(&w, &["alive"]);
+    let alive = w.path("alive");
+    let (refused, why) = std::thread::scope(|s| {
+        let act = s.spawn(|| run("exec 3>\"$d/alive\"\nsleep 600 &\necho ready >&3\nsleep 600"));
+        let alive = awaited("the script says it runs", move || {
+            let mut alive = std::io::BufReader::new(std::fs::File::open(alive).unwrap());
+            let mut said = String::new();
+            alive.read_line(&mut said).unwrap();
+            assert_eq!(said, "ready\n");
+            alive
+        });
+        limit.notify_one();
+        let ended = act.join().unwrap();
+        awaited("the script's child ends with the script", move || {
+            let mut alive = alive;
+            alive.read_to_end(&mut Vec::new()).unwrap()
+        });
+        ended
+    });
+    assert!(refused == Some(false) && why.contains("time limit"), "{why}");
 }
 
 #[test]
@@ -600,20 +660,14 @@ fn a_change_the_adapter_did_not_ask_for_moves_applied_without_a_call() {
         ("bob", &["shared01".to_owned()][..])
     );
     // One made while a call runs is in `applied` when the call has ended well.
-    std::fs::write(
-        w.path("act.sh"),
-        "touch \"$d/running\"\nwhile [ ! -e \"$d/go\" ]; do sleep 0.05; done\necho '{\"schema_version\":1}'",
-    )
-    .unwrap();
+    pipes(&w, &["running", "go"]);
+    std::fs::write(w.path("act.sh"), HELD_ONCE).unwrap();
     w.core.release(&alice(), r.id, t(5)).unwrap();
     std::thread::scope(|s| {
         let round = s.spawn(|| w.round(t(5)));
-        let until = Instant::now() + Duration::from_secs(15);
-        while !w.path("running").exists() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        running(&w);
         let reserved = w.core.reserve(&bob(), "ws01", "", None, t(6));
-        std::fs::write(w.path("go"), "").unwrap();
+        go(&w);
         reserved.unwrap();
         assert_eq!(round.join().unwrap(), [Reconciled::Closed]);
     });
@@ -642,19 +696,13 @@ fn applied_names_whatever_the_register_held_open_since_the_adapter_was_in_step()
     w.core.release(&alice(), b.id, t(5)).unwrap();
     assert_eq!(applied_holders(&w), ["alice", "bob", "alice"]);
     // A try that ends well leaves what it sent and what came while it ran, made and ended included.
-    std::fs::write(
-        w.path("act.sh"),
-        "touch \"$d/running\"\nwhile [ ! -e \"$d/go\" ]; do sleep 0.05; done\necho '{\"schema_version\":1}'",
-    )
-    .unwrap();
+    pipes(&w, &["running", "go"]);
+    std::fs::write(w.path("act.sh"), HELD_ONCE).unwrap();
     std::thread::scope(|s| {
         let round = s.spawn(|| w.round(t(5)));
-        let until = Instant::now() + Duration::from_secs(15);
-        while !w.path("running").exists() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        running(&w);
         let came = w.core.reserve(&bob(), "ws01", "", None, t(6)).and_then(|r| w.core.release(&bob(), r.id, t(7)));
-        std::fs::write(w.path("go"), "").unwrap();
+        go(&w);
         came.unwrap();
         assert_eq!(round.join().unwrap(), [Reconciled::Closed]);
     });

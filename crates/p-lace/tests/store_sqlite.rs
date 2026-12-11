@@ -5,6 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 
 use p_lace::{Result, SqliteStore, Store, Tx};
 
+mod guard;
+
 /// A SQLite store in a directory of its own, removed with it.
 struct TestStore {
     // Declared first: the connection is closed before the directory is removed.
@@ -42,9 +44,10 @@ mod tokens {
 
 mod sqlite {
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Barrier};
+    use std::sync::{Arc, Barrier, Mutex, OnceLock, mpsc};
     use std::time::Duration;
 
+    use crate::guard::HANG_GUARD;
     use jiff::Timestamp;
     use p_lace::model::{Actor, EventKind, Person, Reservation, Resource, ResourceDef, Surface, SyncState};
     use p_lace::{Code, Core, Policy, SqliteStore, Store};
@@ -368,7 +371,7 @@ mod sqlite {
         let core = Core::new(SqliteStore::open(&path).unwrap(), policy());
         let r1 = core.reserve(&user("u0"), "ws01", "", None, t(1)).unwrap();
         let raw = Connection::open(&path).unwrap();
-        raw.busy_timeout(Duration::from_secs(30)).unwrap();
+        raw.busy_timeout(HANG_GUARD).unwrap();
         raw.pragma_update(None, "foreign_keys", true).unwrap();
         let insert = "INSERT INTO reservations (id, resource, holder, purpose, since, shared_with, logins) VALUES (?1, 'ws01', ?2, '', 1, '[]', '[]')";
         let e = raw.execute(insert, rusqlite::params!["a-second-row", "u0"]).unwrap_err().to_string();
@@ -399,8 +402,8 @@ mod sqlite {
             .map(|i| {
                 let (path, barrier): (PathBuf, _) = (path.to_owned(), Arc::clone(&barrier));
                 std::thread::spawn(move || {
-                    // a long timeout: a loaded machine must not turn waiting into failing
-                    let core = Core::new(SqliteStore::open_with(&path, Duration::from_secs(120)).unwrap(), policy());
+                    // the hang guard: a loaded machine must not turn waiting into failing
+                    let core = Core::new(SqliteStore::open_with(&path, HANG_GUARD).unwrap(), policy());
                     barrier.wait();
                     work(i, &core)
                 })
@@ -486,27 +489,37 @@ mod sqlite {
 
     #[test]
     fn a_writer_waits_for_a_short_lock_instead_of_failing() {
+        // The writer says through its busy handler that it found the lock held and waits; the handler lets it go on
+        // once the holder has given the lock up.
+        static WAITS: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
+        static FREE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+        fn busy(_asked: i32) -> bool {
+            let freed = FREE.lock().unwrap().take();
+            if let Some(freed) = freed {
+                WAITS.get().unwrap().send(()).unwrap();
+                freed.recv_timeout(HANG_GUARD).expect("the holder gives the lock up");
+            }
+            true
+        }
         let base = dir();
         let path = base.path().join("place.db");
         seeded(&path, 1, 1);
-        let core = Core::new(SqliteStore::open_with(&path, Duration::from_secs(120)).unwrap(), policy());
-        let locked = Arc::new(Barrier::new(2));
-        let go = Arc::new(Barrier::new(2));
-        let (l2, g2, p2) = (Arc::clone(&locked), Arc::clone(&go), path.clone());
-        let holder = std::thread::spawn(move || {
-            let mut c = Connection::open(&p2).unwrap();
-            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
-            l2.wait(); // the lock is held
-            g2.wait(); // the other side is about to ask
-            drop(tx);
-        });
-        locked.wait();
+        let store = SqliteStore::open(&path).unwrap();
+        store.on_busy(busy).unwrap();
+        let core = Core::new(store, policy());
+        let (waits, waited) = mpsc::sync_channel(1);
+        let (free, freed) = mpsc::sync_channel(1);
+        WAITS.set(waits).unwrap();
+        *FREE.lock().unwrap() = Some(freed);
+        let mut holder = Connection::open(&path).unwrap();
+        let lock = holder.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
         let waiter = std::thread::scope(|s| {
-            let h = s.spawn(|| core.reserve(&user("u0"), "ws01", "", None, t(1)));
-            go.wait(); // released the lock holder, which lets the writer in
-            h.join().unwrap()
+            let writer = s.spawn(|| core.reserve(&user("u0"), "ws01", "", None, t(1)));
+            waited.recv_timeout(HANG_GUARD).expect("the writer finds the lock held and waits");
+            drop(lock);
+            free.send(()).unwrap();
+            writer.join().unwrap()
         });
-        holder.join().unwrap();
         assert!(waiter.is_ok(), "{waiter:?}");
     }
 

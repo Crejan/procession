@@ -2,10 +2,12 @@
 //! socket can, in a short directory of /tmp/claude, /tmp or the system's temporary directory, whichever exists and is
 //! writable. Where none can be made, a test says SKIPPED, and fails when PLACE_TESTS_STRICT is set.)
 
+mod guard;
+
+use guard::until;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -432,12 +434,10 @@ async fn place_serve_as_a_process_and_the_real_peer_credentials() {
         .unwrap();
     let mut child = Reaped(child);
     // wait for the socket itself, not for a time
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-        assert!(Instant::now() < deadline, "the server did not come up");
+    until("the server listens", || {
         assert!(child.0.try_wait().unwrap().is_none(), "the server exited");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+        std::os::unix::net::UnixStream::connect(&sock).ok()
+    });
     let place = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_place"))
             .args(["--config", &cfg.display().to_string()])

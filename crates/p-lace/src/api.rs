@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::acts::AdapterPanel;
-use crate::adapters::{Known, STATUS_WAIT};
+use crate::adapters::Known;
 use crate::error::Error;
 use crate::host::{NoticeHolder, busy_from_holders};
 use crate::import::{ImportFile, Plan};
@@ -791,7 +791,7 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
                 let differing = core.differing()?;
                 views.retain(|v| differing.contains(&v.resource.def.id));
             }
-            let mut resources = records(core, actor, &views, STATUS_WAIT)?;
+            let mut resources = records(core, actor, &views, core.adapters().status_wait())?;
             if f.state == Some(StateFilter::Drift) {
                 resources.retain(|r| r.adapters.iter().any(|a| a.foreign_holder.is_some()));
             }
@@ -800,9 +800,11 @@ pub fn execute<S: Store>(core: &Core<S>, actor: &Actor, now: Timestamp, request:
             }
             Ok(Reply::Resources { resources })
         }
-        Request::Get { resource } => Ok(Reply::Resource(record(core, actor, &resource, now, STATUS_WAIT)?)),
+        Request::Get { resource } => {
+            Ok(Reply::Resource(record(core, actor, &resource, now, core.adapters().status_wait())?))
+        }
         Request::Show { resource, history } => {
-            let shown = record(core, actor, &resource, now, STATUS_WAIT)?;
+            let shown = record(core, actor, &resource, now, core.adapters().status_wait())?;
             let mut events = core.history(&resource)?;
             let skip = events.len().saturating_sub(history);
             events.drain(..skip);

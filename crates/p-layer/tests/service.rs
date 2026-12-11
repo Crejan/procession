@@ -532,8 +532,10 @@ fn a_service_whose_broker_takes_no_entry_serves_all_the_same() {
         let (tell, asked) = std::sync::mpsc::channel();
         let connect = move || {
             let _ = tell.send(());
-            while hangs {
-                std::thread::park();
+            if hangs {
+                loop {
+                    std::thread::park();
+                }
             }
             Err(std::io::ErrorKind::ConnectionRefused.into())
         };

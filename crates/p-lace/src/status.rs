@@ -222,6 +222,7 @@ pub fn fact_of(fact: &Fact, samples: &[Sample]) -> Option<String> {
 pub struct Prometheus {
     client: reqwest::Client,
     endpoint: reqwest::Url,
+    limit: Duration,
 }
 
 fn tls_config(root_pem: Option<&str>) -> Result<rustls::ClientConfig, String> {
@@ -248,6 +249,14 @@ impl Prometheus {
     /// The URL breaks the workspace URL rule (the message never holds it), https without a root, or a root that is not
     /// one certificate.
     pub fn new(base: &str, tls_root: Option<&str>) -> Result<Self, String> {
+        Self::with_limit(base, tls_root, QUERY_TIMEOUT)
+    }
+
+    /// As [`Prometheus::new`], with another limit for one query than [`QUERY_TIMEOUT`].
+    ///
+    /// # Errors
+    /// As [`Prometheus::new`].
+    pub fn with_limit(base: &str, tls_root: Option<&str>, limit: Duration) -> Result<Self, String> {
         p_act::url_rule::check_url(base).map_err(|why| format!("server.prometheus_url: {why}"))?;
         if base.contains('?') {
             return Err("server.prometheus_url: has a query string".to_owned());
@@ -267,17 +276,17 @@ impl Prometheus {
             .no_proxy()
             .referer(false)
             .http1_only()
-            .connect_timeout(QUERY_TIMEOUT)
-            .timeout(QUERY_TIMEOUT)
+            .connect_timeout(limit)
+            .timeout(limit)
             .pool_max_idle_per_host(MAX_OPEN_QUERIES)
             .build()
             .map_err(|_| "the Prometheus client could not be made".to_owned())?;
-        Ok(Prometheus { client, endpoint })
+        Ok(Prometheus { client, endpoint, limit })
     }
 
-    /// The samples of instant query `query`, or `None` (unknown). Ends within [`QUERY_TIMEOUT`].
+    /// The samples of instant query `query`, or `None` (unknown). Ends within the client's limit.
     pub async fn ask(&self, query: &str) -> Option<Vec<Sample>> {
-        tokio::time::timeout(QUERY_TIMEOUT, self.fetch(query)).await.ok().flatten()
+        tokio::time::timeout(self.limit, self.fetch(query)).await.ok().flatten()
     }
 
     async fn fetch(&self, query: &str) -> Option<Vec<Sample>> {

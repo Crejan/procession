@@ -496,7 +496,8 @@ async fn the_resource_page_offers_what_the_person_may_do() {
 #[tokio::test]
 async fn the_status_panel_is_there_for_a_resource_with_a_source_and_absent_without() {
     let source = json!({"query": "up", "facts": {"cpus": "node_cpus", "kernel": {"query": "node_uname_info", "label": "release"}}});
-    let board = Arc::new(StatusBoard::new(Duration::from_secs(60)));
+    // No answer ages here: how long one is shown is tests/status.rs's.
+    let board = Arc::new(StatusBoard::new(Duration::MAX));
     let facts = BTreeMap::from([("cpus".to_owned(), Some("<b>16</b>".to_owned())), ("kernel".to_owned(), None)]);
     board.keep(
         "ws01",

@@ -1,6 +1,8 @@
 //! Status sources (SPEC 9). The answers below are the JSON forms of Prometheus' HTTP API documentation (instant query,
 //! `/api/v1/query`), written from that documentation: no real Prometheus was asked.
 
+mod guard;
+
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -9,6 +11,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode};
+use guard::HANG_GUARD;
 use http_body_util::BodyExt;
 use jiff::Timestamp;
 use p_lace::config::ServerConfig;
@@ -21,6 +24,9 @@ use p_lace::{Core, MemStore, Policy};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
+
+/// The lifetime of an answer where how long it is shown is not the subject.
+const NEVER_STALE: Duration = Duration::MAX;
 
 fn def(v: Value) -> ResourceDef {
     serde_json::from_value(v).unwrap()
@@ -187,7 +193,7 @@ fn entrances() -> [Entrance; 2] {
 
 #[tokio::test]
 async fn the_api_shows_status_and_facts_only_for_a_resource_with_a_source_at_both_entrances() {
-    let board = Arc::new(StatusBoard::new(Duration::from_secs(15)));
+    let board = Arc::new(StatusBoard::new(NEVER_STALE));
     board.keep("ws01", &source(), Instant::now(), up("16"));
     let st = state_with(Arc::clone(&board));
     for en in entrances() {
@@ -213,7 +219,7 @@ async fn the_api_shows_status_and_facts_only_for_a_resource_with_a_source_at_bot
 
 #[tokio::test]
 async fn status_is_shown_never_decided_on_a_down_resource_is_reserved() {
-    let board = Arc::new(StatusBoard::new(Duration::from_secs(15)));
+    let board = Arc::new(StatusBoard::new(NEVER_STALE));
     board.keep(
         "ws01",
         &source(),
@@ -257,8 +263,8 @@ async fn double(seen: Arc<Mutex<Vec<String>>>) -> Option<(u16, tokio::task::Join
                 let (status, extra, body) = if line.contains("redirect") {
                     ("302 Found", format!("Location: http://127.0.0.1:{port}/elsewhere\r\n"), String::new())
                 } else if line.contains("slow") {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                    return;
+                    // Never answered, and the connection stays open.
+                    return std::future::pending().await;
                 } else if line.contains("big") {
                     ("200 OK", String::new(), vector(&[("x".repeat(70 * 1024).as_str(), "1")]))
                 } else if line.contains("ws02") {
@@ -283,9 +289,11 @@ async fn double(seen: Arc<Mutex<Vec<String>>>) -> Option<(u16, tokio::task::Join
 async fn the_real_client_asks_once_follows_no_redirect_reads_no_more_than_the_bound_and_ends_in_time() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let Some((port, server)) = double(Arc::clone(&seen)).await else { return };
-    let prom = Arc::new(Prometheus::new(&format!("http://127.0.0.1:{port}"), None).unwrap());
+    let url = format!("http://127.0.0.1:{port}");
+    // Every query the double answers has all the time it needs: an answer refused here is refused for what it is.
+    let prom = Arc::new(Prometheus::with_limit(&url, None, HANG_GUARD).unwrap());
 
-    let board = StatusBoard::new(Duration::from_secs(15));
+    let board = StatusBoard::new(NEVER_STALE);
     let ws01 = def(
         json!({"id": "ws01", "kind": "k", "status": {"query": "up{instance=\"{{ id }}\"}", "facts": {"cpus": "node_cpus{instance=\"{{ id }}\"}"}}}),
     );
@@ -304,9 +312,10 @@ async fn the_real_client_asks_once_follows_no_redirect_reads_no_more_than_the_bo
 
     assert_eq!(prom.ask("redirect").await, None);
     assert_eq!(prom.ask("big").await, None);
-    let started = Instant::now();
-    assert_eq!(prom.ask("slow").await, None);
-    assert!(started.elapsed() < Duration::from_millis(6500), "{:?}", started.elapsed());
+    // A query the double never answers ends at the client's limit.
+    let hurried = Prometheus::with_limit(&url, None, Duration::from_millis(100)).unwrap();
+    let answer = tokio::time::timeout(HANG_GUARD, hurried.ask("slow")).await.expect("the query ends at its limit");
+    assert_eq!(answer, None);
     let lines: HashSet<String> = seen.lock().unwrap().iter().cloned().collect();
     assert!(!lines.iter().any(|l| l.contains("elsewhere")), "a redirect was followed: {lines:?}");
     server.abort();
@@ -316,12 +325,10 @@ async fn the_real_client_asks_once_follows_no_redirect_reads_no_more_than_the_bo
 async fn prometheus_that_does_not_answer_is_unknown_everywhere_and_a_read_does_not_wait() {
     // Port 9 of loopback: nothing listens, or the sandbox refuses; either way no answer.
     let prom = Arc::new(Prometheus::new("http://127.0.0.1:9", None).unwrap());
-    let board = Arc::new(StatusBoard::new(Duration::from_secs(15)));
+    let board = Arc::new(StatusBoard::new(NEVER_STALE));
     let ws01 = def(json!({"id": "ws01", "kind": "k", "status": source()}));
     board.keep("ws01", ws01.status.as_ref().unwrap(), Instant::now(), up("16"));
-    let started = Instant::now();
     round(&prom, &board, vec![ws01.clone()]).await;
-    assert!(started.elapsed() < Duration::from_millis(6500));
     assert_eq!(
         board.shown("ws01", ws01.status.as_ref(), Instant::now()),
         Some(Shown::unknown(ws01.status.as_ref().unwrap()))

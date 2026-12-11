@@ -1,10 +1,12 @@
 //! The HTTP API in process: the router is called with requests and an entrance attached, as the accept loops attach it.
 //! (Binding a TCP port is not possible where these run; the Unix socket is tested in `socket.rs`.)
 
+mod guard;
+
+use guard::HANG_GUARD;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Extension;
@@ -1125,16 +1127,17 @@ async fn the_event_stream_sends_the_backlog_and_then_what_happens() {
     let mut body = resp.into_body();
     let mut text = String::new();
     // read until the backlog (resource created, reserved) is in
-    while !text.contains("\"kind\":\"reserved\"") {
-        let frame = tokio::time::timeout(Duration::from_secs(20), body.frame())
-            .await
-            .expect("a frame in time")
-            .expect("the stream goes on")
-            .unwrap();
-        if let Some(d) = frame.data_ref() {
-            text.push_str(&String::from_utf8_lossy(d));
+    // One guard over the whole wait: the stream's keep-alive frames would renew a limit on each.
+    tokio::time::timeout(HANG_GUARD, async {
+        while !text.contains("\"kind\":\"reserved\"") {
+            let frame = body.frame().await.expect("the stream goes on").unwrap();
+            if let Some(d) = frame.data_ref() {
+                text.push_str(&String::from_utf8_lossy(d));
+            }
         }
-    }
+    })
+    .await
+    .expect("the backlog arrives");
     assert!(
         text.contains("event: change") && text.contains("id: 1") && text.contains("\"kind\":\"resource-created\""),
         "{text}"
@@ -1153,16 +1156,17 @@ async fn the_event_stream_sends_the_backlog_and_then_what_happens() {
         Some(json!({"share": ["bob"]})),
     )
     .await;
-    while !text.contains("\"kind\":\"shared\"") {
-        let frame = tokio::time::timeout(Duration::from_secs(20), body.frame())
-            .await
-            .expect("a frame in time")
-            .expect("the stream goes on")
-            .unwrap();
-        if let Some(d) = frame.data_ref() {
-            text.push_str(&String::from_utf8_lossy(d));
+    // One guard over the whole wait: the stream's keep-alive frames would renew a limit on each.
+    tokio::time::timeout(HANG_GUARD, async {
+        while !text.contains("\"kind\":\"shared\"") {
+            let frame = body.frame().await.expect("the stream goes on").unwrap();
+            if let Some(d) = frame.data_ref() {
+                text.push_str(&String::from_utf8_lossy(d));
+            }
         }
-    }
+    })
+    .await
+    .expect("the later change arrives");
     // a person with a read scope may listen, a host token may not
     let s = make_token(&api, "host:ws01").await;
     assert_eq!(api.token(&s, "GET", "/api/v1/events", None).await.status, StatusCode::FORBIDDEN);

@@ -7,6 +7,7 @@
 //! from any thread, inside another runtime or not.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -126,12 +127,39 @@ struct State {
     busy: BTreeSet<(String, String)>,
 }
 
+/// The wait for a limit to pass.
+type Passing = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// How the time of a call's limits passes: by the machine's clock, but where a test passes it itself.
+#[derive(Clone)]
+pub struct Timer(Arc<dyn Fn(Duration) -> Passing + Send + Sync>);
+
+impl Timer {
+    /// A timer whose `passed(limit)` ends when `limit` has passed.
+    pub fn new(passed: impl Fn(Duration) -> Passing + Send + Sync + 'static) -> Self {
+        Self(Arc::new(passed))
+    }
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        Self::new(|limit| Box::pin(tokio::time::sleep(limit)))
+    }
+}
+
+impl std::fmt::Debug for Timer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Timer")
+    }
+}
+
 #[derive(Debug)]
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     status_slots: Semaphore,
     stop: watch::Sender<bool>,
+    timer: Timer,
 }
 
 impl Shared {
@@ -149,6 +177,7 @@ pub struct Adapters {
     status_ttl: Duration,
     parallel: usize,
     retries: u32,
+    status_wait: Duration,
 }
 
 impl Drop for Adapters {
@@ -183,12 +212,31 @@ impl Adapters {
                 changed: Condvar::new(),
                 status_slots: Semaphore::new(parallel),
                 stop: watch::channel(false).0,
+                timer: Timer::default(),
             }),
             runtime: OnceLock::new(),
             status_ttl,
             parallel,
             retries: retries.max(1),
+            status_wait: STATUS_WAIT,
         }
+    }
+
+    /// The same adapters, with the limits of their calls passing by `timer` and a read waiting `status_wait` for
+    /// `status`. Only before the first call: a server keeps the machine's clock and [`STATUS_WAIT`].
+    #[must_use]
+    pub fn with_waits(mut self, timer: Timer, status_wait: Duration) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.timer = timer;
+        }
+        self.status_wait = status_wait;
+        self
+    }
+
+    /// How long a read waits for `status` calls.
+    #[must_use]
+    pub fn status_wait(&self) -> Duration {
+        self.status_wait
     }
 
     /// Adapters known by name only: a resource may list them, nothing can be run.
@@ -550,20 +598,24 @@ async fn run(shared: &Shared, definition: &Definition, call: &Call) -> Ran {
         }
     }));
     let mut read_err = tokio::spawn(drain(stderr, MAX_STDERR, Arc::clone(&err), || {}));
-    let ended = tokio::time::timeout(definition.timeout, async {
+    let to_the_end = async {
         let status = child.wait().await;
         let both = async {
             let _ = (&mut read_out).await;
             let _ = (&mut read_err).await;
         };
         // What the adapter left behind holds a pipe open: the group goes, and the answer is what was written.
-        if tokio::time::timeout(PIPE_GRACE, both).await.is_err() {
-            group.kill();
+        tokio::select! {
+            biased;
+            () = both => {}
+            () = (shared.timer.0)(PIPE_GRACE) => group.kill(),
         }
         status
-    });
+    };
     let ended = tokio::select! {
-        e = ended => Some(e),
+        biased;
+        status = to_the_end => Some(Ok(status)),
+        () = (shared.timer.0)(definition.timeout) => Some(Err(())),
         _ = stop.changed() => None,
     };
     writer.abort();
@@ -574,7 +626,7 @@ async fn run(shared: &Shared, definition: &Definition, call: &Call) -> Ran {
             Ok(status)
         }
         Some(Ok(Err(e))) => Err(format!("cannot be waited for: {}", e.kind())),
-        Some(Err(_)) => Err("the time limit".to_owned()),
+        Some(Err(())) => Err("the time limit".to_owned()),
         None => Err("the server stops".to_owned()),
     };
     if status.is_err() {

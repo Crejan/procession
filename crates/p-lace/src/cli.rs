@@ -1243,8 +1243,9 @@ fn serve(cli: &Cli) -> Outcome {
             }
             Err(e) => tracing::warn!("SIGHUP cannot be taken: {}", e.kind()),
         }
-        let stop = async {
-            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        // Taken before the server listens: whoever finds it listening may end it.
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let stop = async move {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
                 _ = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending::<()>().await } } => {}
@@ -1450,7 +1451,8 @@ mod tests {
 
     #[test]
     fn show_and_list_print_status_and_facts_escaped_and_json_carries_them() {
-        let board = Arc::new(StatusBoard::new(Duration::from_secs(15)));
+        // No answer ages here: how long one is shown is tests/status.rs's.
+        let board = Arc::new(StatusBoard::new(Duration::MAX));
         let core = Core::new(MemStore::new(), crate::Policy::default()).with_status(Arc::clone(&board));
         let root = Actor { is_root: true, ..Actor::new("root", &[], Surface::Cli) };
         let now = Timestamp::from_second(1_800_000_000).unwrap();
