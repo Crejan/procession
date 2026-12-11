@@ -21,8 +21,8 @@ WHAT IS A WAIT. By kind: `sleep`; `timed-wait` (a receive, wait or join with a l
 connect limit); `clock` (the real clock read: a deadline poll, an assertion on elapsed time); `duration` (a literal
 length of real time on a line of Rust or Swift test code that names it as a limit: timeout, deadline, window, grace,
 tick, pause and the like, which a program under test then waits out);
-`command-limit` (a limit around a command, and a script's own patience variable). Shell lines inside a Rust or Swift
-string (a stand-in program) count too.
+`command-limit` (a limit around a command, and a script's own patience variable). A shell program inside a string of Rust, Swift
+or Python code (a stand-in a test writes) counts too, also after an escaped newline in it.
 
 THE HANG GUARD. A limit that is the crate's one constant HANG_GUARD (in a script: $HANG_GUARD; Swift: hangGuard) and
 nothing else needs no list line. The helper's own pauses and clock reads are listed with the kind `guard`.
@@ -38,6 +38,10 @@ WHAT THIS CANNOT SEE, and the list does not cover:
   - a deadline computed from the wall clock (SystemTime::now, `date` without +%s) with no sleep or limit beside it;
   - a wait spelled in a way the patterns below do not know (a busy loop, a count of iterations without a pause, a
     number of seconds handed to a script's own waiting function);
+  - a command put together before it runs: the program's name in a variable or joined from two pieces, program and
+    length apart in a list (Python's subprocess) or on two lines;
+  - a blocking call without a limit in test code (Command::output, status, wait, a helper that runs a program to its
+    end): it has neither a length of time nor a clock read, and a hang there lasts until the sweep's own ceiling;
   - a race with no wait at all: a reader that meets a half-written file;
   - a new wait in a file that a `hand` or `owed` line takes as a whole.
 A wait hidden in a test helper is seen where the helper is written, in whichever crate that is, and listed there once:
@@ -58,13 +62,15 @@ WHOLE_FILE = (OWED_KIND, HAND_KIND)
 KINDS = ("sleep", "timed-wait", "socket-limit", "clock", "duration", "command-limit", GUARD_KIND) + WHOLE_FILE
 
 Hit = collections.namedtuple("Hit", "path line function kind text")
+QUOTE = "\x01"  # in `strings`, the place where a literal starts; not a blank to `strip`
 
 
 # -- source text -------------------------------------------------------------------------------------------------------------
 
 def split_code(text, swift=False):
     """(code, strings): `code` is `text` with comments and the inside of string and character literals blanked, line for
-    line; `strings` holds the inside of the string literals at their places, everything else blanked."""
+    line; `strings` holds the inside of the string literals at their places, QUOTE where one starts, everything else
+    blanked."""
     code = list(text)
     strings = [c if c == "\n" else " " for c in text]
     i, n = 0, len(text)
@@ -101,17 +107,20 @@ def split_code(text, swift=False):
             a = i + m.end()
             j = text.find(close, a)
             j = n if j < 0 else j
+            strings[a - 1] = QUOTE
             blank(a, j, True)
             i = j + len(close)
         elif swift and text.startswith('"""', i):
             j = text.find('"""', i + 3)
             j = n if j < 0 else j
+            strings[i + 2] = QUOTE
             blank(i + 3, j, True)
             i = j + 3
         elif c == '"':
             j = i + 1
             while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
+            strings[i] = QUOTE
             blank(i + 1, min(j, n), True)
             i = j + 1
         elif not swift and c == "'":
@@ -307,14 +316,18 @@ RUST = (
 )
 
 # Shell, also inside a string of a Rust or Swift file (a stand-in program a test writes).
-COMMAND_START = r"(?:^|[;&|(){}`!]|\$\(|\b(?:then|do|else|exec|if|while|until|command|nohup|setsid)\b|[\"'])\s*"
+COMMAND_START = (r"(?:^|[;&|(){}`!]|\$\(|\b(?:then|do|else|exec|if|while|until|command|nohup|setsid|env)\b|[\"'])\s*"
+                 r"(?:[A-Za-z_]\w*=[^\s;&|]*\s+)*")
+# A length: digits, a variable, or what a format string or a Swift interpolation fills in.
+LENGTH = r"[\"']?(?:[0-9$]|\{|\\\()"
 PROGRAM_PATH = r"(?:/(?:usr/)?bin/)?"
 SHELL = (
     ("sleep", re.compile(COMMAND_START + PROGRAM_PATH
-                         + r"sleep\s+(?!infinity\b)(?![\"']?\$\{?HANG_GUARD\b)[\"']?[0-9.$]")),
+                         + r"sleep\s+(?!infinity\b)(?![\"']?\$\{?HANG_GUARD\b)(?:[\"']?\.|" + LENGTH + r")")),
     ("command-limit", re.compile(
         r"\btime_limit\s+(?![\"']?\$(?:\(\([^)]*)?\{?HANG_GUARD\b)[\"']?[0-9$]|"
-        + COMMAND_START + PROGRAM_PATH + r"timeout\s+(?:--?[A-Za-z-]+(?:[= ][0-9A-Z]+)?\s+)*(?![\"']?\$\{?HANG_GUARD\b)[\"']?[0-9$]"
+        + COMMAND_START + PROGRAM_PATH + r"timeout\s+(?:--?[A-Za-z-]+(?:[= ][0-9A-Z]+)?\s+)*(?![\"']?\$\{?HANG_GUARD\b)"
+        + LENGTH +
         r"|\bread\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*t\s*[\"']?[0-9$]"
         r"|--max-time\b|--connect-timeout\b|ConnectTimeout=|\bflock\s+(?:-[A-Za-z]+\s+)*-w\b"
         r"|\b[A-Za-z_]*(?:PATIENCE|TIMEOUT|DEADLINE|GRACE|patience|deadline)[A-Za-z_]*=[\"']?[0-9]")),
@@ -339,6 +352,13 @@ SWIFT = (
 
 def matches(patterns, line):
     return [kind for kind, pattern in patterns if pattern.search(line)]
+
+
+def program_matches(patterns, text):
+    """`matches` for text that may hold a program: read as it stands, and with a command starting at each escaped newline
+    (at any depth of quoting: a printf or an `echo -e` unfolds it later) and at each string literal."""
+    broken = re.sub(r"\\+t", " ", re.sub(r"\\+[nr]|" + QUOTE, " ; ", text))
+    return matches(patterns, text.replace(QUOTE, " ").strip()) + matches(patterns, broken.strip())
 
 
 def rust_hits(rel, text, code, strings, whole):
@@ -366,7 +386,7 @@ def rust_hits(rel, text, code, strings, whole):
                     continue
                 found.append(kind)
         if string.strip():
-            found += matches(SHELL, string.strip()) + matches(PYTHON[:1], string)
+            found += program_matches(SHELL, string) + program_matches(PYTHON[:1], string)
         if found:  # one line, one entry
             hits.append(Hit(rel, number, names.get(number, "-"), found[0], " ".join(original.split())))
     return hits
@@ -393,7 +413,8 @@ def without_comment(line):
 
 
 def script_hits(rel, text, python):
-    patterns = PYTHON if python else SHELL + PYTHON[:2]  # a shell script may carry Python in a here-document
+    # A shell script may carry Python in a here-document, a Python one a shell program in a string.
+    patterns, carried = (PYTHON, SHELL) if python else (SHELL + PYTHON[:2], ())
     hits, function = [], "-"
     for number, original in enumerate(text.split("\n"), 1):
         line = without_comment(original)
@@ -402,7 +423,9 @@ def script_hits(rel, text, python):
             function = defined.group(2 if python else 1)
         elif python and line and not line[0].isspace():
             function = "-"
-        found = matches(patterns, line)
+        found = program_matches(patterns, line)
+        if python and re.search(r"[\"']", line):
+            found += program_matches(carried, line)
         if found:
             hits.append(Hit(rel, number, function, found[0], " ".join(original.split())))
         if not python and (re.match(r"\}", line) or (defined and re.search(r"\}\s*$", line))):
@@ -419,7 +442,7 @@ def swift_hits(rel, text):
         if "hangGuard" in line:
             found = [k for k in found if k not in ("timed-wait", "duration")]
         if string.strip():
-            found += matches(SHELL, string.strip()) + matches(PYTHON[:1], string)
+            found += program_matches(SHELL, string) + program_matches(PYTHON[:1], string)
         if found:
             hits.append(Hit(rel, number, names.get(number, "-"), found[0], " ".join(original.split())))
     return hits

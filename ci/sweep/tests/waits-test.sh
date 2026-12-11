@@ -43,6 +43,36 @@ printf 'pub fn run() {\n    std::thread::%s(PAUSE);\n}\n#[cfg(test)]\nmod tests 
 judge 1 "FAIL unlisted wait (timed-wait) crates/c/src/lib.rs:7 in t:"
 judge 1 "red: 1 waits"
 
+name=a_wait_inside_a_stand_in_program_is_found_however_its_command_starts
+# rust BODY: a tree whose only test has BODY as its third line.
+rust() {
+  tree
+  printf '#[test]\nfn t() {\n    %s\n}\n' "$1" > "$T/tree/crates/c/tests/t.rs"
+}
+found="FAIL unlisted wait ($S) crates/c/tests/t.rs:3 in t:"
+rust "run(\"echo ready\\n$S 600\");"            # after an escaped newline
+judge 1 "$found"
+rust "run(\"true;\\t$S 600\");"                 # after an escaped tab
+judge 1 "$found"
+rust "run(r#\"printf 'a\\n$S 600' > x\"#);"     # a raw string that a printf unfolds
+judge 1 "$found"
+rust "sh.args([\"-c\", \"$S 600\"]);"           # a second string literal of the line
+judge 1 "$found"
+rust "run(&format!(\"$S {secs}\"));"            # the length is filled in
+judge 1 "$found"
+rust "run(\"X=1 $S 600\");"
+judge 1 "$found"
+rust "run(\"env $S 600\");"
+judge 1 "$found"
+rust "run(\"import time\\ntime.$S(5)\");"       # Python in a string
+judge 1 "$found"
+tree
+printf 'printf "#!/bin/sh\\n%s 600\\n" > stand-in\n' "$S" > "$T/tree/ci/x/tests/a-test.sh"
+judge 1 "FAIL unlisted wait ($S) ci/x/tests/a-test.sh:1"
+tree
+printf 'STAND_IN = "#!/bin/sh\\n%s 600\\n"\n' "$S" > "$T/tree/ci/x/tests/test_a.py"
+judge 1 "FAIL unlisted wait ($S) ci/x/tests/test_a.py:1"
+
 name=a_listed_wait_passes_and_stays_listed_when_lines_move
 tree
 printf '%s 5\n' "$S" > "$T/tree/ci/x/tests/a-test.sh"

@@ -53,6 +53,7 @@ crates/p-robe/src/testguard.rs	recv_where	guard	if begun.elapsed() >= HANG_GUARD
 
 # What cannot be an event or a clock of the test, and what only looks like a wait.
 crates/p-lace/src/adapters.rs	an_adapters_answer_written_before_its_exit_is_read_whole_however_busy_the_machine	sleep	let leaves = format!("exec 3>\"$0\"; sleep 600 & exec 3>&-; {answers}");	a stand-in program that outlasts the hang guard: only the kill of its group ends it in time
+crates/p-lace/tests/adapters.rs	exit_codes_the_time_limit_and_bad_output_end_as_the_contract_says	sleep	let act = s.spawn(|| run("exec 3>\"$d/alive\"\nsleep 600 &\necho ready >&3\nsleep 600"));	a stand-in program that outlasts the hang guard: only the kill of its group ends it in time
 crates/p-lace/src/cli.rs	show_and_list_print_status_and_facts_escaped_and_json_carries_them	clock	board.keep("ws01", &source, Instant::now(), Shown { state: State::Up, facts });	a stamp or a point to count from; nothing is judged by how long the test took
 crates/p-lace/tests/host_cmd.rs	the_sync_loop_says_when_it_starts_failing_and_when_it_recovers_once_each	duration	assert_eq!(pauses, vec![Duration::from_secs(30); 6], "the poll interval, and no real waiting");	a value that is parsed, computed with or compared; nothing waits
 crates/p-lace/tests/status.rs	an_answer_older_than_status_cache_or_of_another_source_is_unknown	clock	let t0 = Instant::now();	a stamp or a point to count from; nothing is judged by how long the test took
