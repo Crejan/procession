@@ -18,7 +18,7 @@
 //!     move |conn: &mut Conn| {
 //!         let submit = conn.submit();
 //!         conn.send(&Offer::new(&site, &submit).line(&submit)); // approved, with a good clearance
-//!         conn.wait_for("\"type\":\"ack\"", std::time::Duration::from_secs(30));
+//!         conn.wait_for("\"type\":\"ack\"");
 //!     }
 //! });
 //! // Build the service with `Settings::broker` and `broker.root_pem()` as its `tls_root`, then
@@ -31,8 +31,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::pem::PemObject as _;
@@ -45,6 +45,7 @@ use crate::exchange::{
     Answer, Approved as ApprovedAnswer, ClearanceAnswer, ClearancePolicy, LineBuffer, Message, Outcome, Submit,
 };
 use crate::sign::{Signer, sign_approval, sign_clearance};
+use crate::testing::HANG_GUARD;
 use crate::{DocumentHash, Timestamp};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -124,13 +125,20 @@ pub enum Got {
     Closed,
 }
 
+/// What the service sent, line by line with the connection it came on, and a bell for whoever waits for more.
+#[derive(Default)]
+struct Seen {
+    lines: Mutex<Vec<(usize, String)>>,
+    more: Condvar,
+}
+
 /// One connection, seen from the broker's end. A script gets it to read the service's lines and to answer.
 pub struct Conn {
     tls: rustls::StreamOwned<rustls::ServerConnection, UnixStream>,
     lines: LineBuffer,
     /// How many connections came before this one.
     pub index: usize,
-    seen: Arc<Mutex<Vec<(usize, String)>>>,
+    seen: Arc<Seen>,
 }
 
 impl Conn {
@@ -139,7 +147,8 @@ impl Conn {
         loop {
             if let Ok(Some(line)) = self.lines.next_line() {
                 let line = String::from_utf8_lossy(&line).into_owned();
-                self.seen.lock().expect("lines").push((self.index, line.clone()));
+                self.seen.lines.lock().expect("lines").push((self.index, line.clone()));
+                self.seen.more.notify_all();
                 return Got::Line(line);
             }
             let _ = self.tls.sock.set_read_timeout(Some(wait));
@@ -158,9 +167,9 @@ impl Conn {
     /// The service's first line, which is its `submit`.
     ///
     /// # Panics
-    /// If it is not one, or none comes in 30 seconds.
+    /// If it is not one, or none comes.
     pub fn submit(&mut self) -> Submit {
-        let Got::Line(line) = self.read(Duration::from_secs(30)) else { panic!("no submit") };
+        let Got::Line(line) = self.read(HANG_GUARD) else { panic!("no submit") };
         match FromService::parse(line.as_bytes()) {
             Ok(FromService::Exchange(message)) => match *message {
                 Message::Submit(submit) => submit,
@@ -191,29 +200,54 @@ impl Conn {
         let _ = self.tls.flush();
     }
 
-    /// Answers every `ping` with a `pong` for `how_long`.
-    pub fn pong_for(&mut self, how_long: Duration) {
-        let until = Instant::now() + how_long;
-        while Instant::now() < until {
-            if let Got::Line(line) = self.read(Duration::from_millis(10))
-                && line.contains("\"type\":\"ping\"")
-            {
-                self.send(b"{\"schema_version\":1,\"type\":\"pong\"}\n");
+    /// Answers every `ping` with a `pong` until the service closes the connection.
+    ///
+    /// # Panics
+    /// If the service neither sends nor closes (the hang guard).
+    pub fn pong_until_closed(&mut self) {
+        loop {
+            match self.read(HANG_GUARD) {
+                Got::Line(line) if line.contains("\"type\":\"ping\"") => self.pong(),
+                Got::Line(_) => {}
+                Got::Quiet => panic!("the service said nothing and did not close"),
+                Got::Closed => return,
             }
         }
     }
 
-    /// Reads until a line containing `needle` arrives or the connection ends; whether it came.
-    pub fn wait_for(&mut self, needle: &str, within: Duration) -> bool {
-        let until = Instant::now() + within;
-        while Instant::now() < until {
-            match self.read(Duration::from_millis(10)) {
+    /// Sends one `pong`.
+    pub fn pong(&mut self) {
+        self.send(b"{\"schema_version\":1,\"type\":\"pong\"}\n");
+    }
+
+    /// Reads until a line containing `needle` arrives (`true`) or the connection ends (`false`).
+    ///
+    /// # Panics
+    /// If neither happens (the hang guard).
+    pub fn wait_for(&mut self, needle: &str) -> bool {
+        loop {
+            match self.read(HANG_GUARD) {
                 Got::Line(line) if line.contains(needle) => return true,
                 Got::Closed => return false,
-                Got::Line(_) | Got::Quiet => {}
+                Got::Line(_) => {}
+                Got::Quiet => panic!("no line with {needle}, and the connection stayed open"),
             }
         }
-        false
+    }
+
+    /// Holds the connection open until the service closes it: a script that has said what it has to say must not be the
+    /// one to end the connection while the service is still reading.
+    ///
+    /// # Panics
+    /// If it does not close (the hang guard).
+    pub fn until_closed(&mut self) {
+        loop {
+            match self.read(HANG_GUARD) {
+                Got::Closed => return,
+                Got::Line(_) => {}
+                Got::Quiet => panic!("the service did not close the connection"),
+            }
+        }
     }
 }
 
@@ -227,7 +261,7 @@ pub struct ScriptedBroker {
     socket: PathBuf,
     root_pem: String,
     stop: Arc<AtomicBool>,
-    seen: Arc<Mutex<Vec<(usize, String)>>>,
+    seen: Arc<Seen>,
     connections: Arc<AtomicUsize>,
 }
 
@@ -256,7 +290,7 @@ impl ScriptedBroker {
         let listener = UnixListener::bind(&socket).expect("a socket can be bound here");
         listener.set_nonblocking(true).expect("non-blocking");
         let (stop, seen, connections) =
-            (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicUsize::new(0)));
+            (Arc::new(AtomicBool::new(false)), Arc::new(Seen::default()), Arc::new(AtomicUsize::new(0)));
         let (st, sn, cn) = (Arc::clone(&stop), Arc::clone(&seen), Arc::clone(&connections));
         std::thread::spawn(move || {
             while !st.load(Ordering::SeqCst) {
@@ -312,32 +346,42 @@ impl ScriptedBroker {
     /// What the service sent on connection `index`, line by line.
     #[must_use]
     pub fn lines(&self, index: usize) -> Vec<String> {
-        self.seen.lock().expect("lines").iter().filter(|(i, _)| *i == index).map(|(_, l)| l.clone()).collect()
+        self.seen().into_iter().filter(|(i, _)| *i == index).map(|(_, l)| l).collect()
     }
 
     /// Every line the service sent, with the connection it came on.
     #[must_use]
     pub fn seen(&self) -> Vec<(usize, String)> {
-        self.seen.lock().expect("lines").clone()
+        self.seen.lines.lock().expect("lines").clone()
     }
 
     /// How many lines of this `type` the service sent, on any connection.
     #[must_use]
     pub fn count(&self, kind: &str) -> usize {
-        let needle = format!("\"type\":\"{kind}\"");
-        self.seen.lock().expect("lines").iter().filter(|(_, l)| l.contains(&needle)).count()
+        of_kind(&self.seen.lines.lock().expect("lines"), kind)
     }
 
-    /// As [`ScriptedBroker::count`] after waiting (up to 15 seconds) for at least `at_least`: the broker's thread reads what the
-    /// service wrote a moment after the service has gone on.
+    /// As [`ScriptedBroker::count`] once there are at least `at_least`: the broker's thread reads what the service wrote a
+    /// moment after the service has gone on.
+    ///
+    /// # Panics
+    /// If they never come (the hang guard).
     #[must_use]
     pub fn count_soon(&self, kind: &str, at_least: usize) -> usize {
-        let started = Instant::now();
-        while self.count(kind) < at_least && started.elapsed() < Duration::from_secs(15) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self.count(kind)
+        let lines = self.seen.lines.lock().expect("lines");
+        let (lines, waited) = self
+            .seen
+            .more
+            .wait_timeout_while(lines, HANG_GUARD, |lines| of_kind(lines, kind) < at_least)
+            .expect("lines");
+        assert!(!waited.timed_out(), "the service never sent {at_least} line(s) of type {kind}");
+        of_kind(&lines, kind)
     }
+}
+
+fn of_kind(lines: &[(usize, String)], kind: &str) -> usize {
+    let needle = format!("\"type\":\"{kind}\"");
+    lines.iter().filter(|(_, l)| l.contains(&needle)).count()
 }
 
 impl Drop for ScriptedBroker {

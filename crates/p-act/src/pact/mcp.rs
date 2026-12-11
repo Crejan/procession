@@ -382,6 +382,7 @@ mod tests {
     use crate::pact::rt::{SystemClock, SystemRandomSource};
     use crate::pact::transport::{Memory, TransportError};
     use crate::sign::{PublicKey, signature_from_base64, verify_call};
+    use crate::testing::{HANG_GUARD, holds, recv};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use std::io::{BufRead, BufReader};
@@ -459,7 +460,8 @@ mod tests {
     fn env(
         handler: impl Fn(&Service, &Value, &CancelToken) -> Result<Value, TransportError> + Send + Sync + 'static,
     ) -> Env {
-        env_with(handler, Duration::from_secs(3600), &["a.example"])
+        // No tick of the ticker in any test.
+        env_with(handler, HANG_GUARD * 30, &["a.example"])
     }
 
     struct Client {
@@ -470,7 +472,7 @@ mod tests {
 
     fn connect(ctx: &Arc<Context>) -> Client {
         let (a, b) = UnixStream::pair().unwrap();
-        a.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        a.set_read_timeout(Some(HANG_GUARD)).unwrap();
         let ctx = Arc::clone(ctx);
         let reader = b.try_clone().unwrap();
         let server = std::thread::spawn(move || serve(&ctx, reader, b));
@@ -491,8 +493,8 @@ mod tests {
         fn recv(&mut self) -> Value {
             let mut line = String::new();
             // A server that has closed may reset instead of ending the stream (macOS): either is "closed".
-            let _ = self.r.read_line(&mut line);
-            assert!(!line.is_empty(), "the server closed");
+            let read = self.r.read_line(&mut line);
+            assert!(!line.is_empty(), "the server closed, or said nothing: {read:?}");
             serde_json::from_str(&line).unwrap()
         }
 
@@ -658,19 +660,20 @@ mod tests {
         let saw_cancel = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&saw_cancel);
         let e = env(move |_, _, cancel| {
+            let (told, cancelled) = std::sync::mpsc::channel::<()>();
+            cancel.on_cancel(move || {
+                let _ = told.send(());
+            });
             started_tx.lock().unwrap().send(()).unwrap();
-            for _ in 0..2000 {
-                if cancel.is_cancelled() {
-                    seen.store(true, Ordering::SeqCst);
-                    return Err(TransportError::Lost("cancelled".into()));
-                }
-                std::thread::sleep(Duration::from_millis(5));
+            if cancelled.recv_timeout(HANG_GUARD).is_ok() {
+                seen.store(true, Ordering::SeqCst);
+                return Err(TransportError::Lost("cancelled".into()));
             }
             Err(TransportError::Lost("never cancelled".into()))
         });
         let mut c = connect(&e.ctx);
         c.call(11, "rt_procs", &on_a(), None);
-        started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        recv("the call reaches the service", &started_rx);
         c.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 11, "reason": "changed my mind"}}));
         // The next thing the client hears is the answer to its next request, not to the cancelled one.
         c.send(&json!({"jsonrpc": "2.0", "id": 12, "method": "ping"}));
@@ -686,19 +689,19 @@ mod tests {
         let saw_cancel = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&saw_cancel);
         let e = env(move |_, _, cancel| {
+            let (told, cancelled) = std::sync::mpsc::channel::<()>();
+            cancel.on_cancel(move || {
+                let _ = told.send(());
+            });
             started_tx.lock().unwrap().send(()).unwrap();
-            for _ in 0..2000 {
-                if cancel.is_cancelled() {
-                    seen.store(true, Ordering::SeqCst);
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
+            if cancelled.recv_timeout(HANG_GUARD).is_ok() {
+                seen.store(true, Ordering::SeqCst);
             }
             Err(TransportError::Lost("gone".into()))
         });
         let mut c = connect(&e.ctx);
         c.call(1, "rt_procs", &on_a(), None);
-        started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        recv("the call reaches the service", &started_rx);
         c.finish(); // closes its input: the server returns, having cancelled the call
         assert!(saw_cancel.load(Ordering::SeqCst));
     }
@@ -711,7 +714,7 @@ mod tests {
         let held = Mutex::new(held);
         let e = env_with(
             move |_, r, _| {
-                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                let _ = held.lock().unwrap().recv_timeout(HANG_GUARD);
                 Ok(done(r, 0, "x"))
             },
             Duration::from_millis(40),
@@ -753,10 +756,12 @@ mod tests {
         );
         let _ = release.send(());
         c.finish();
-        // No token: the ticker never starts, however long the service takes (it takes a while, to give one the chance).
+        // No token: no ticker for that call. It is held beside one that has a token, and only that one ticks.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
         let e = env_with(
-            |_, r, _| {
-                std::thread::sleep(Duration::from_millis(200));
+            move |_, r, _| {
+                let _ = held.lock().unwrap().recv_timeout(HANG_GUARD);
                 Ok(done(r, 0, "x"))
             },
             Duration::from_millis(20),
@@ -764,7 +769,21 @@ mod tests {
         );
         let mut c = connect(&e.ctx);
         c.call(1, "rt_procs", &on_a(), None);
-        assert_eq!(c.recv()["id"], 1, "no notification came first");
+        c.call(2, "rt_procs", &on_a(), Some(json!({"progressToken": "second"})));
+        let (mut ticks, mut results) = (0, 0);
+        while results < 2 {
+            let m = c.recv();
+            if m["method"] == "notifications/progress" {
+                assert_eq!(m["params"]["progressToken"], "second", "{m}");
+                ticks += 1;
+                if ticks == 3 {
+                    let _ = release.send(());
+                    let _ = release.send(());
+                }
+            } else {
+                results += 1;
+            }
+        }
         c.finish();
     }
 
@@ -782,17 +801,6 @@ mod tests {
         let r = c.recv();
         assert!(!r.to_string().contains("the service says hello"));
         c.finish();
-    }
-
-    /// Polls `done` for up to ten seconds.
-    fn eventually(what: &str, done: impl Fn() -> bool) {
-        for _ in 0..2000 {
-            if done() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("not reached: {what}");
     }
 
     #[test]
@@ -817,19 +825,19 @@ mod tests {
         for i in 0..5 {
             c.call(100 + i, "rt_procs", &on_a(), None);
         }
-        eventually("five in flight", || calls().len() == 5);
+        holds("five in flight", || calls().len() == 5);
         c.call(200, "rt_procs", &json!({"host": A, "claim": "the sixth"}), None);
         c.call(201, "rt_procs", &on_a(), None);
-        eventually("two held", || e.ctx.places.held() == 2);
+        holds("two held", || e.ctx.places.held() == 2);
         // A held call that is cancelled leaves its turn and is never signed.
         c.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 201}}));
-        eventually("the cancelled one gone", || e.ctx.places.held() == 1);
+        holds("the cancelled one gone", || e.ctx.places.held() == 1);
         // The held ones are bounded: one more than `MAX_HELD` is told to try later at once.
         let held = MAX_HELD as u64;
         for i in 1..held {
             c.call(300 + i, "rt_procs", &on_a(), None);
         }
-        eventually("all held", || e.ctx.places.held() == MAX_HELD);
+        holds("all held", || e.ctx.places.held() == MAX_HELD);
         c.call(999, "rt_procs", &on_a(), None);
         let r = c.recv();
         assert_eq!(r["id"], 999);
@@ -845,7 +853,7 @@ mod tests {
         };
         release.send(()).unwrap();
         ended(&mut c);
-        eventually("the sixth in flight", || calls().len() == 6);
+        holds("the sixth in flight", || calls().len() == 6);
         assert_eq!((signed(), e.ctx.places.held()), (6, MAX_HELD - 1));
         assert_eq!(calls()[5]["params"]["arguments"]["claim"], "the sixth");
         // Every call held runs in the end, never more than five at once; the cancelled one never does.
@@ -871,7 +879,7 @@ mod tests {
                 v["result"]["isError"] = json!(false);
                 Ok(v)
             },
-            Duration::from_secs(3600),
+            HANG_GUARD * 30,
             &["a.example", "b.example"],
         );
         let mut c = connect(&e.ctx);

@@ -73,6 +73,10 @@ pub mod settings;
 pub mod sign;
 #[cfg(feature = "formats")]
 pub mod sshsig;
+/// The hang guard of the tests (and of the scripted broker): not part of the API.
+#[cfg(any(test, feature = "broker-test-support"))]
+#[doc(hidden)]
+pub mod testing;
 
 #[cfg(feature = "formats")]
 pub use call::{Call, CallContent, CallId, NotShowable, ServiceId};

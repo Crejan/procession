@@ -83,8 +83,13 @@ impl Default for Timing {
 /// How a connection to the broker is opened: the address's wire. The one that matters opens TCP; tests open another.
 type Connector = Box<dyn Fn() -> io::Result<Box<dyn Wire>> + Send + Sync>;
 
+/// What the window, the silence, the pings and the wait for an entry's answer are measured by: the machine's monotonic clock. Only this crate's own
+/// tests set another (`BrokerLink::with_monotonic`, which a build without them does not have).
+type Monotonic = Box<dyn Fn() -> Instant + Send + Sync>;
+
 /// The way to the site's broker.
 pub struct BrokerLink {
+    mono: Monotonic,
     connector: Connector,
     config: Arc<ClientConfig>,
     name: String,
@@ -140,7 +145,15 @@ impl BrokerLink {
     #[doc(hidden)]
     pub fn with_connector(broker: &Broker, connector: Connector, timing: Timing) -> Result<Self, String> {
         let config = client_config(broker.tls_root())?;
-        Ok(Self { connector, config, name: broker.server_name().to_owned(), timing })
+        let mono: Monotonic = Box::new(Instant::now);
+        Ok(Self { mono, connector, config, name: broker.server_name().to_owned(), timing })
+    }
+
+    /// The window, the silence, the pings and an entry's wait by `mono`: for the tests that are about them, which move it themselves.
+    #[cfg(test)]
+    pub(crate) fn with_monotonic(mut self, mono: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        self.mono = Box::new(mono);
+        self
     }
 
     /// Submits `submit` and waits until it is answered, the call's `deadline` passes by `now`, or `cancel` is set. See the
@@ -153,7 +166,7 @@ impl BrokerLink {
         note: &dyn Fn(&str),
         now: &dyn Fn() -> i64,
     ) -> Waited {
-        let first = Instant::now();
+        let first = (self.mono)();
         let mut sent_before = false;
         let mut attempts = 0_u32;
         loop {
@@ -172,7 +185,7 @@ impl BrokerLink {
                 }
             };
             attempts += 1;
-            if !sent_before && first.elapsed() >= self.timing.window {
+            if !sent_before && (self.mono)().saturating_duration_since(first) >= self.timing.window {
                 return Waited::Ended(Told::Unavailable, format!("no-route:broker-connect:{why}"));
             }
             note(&format!("the broker connection ended ({why}); the same bytes are submitted again"));
@@ -194,8 +207,8 @@ impl BrokerLink {
             .map_err(|e| format!("tls:{}", tls_words(&e)))?;
         let line = message.encode().map_err(|e| e.to_string())?;
         conn.write_line(&line, self.timing.io).map_err(|e| word("send", &e))?;
-        let until = Instant::now() + ENTRY_WITHIN;
-        while Instant::now() < until {
+        let until = (self.mono)() + ENTRY_WITHIN;
+        while (self.mono)() < until {
             match conn.read_line(self.timing.tick) {
                 Ok(Some(line)) => return EntryAnswer::parse(&line).map_err(|_| "answer:not-understood".into()),
                 Ok(None) => {}
@@ -244,10 +257,12 @@ impl BrokerLink {
             let line = message.encode().map_err(|e| io::Error::other(e.to_string()))?;
             conn.write_line(&line, self.timing.io)
         };
+        // The silence and the first ping count from before the submit is on its way, never from after the broker has it.
+        let submitted_at = (self.mono)();
         if let Err(e) = write(&mut conn, &FromService::Exchange(Box::new(Message::Submit(submit.clone())))) {
             return again(format!("submit:{}", e.kind()), false);
         }
-        let (mut last_ping, mut last_heard) = (Instant::now(), Instant::now());
+        let (mut last_ping, mut last_heard) = (submitted_at, submitted_at);
         loop {
             if now() >= deadline.unix() {
                 return Attempt::Over(Waited::Deadline);
@@ -256,14 +271,15 @@ impl BrokerLink {
                 let _ = write(&mut conn, &FromService::Exchange(Box::new(Message::Cancel(Cancel { request: hash }))));
                 return Attempt::Over(Waited::Cancelled);
             }
-            if last_heard.elapsed() >= self.timing.silence {
+            let at = (self.mono)();
+            if at.saturating_duration_since(last_heard) >= self.timing.silence {
                 return again("silence".into(), true);
             }
-            if last_ping.elapsed() >= self.timing.ping {
+            if at.saturating_duration_since(last_ping) >= self.timing.ping {
                 if let Err(e) = write(&mut conn, &FromService::Ping) {
                     return again(format!("ping:{}", e.kind()), true);
                 }
-                last_ping = Instant::now();
+                last_ping = at;
             }
             let line = match conn.read_line(self.timing.tick) {
                 Ok(Some(line)) => line,
@@ -273,7 +289,7 @@ impl BrokerLink {
                 }
                 Err(e) => return again(format!("lost:{}", e.kind()), true),
             };
-            last_heard = Instant::now();
+            last_heard = (self.mono)();
             let message = match ToService::parse(&line, POLICY) {
                 Ok(message) => message,
                 // An approved that breaks the clearance rule is a broker that cannot be believed, said as the approval's.

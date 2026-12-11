@@ -40,13 +40,16 @@ pub struct Syslog {
     /// The tag in syslog, and the facility and level: the service's, given by it.
     tag: &'static str,
     priority: &'static str,
+    /// [`TIMEOUT`]; the test that starts a stand-in sets its own.
+    timeout: Duration,
 }
 
 impl Syslog {
     /// Finds `logger` among [`LOGGER_PATHS`]; lines carry `tag` and `priority` (`probe`, `auth.info`).
     #[must_use]
     pub fn new(tag: &'static str, priority: &'static str) -> Self {
-        Self { logger: LOGGER_PATHS.iter().map(PathBuf::from).find(|path| path.is_file()), tag, priority }
+        let logger = LOGGER_PATHS.iter().map(PathBuf::from).find(|path| path.is_file());
+        Self { logger, tag, priority, timeout: TIMEOUT }
     }
 
     /// The command line for one line (tested without running it).
@@ -72,7 +75,7 @@ impl Audit for Syslog {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return Ok(()),
                 Ok(Some(status)) => return Err(format!("logger failed: {status}")),
-                Ok(None) if started.elapsed() > TIMEOUT => {
+                Ok(None) if started.elapsed() > self.timeout => {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err("logger timed out".into());
@@ -247,7 +250,8 @@ mod tests {
         let leak = Leak::new();
         let logger = dir.path().join("logger");
         p_ermit::spawn::stand_in::write(&logger, &format!("#!/bin/sh\n{}", leak.script(&report)), 0o700);
-        Syslog { logger: Some(logger), tag: "t", priority: "daemon.info" }.write("line").unwrap();
+        let timeout = crate::testing::HANG_GUARD;
+        Syslog { logger: Some(logger), tag: "t", priority: "daemon.info", timeout }.write("line").unwrap();
         assert_free(&report, "logger");
     }
 }

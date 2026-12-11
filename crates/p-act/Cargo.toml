@@ -93,5 +93,6 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # `tls12` so that the tests can show that a TLS 1.2 client is refused (the code itself offers TLS 1.3 only).
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1.15", features = ["std"] }
-# `AsyncReadExt` and `AsyncWriteExt` for the tests of the listener's TLS (feature service-http).
-tokio = { version = "1", features = ["io-util"] }
+# `AsyncReadExt` and `AsyncWriteExt` for the tests of the listener's TLS (feature service-http), and the clock a test
+# pauses and moves (`test-util`: test builds only).
+tokio = { version = "1", features = ["io-util", "test-util"] }

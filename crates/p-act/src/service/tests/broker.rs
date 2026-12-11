@@ -15,29 +15,55 @@ use crate::service::broker_testkit::{
     Conn, DECLINED, Got, Offer, ScriptedBroker, Site, TestTls, error_line as error, raw_answer as raw,
 };
 use crate::service::{Approver, BrokerLink, BrokerParts, Timing};
+use crate::testing::{HANG_GUARD, recv};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 
-/// The times, scaled so that a test does not wait ninety seconds.
-/// The times of the two tests that are about silence itself (3 s, not 90): the only ones that wait for it.
-const SHORT: Timing = Timing { silence: Duration::from_secs(3), ..TIMING };
-
+/// The times of every test that is not about one of them: none of the limits can pass while a test runs.
 const TIMING: Timing = Timing {
     ping: Duration::from_millis(100),
-    // Long enough that a busy machine (a script signs with `ssh-keygen` before it answers) is never taken for a dead broker:
-    // the tests of silence itself use `SHORT`.
-    silence: Duration::from_secs(60),
+    silence: HANG_GUARD,
     tick: Duration::from_millis(10),
-    io: Duration::from_secs(2),
+    io: HANG_GUARD,
     pause: Duration::from_millis(50),
+    // Counted only while nothing has been submitted: the tests in which nothing can be.
     window: Duration::from_millis(400),
 };
+
+/// The monotonic clock of a [`BrokerLink`], standing still until the test moves it.
+#[derive(Clone)]
+struct Ticks {
+    from: Instant,
+    moved: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Ticks {
+    fn new() -> Ticks {
+        Ticks { from: Instant::now(), moved: Arc::default() }
+    }
+
+    fn advance(&self, by: Duration) {
+        self.moved.fetch_add(u64::try_from(by.as_millis()).unwrap(), Ordering::SeqCst);
+    }
+
+    fn reader(&self) -> impl Fn() -> Instant + Send + Sync + 'static {
+        let Ticks { from, moved } = self.clone();
+        move || from + Duration::from_millis(moved.load(Ordering::SeqCst))
+    }
+}
+
+/// The document's ping, silence and window, for the tests that move [`Ticks`] through them.
+fn documented() -> Timing {
+    let times = Timing::default();
+    Timing { ping: times.ping, silence: times.silence, window: times.window, ..TIMING }
+}
 
 // ---------------------------------------------------------------------------
 // The rig: the service for the broker, over a Unix socket
 // ---------------------------------------------------------------------------
 
 struct BrokerRig {
+    settings: Settings,
     keys: Site,
     pki: Pki,
     broker: ScriptedBroker,
@@ -50,15 +76,17 @@ impl BrokerRig {
     where
         S: Fn(&mut Conn) + Send + Sync + 'static,
     {
-        BrokerRig::timed(script, TIMING)
+        let tls = TestTls::new("broker.test");
+        BrokerRig::with(script, tls.root_pem(), tls.server(), TIMING, "broker.test", None)
     }
 
-    fn timed<S>(script: impl FnOnce(&Site) -> S, timing: Timing) -> BrokerRig
+    /// The document's times on `ticks`.
+    fn on<S>(ticks: &Ticks, script: impl FnOnce(&Site) -> S) -> BrokerRig
     where
         S: Fn(&mut Conn) + Send + Sync + 'static,
     {
         let tls = TestTls::new("broker.test");
-        BrokerRig::with(script, tls.root_pem(), tls.server(), timing, "broker.test")
+        BrokerRig::with(script, tls.root_pem(), tls.server(), documented(), "broker.test", Some(ticks))
     }
 
     /// `root` is what the service trusts, `server` what the broker presents, `name` what the service checks it for.
@@ -68,6 +96,7 @@ impl BrokerRig {
         server: Arc<rustls::ServerConfig>,
         timing: Timing,
         name: &str,
+        ticks: Option<&Ticks>,
     ) -> BrokerRig
     where
         S: Fn(&mut Conn) + Send + Sync + 'static,
@@ -92,13 +121,16 @@ impl BrokerRig {
         let socket = broker.socket().to_path_buf();
         let connector =
             Box::new(move || UnixStream::connect(&socket).map(|s| Box::new(s) as Box<dyn crate::broker_tls::Wire>));
-        let link = BrokerLink::with_connector(settled, connector, timing).unwrap();
+        let mut link = BrokerLink::with_connector(settled, connector, timing).unwrap();
+        if let Some(ticks) = ticks {
+            link = link.with_monotonic(ticks.reader());
+        }
         let service =
             Service::open(&settings, Demo::new(), Box::new(move |line| sink.lock().unwrap().push(line.to_string())))
                 .unwrap()
                 .with_broker_link(link)
                 .with_clock(keys.service_clock());
-        BrokerRig { keys, pki, broker, service, log }
+        BrokerRig { settings, keys, pki, broker, service, log }
     }
 
     /// One `do it` call with `seconds` to its deadline: what the agent is told, and the service's log line.
@@ -143,7 +175,7 @@ fn a_good_approval_and_a_fresh_clearance_are_performed_and_acknowledged_after_on
         move |conn: &mut Conn| {
             let submit = conn.submit();
             say(conn, &Offer::new(&keys, &submit).line(&submit));
-            conn.wait_for("\"type\":\"ack\"", Duration::from_secs(5));
+            conn.wait_for("\"type\":\"ack\"");
         }
     });
     let (outcome, line) = rig.run(30);
@@ -189,7 +221,7 @@ fn what_is_wrong_with_the_approval_or_the_clearance_ends_the_call_unavailable_wi
                 offer.at = at;
                 change(&keys, &mut offer);
                 say(conn, &offer.line(&submit));
-                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(5));
+                conn.wait_for("\"type\":\"ack\"");
             }
         });
         let (outcome, line) = rig.run(30);
@@ -230,7 +262,7 @@ fn a_clearance_is_good_from_sixty_seconds_behind_to_sixty_ahead_and_not_a_second
                 let mut offer = Offer::new(&keys, &submit);
                 offer.at = at;
                 say(conn, &offer.line(&submit));
-                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(30));
+                conn.wait_for("\"type\":\"ack\"");
             }
         });
         let (outcome, line) = rig.run(30);
@@ -254,7 +286,7 @@ fn an_approval_by_a_key_the_site_did_not_certify_or_certified_for_the_automatic_
             offer.approval = sign_approval(&Signer::plain(&keys.uncertified), submit.request()).unwrap();
             offer.names = offer.approval.clone();
             say(conn, &offer.line(&submit));
-            conn.wait_for("\"type\":\"ack\"", Duration::from_secs(5));
+            conn.wait_for("\"type\":\"ack\"");
         }
     });
     let (outcome, line) = rig.run(30);
@@ -272,7 +304,7 @@ fn an_approved_answer_without_both_clearance_members_is_unavailable_and_acknowle
             let approval = Offer::new(&keys, &submit).approval;
             let encoded = base64::engine::general_purpose::STANDARD.encode(approval);
             say(conn, &raw(&submit, &format!("\"result\":\"approved\",\"approval\":\"{encoded}\"")));
-            conn.wait_for("\"type\":\"ack\"", Duration::from_secs(5));
+            conn.wait_for("\"type\":\"ack\"");
         }
     });
     let (outcome, line) = rig.run(30);
@@ -313,7 +345,7 @@ fn the_brokers_own_answers_map_to_what_an_agent_is_told_and_the_exact_reason_is_
             move |conn: &mut Conn| {
                 let submit = conn.submit();
                 say(conn, &raw(&submit, tail));
-                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(5));
+                conn.wait_for("\"type\":\"ack\"");
             }
         });
         let (outcome, line) = rig.run(30);
@@ -341,9 +373,10 @@ fn an_answer_with_a_result_nobody_knows_is_no_answer_and_an_answer_for_another_r
                 conn,
                 b"{\"schema_version\":1,\"type\":\"answer\",\"request\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"result\":\"declined\"}\n",
             );
-            conn.pong_for(Duration::from_millis(300));
+            // Still waiting after both: the service pings.
+            assert!(conn.wait_for("\"type\":\"ping\""));
             say(conn, &raw(&submit, DECLINED));
-            conn.wait_for("\"type\":\"ack\"", Duration::from_secs(5));
+            conn.wait_for("\"type\":\"ack\"");
         }
     });
     let (outcome, line) = rig.run(30);
@@ -372,7 +405,7 @@ fn the_brokers_error_codes_end_the_call_as_the_designer_settled_and_an_unknown_o
             move |conn: &mut Conn| {
                 let _ = conn.submit();
                 say(conn, &error(code));
-                conn.read(Duration::from_millis(200));
+                conn.until_closed();
             }
         });
         let (outcome, line) = rig.run(30);
@@ -384,7 +417,7 @@ fn the_brokers_error_codes_end_the_call_as_the_designer_settled_and_an_unknown_o
         move |conn: &mut Conn| {
             let _ = conn.submit();
             say(conn, &error("something-new-and-<script>"));
-            conn.read(Duration::from_millis(200));
+            conn.until_closed();
         }
     });
     let (outcome, line) = rig.run(30);
@@ -396,7 +429,7 @@ fn the_brokers_error_codes_end_the_call_as_the_designer_settled_and_an_unknown_o
         move |conn: &mut Conn| {
             let _ = conn.submit();
             say(conn, &error("something-new"));
-            conn.read(Duration::from_millis(200));
+            conn.until_closed();
         }
     });
     let (_, line) = rig.run(30);
@@ -409,7 +442,7 @@ fn busy_on_the_first_attempt_is_try_later_at_once_and_on_a_later_one_a_pause_and
         move |conn: &mut Conn| {
             let _ = conn.submit();
             say(conn, &error("busy"));
-            conn.read(Duration::from_millis(200));
+            conn.until_closed();
         }
     });
     let (outcome, line) = rig.run(30);
@@ -425,7 +458,7 @@ fn busy_on_the_first_attempt_is_try_later_at_once_and_on_a_later_one_a_pause_and
                 1 => say(conn, &error("busy")),
                 _ => say(conn, &raw(&submit, DECLINED)),
             }
-            conn.wait_for("\"type\":\"ack\"", Duration::from_millis(500));
+            conn.until_closed();
         }
     });
     let (outcome, line) = rig.run(30);
@@ -444,7 +477,7 @@ fn a_line_that_does_not_parse_is_answered_with_an_error_and_ends_the_call_with_n
             move |conn: &mut Conn| {
                 let _ = conn.submit();
                 say(conn, garbage.as_bytes());
-                conn.wait_for("\"type\":\"error\"", Duration::from_secs(2));
+                conn.wait_for("\"type\":\"error\"");
             }
         });
         let (outcome, line) = rig.run(30);
@@ -469,7 +502,7 @@ fn a_cut_connection_submits_the_same_bytes_again_and_the_answer_to_the_second_is
                 return; // closed with no word, the request unanswered
             }
             say(conn, &raw(&submit, DECLINED));
-            conn.wait_for("\"type\":\"ack\"", Duration::from_secs(2));
+            conn.wait_for("\"type\":\"ack\"");
         }
     });
     let (outcome, line) = rig.run(30);
@@ -483,45 +516,57 @@ fn a_cut_connection_submits_the_same_bytes_again_and_the_answer_to_the_second_is
 
 #[test]
 fn the_service_pings_while_it_waits_and_a_broker_that_pongs_is_never_cut() {
-    let rig = BrokerRig::timed(
-        |_| {
-            move |conn: &mut Conn| {
-                let submit = conn.submit();
-                // Longer than the silence: only the pongs keep the connection.
-                conn.pong_for(SHORT.silence + Duration::from_millis(500));
-                say(conn, &raw(&submit, DECLINED));
-                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(2));
+    let ticks = Ticks::new();
+    let moved = ticks.clone();
+    let rig = BrokerRig::on(&ticks, |_| {
+        move |conn: &mut Conn| {
+            let submit = conn.submit();
+            // Longer than the silence altogether: only the pongs keep the first connection. A service that gave it up
+            // all the same is answered on its second, and the count of connections says so.
+            if conn.index == 0 {
+                for _ in 0..4 {
+                    moved.advance(documented().ping);
+                    if !conn.wait_for("\"type\":\"ping\"") {
+                        return;
+                    }
+                    conn.pong();
+                }
             }
-        },
-        SHORT,
-    );
+            say(conn, &raw(&submit, DECLINED));
+            conn.wait_for("\"type\":\"ack\"");
+        }
+    });
     let (outcome, line) = rig.run(30);
     assert_eq!(outcome, Outcome::Declined, "{line}");
     assert_eq!(rig.broker.connections(), 1, "pongs counted as hearing from the broker");
-    assert!(rig.broker.count("ping") >= 5, "a ping every {:?}: {}", SHORT.ping, rig.broker.count("ping"));
+    assert_eq!(rig.broker.count("ping"), 4);
 }
 
 #[test]
 fn silence_closes_the_connection_and_the_same_bytes_are_submitted_again() {
-    let rig = BrokerRig::timed(
-        |_| {
-            move |conn: &mut Conn| {
-                let submit = conn.submit();
-                if conn.index == 0 {
-                    // Says nothing at all: no pong, no answer, until the service gives up on this connection.
-                    while !matches!(conn.read(Duration::from_millis(50)), Got::Closed) {}
-                    return;
-                }
-                say(conn, &raw(&submit, DECLINED));
-                conn.wait_for("\"type\":\"ack\"", Duration::from_secs(2));
+    let ticks = Ticks::new();
+    let moved = ticks.clone();
+    let (gave_up, given_up) = std::sync::mpsc::channel();
+    let rig = BrokerRig::on(&ticks, |_| {
+        move |conn: &mut Conn| {
+            let submit = conn.submit();
+            if conn.index == 0 {
+                // Says nothing at all. A second before the silence the service still holds the connection (it pings
+                // after it has looked at the silence); at the silence it gives it up.
+                moved.advance(documented().silence - Duration::from_secs(1));
+                let held = conn.wait_for("\"type\":\"ping\"");
+                moved.advance(Duration::from_secs(1));
+                conn.until_closed();
+                let _ = gave_up.send(held);
+                return;
             }
-        },
-        SHORT,
-    );
-    let started = Instant::now();
+            say(conn, &raw(&submit, DECLINED));
+            conn.wait_for("\"type\":\"ack\"");
+        }
+    });
     let (outcome, line) = rig.run(30);
     assert_eq!(outcome, Outcome::Declined, "{line}");
-    assert!(started.elapsed() >= SHORT.silence, "not before the silence: {:?}", started.elapsed());
+    assert!(recv("the service closes the silent connection", &given_up), "not before the silence");
     assert_eq!(rig.broker.connections(), 2);
     assert_eq!(rig.broker.lines(0)[0], rig.broker.lines(1)[0], "the same bytes");
 }
@@ -531,19 +576,14 @@ fn a_broker_that_only_pongs_until_the_deadline_ends_the_call_expired_at_it() {
     let rig = BrokerRig::new(|_| {
         move |conn: &mut Conn| {
             let _ = conn.submit();
-            conn.pong_for(Duration::from_secs(6));
+            conn.pong_until_closed();
         }
     });
-    // The site's clock is frozen, so the deadline (2 s after it) passes only when the test moves the clock past it: no race
-    // between the call's start and a real second.
+    // The site's clock is frozen, so the deadline (2 s after it) passes only when the test moves the clock past it.
     let (outcome, line) = std::thread::scope(|scope| {
         scope.spawn(|| {
-            let started = Instant::now();
-            while rig.broker.count("submit") == 0 {
-                assert!(started.elapsed() < Duration::from_secs(30), "the submit never arrived");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            std::thread::sleep(Duration::from_millis(300));
+            // The service waits and is ponged.
+            let _ = rig.broker.count_soon("ping", 2);
             rig.keys.advance(10);
         });
         rig.run(2)
@@ -559,42 +599,43 @@ fn cancel_on_a_live_connection_is_sent_and_the_connection_closed() {
     let rig = BrokerRig::new(|_| {
         move |conn: &mut Conn| {
             let _ = conn.submit();
-            conn.wait_for("\"type\":\"cancel\"", Duration::from_secs(5));
+            conn.wait_for("\"type\":\"cancel\"");
         }
     });
-    let call = signed_call(&rig.pki, "do it", &[], "demo", 30);
+    let call = signed_call_at(&rig.pki, "do it", &[], "demo", rig.keys.now(), 30);
     let tool = ToolCall { name: &call.0, params: &call.1, claim: None, call: &call.2, call_sig: &call.3 };
     let handled = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| rig.service.handle(&tool, &cancel));
-        let started = Instant::now();
-        while rig.broker.count("submit") == 0 {
-            assert!(started.elapsed() < Duration::from_secs(10), "the submit never arrived");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let _ = rig.broker.count_soon("submit", 1);
         cancel.store(true, Ordering::SeqCst);
         waiting.join().unwrap()
     });
     assert!(matches!(handled, Handled::Cancelled), "{handled:?}");
-    let started = Instant::now();
-    while rig.broker.count("cancel") == 0 && started.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
     assert_eq!(rig.broker.count_soon("cancel", 1), 1);
 }
 
 #[test]
 fn a_broker_that_cannot_be_reached_is_tried_for_the_window_and_then_unavailable_with_the_reason() {
-    // No server is listening: the socket does not exist.
-    let tls = TestTls::new("broker.test");
-    let rig = BrokerRig::with(|_| |_: &mut Conn| {}, tls.root_pem(), tls.server(), TIMING, "broker.test");
-    std::fs::remove_file(rig.broker.socket()).unwrap();
-    let started = Instant::now();
+    // Every attempt to connect takes four seconds of the link's clock and fails: the third ends past the ten of the
+    // window.
+    let ticks = Ticks::new();
+    let tried = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (moved, count) = (ticks.clone(), tried.clone());
+    let connector = Box::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        moved.advance(Duration::from_secs(4));
+        Err::<Box<dyn crate::broker_tls::Wire>, _>(std::io::Error::from(std::io::ErrorKind::NotFound))
+    });
+    let rig = BrokerRig::new(|_| |_: &mut Conn| {});
+    let Approver::Broker(settled) = rig.settings.approver() else { panic!("broker") };
+    let link = BrokerLink::with_connector(settled, connector, documented()).unwrap().with_monotonic(ticks.reader());
+    let BrokerRig { keys, pki, broker, service, log, settings } = rig;
+    let service = service.with_broker_link(link);
+    let rig = BrokerRig { keys, pki, broker, service, log, settings };
     let (outcome, line) = rig.run(30);
     assert_eq!(outcome, Outcome::Unavailable, "{line}");
     assert!(exact_starts(&line, "no-route:broker-connect:connect:"), "{line}");
-    assert!(started.elapsed() >= TIMING.window, "tried for the whole window: {:?}", started.elapsed());
-    // Not much longer: a generous bound, since a loaded machine oversleeps (the lower bound is the exact one).
-    assert!(started.elapsed() < TIMING.window + Duration::from_secs(30), "and not for ever");
+    assert_eq!(tried.load(Ordering::SeqCst), 3, "tried for the whole window and no longer");
 }
 
 #[test]
@@ -602,15 +643,12 @@ fn a_certificate_that_is_not_the_roots_or_not_for_the_name_is_refused_and_nothin
     // The broker presents a certificate of another CA.
     let (ours, theirs) = (TestTls::new("broker.test"), TestTls::new("broker.test"));
     let rig = BrokerRig::with(
-        |_| {
-            |c: &mut Conn| {
-                let _ = c.read(Duration::from_millis(300));
-            }
-        },
+        |_| |c: &mut Conn| c.until_closed(),
         ours.root_pem(),
         theirs.server(),
         TIMING,
         "broker.test",
+        None,
     );
     let (outcome, line) = rig.run(30);
     assert_eq!(outcome, Outcome::Unavailable, "{line}");
@@ -619,15 +657,12 @@ fn a_certificate_that_is_not_the_roots_or_not_for_the_name_is_refused_and_nothin
     // The right CA, a certificate for another name.
     let other = TestTls::new("someone-else.test");
     let rig = BrokerRig::with(
-        |_| {
-            |c: &mut Conn| {
-                let _ = c.read(Duration::from_millis(300));
-            }
-        },
+        |_| |c: &mut Conn| c.until_closed(),
         other.root_pem(),
         other.server(),
         TIMING,
         "broker.test",
+        None,
     );
     let (_, line) = rig.run(30);
     assert!(exact_starts(&line, "no-route:broker-connect:tls:certificate"), "{line}");
@@ -690,10 +725,12 @@ fn the_real_tcp_path_resolves_connects_and_verifies_the_name() {
     .unwrap();
     let log = Arc::new(Mutex::new(Vec::new()));
     let sink = log.clone();
+    // The production connector and times: the TCP path is what this test is about.
     let service =
         Service::open(&settings, Demo::new(), Box::new(move |line| sink.lock().unwrap().push(line.to_string())))
-            .unwrap();
-    let call = signed_call(&pki, "do it", &[], "demo", 30);
+            .unwrap()
+            .with_clock(site.service_clock());
+    let call = signed_call_at(&pki, "do it", &[], "demo", site.now(), 30);
     let tool = ToolCall { name: &call.0, params: &call.1, claim: None, call: &call.2, call_sig: &call.3 };
     match service.handle(&tool, &AtomicBool::new(false)) {
         Handled::Outcome { outcome, .. } => assert_eq!(outcome, Outcome::Declined, "{:?}", log.lock().unwrap()),
@@ -709,28 +746,23 @@ fn the_real_tcp_path_resolves_connects_and_verifies_the_name() {
 fn both_ends_of_one_connection_export_the_same_32_bytes_and_two_connections_export_different_ones() {
     use crate::broker_tls::{TlsLines, Wire, client_config};
     let tls = TestTls::new("broker.test");
-    let exported = Arc::new(Mutex::new(Vec::new()));
-    let sink = exported.clone();
+    let (sink, exported) = std::sync::mpsc::channel();
     let broker = ScriptedBroker::start_with(tls.server(), tls.root_pem().to_owned(), move |conn: &mut Conn| {
         // Reading drives the handshake; the client sends a line once it is through.
-        if matches!(conn.read(Duration::from_secs(5)), Got::Line(_)) {
-            sink.lock().unwrap().push(conn.binding());
+        if matches!(conn.read(HANG_GUARD), Got::Line(_)) {
+            let _ = sink.send(conn.binding());
         }
     });
     let config = client_config(tls.root_pem()).unwrap();
     let mut client_side = Vec::new();
+    let mut server_side = Vec::new();
     for _ in 0..2 {
         let wire: Box<dyn Wire> = Box::new(UnixStream::connect(broker.socket()).unwrap());
-        let mut lines = TlsLines::connect(config.clone(), "broker.test", wire, Duration::from_secs(5)).unwrap();
+        let mut lines = TlsLines::connect(config.clone(), "broker.test", wire, HANG_GUARD).unwrap();
         client_side.push(lines.export_binding().unwrap());
-        lines.write_line(b"x\n", Duration::from_secs(5)).unwrap();
-        let started = Instant::now();
-        while exported.lock().unwrap().len() < client_side.len() {
-            assert!(started.elapsed() < Duration::from_secs(5), "the broker's side never exported");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        lines.write_line(b"x\n", HANG_GUARD).unwrap();
+        server_side.push(recv("the broker's side of the connection exports", &exported));
     }
-    let server_side = exported.lock().unwrap().clone();
     assert_eq!(client_side, server_side, "one connection, one value at both ends");
     assert_ne!(client_side[0], client_side[1], "two connections, two values");
     assert_ne!(client_side[0], [0_u8; 32], "and it is not nothing");

@@ -359,6 +359,8 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
+    use crate::testing::{HANG_GUARD, recv};
+
     fn id() -> Value {
         json!(7)
     }
@@ -566,6 +568,9 @@ mod tests {
     struct Fake {
         url: String,
         requests: mpsc::Receiver<String>,
+        /// One for each connection the server is done with.
+        #[cfg_attr(not(feature = "pact-tls"), allow(dead_code))]
+        ended: mpsc::Receiver<()>,
         _listener: thread::JoinHandle<()>,
     }
 
@@ -587,15 +592,20 @@ mod tests {
         let url = format!("{scheme}://{}/mcp", listener.local_addr().unwrap());
         let tls = std::sync::Arc::new(tls);
         let (tx, requests) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
         let respond = std::sync::Arc::new(respond);
         let handle = thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(tcp) = stream else { break };
                 let (tx, respond, tls) = (tx.clone(), std::sync::Arc::clone(&respond), std::sync::Arc::clone(&tls));
-                thread::spawn(move || serve_connection(wrap(tcp, &tls), &tx, &*respond));
+                let end = end.clone();
+                thread::spawn(move || {
+                    serve_connection(wrap(tcp, &tls), &tx, &*respond);
+                    let _ = end.send(());
+                });
             }
         });
-        Some(Fake { url, requests, _listener: handle })
+        Some(Fake { url, requests, ended, _listener: handle })
     }
 
     /// Reads one request from `stream`, sends the head of it to the test, and then runs `respond` on the connection.
@@ -638,10 +648,9 @@ mod tests {
         let _ = s.flush();
     }
 
-    /// The transport of the tests that expect something of the peer: its limits are guards, not measures, so that a peer
-    /// thread that starts late on a busy machine is not a silent one.
+    /// The transport of the tests that expect something of the peer: its limits are the hang guard.
     fn quick() -> HttpTransport {
-        HttpTransport::new(None).with_timeouts(Duration::from_secs(30), Duration::from_secs(30))
+        HttpTransport::new(None).with_timeouts(HANG_GUARD, HANG_GUARD)
     }
 
     #[test]
@@ -705,7 +714,7 @@ mod tests {
         };
         let r = quick().post(&service(&f.url), &request(), &CancelToken::default()).unwrap();
         assert_eq!(r["id"], 7);
-        let head = f.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        let head = recv("the request", &f.requests);
         let lower = head.to_ascii_lowercase();
         assert!(head.starts_with("POST /mcp HTTP/1.1\r\n"), "{head}");
         for expected in [
@@ -726,49 +735,23 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_with_keepalives_longer_than_the_idle_timeout_is_not_a_lost_answer() {
-        let a = answer();
-        let Some(f) = fake(move |s| {
-            send(
-                s,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-            );
-            let chunk = |t: &str| format!("{:x}\r\n{t}\r\n", t.len());
-            // The head at once, then silence broken every 200 ms for 3 seconds: longer than the idle timeout (2 s) in all, while each
-            // gap is a tenth of it, so a loaded machine cannot make a gap look like silence.
-            for _ in 0..15 {
-                send(s, &chunk(": keepalive\n\n"));
-                thread::sleep(Duration::from_millis(200));
-            }
-            send(s, &chunk(&format!("data: {a}\n\n")));
-            send(s, "0\r\n\r\n");
-        }) else {
-            return;
-        };
-        let started = std::time::Instant::now();
-        // The idle timeout is `ureq`'s own and runs on the real clock: it cannot be frozen, so the margin is wide instead.
-        let wide = HttpTransport::new(None).with_timeouts(Duration::from_millis(2000), Duration::from_secs(5));
-        let r = wide.post(&service(&f.url), &request(), &CancelToken::default()).unwrap();
-        assert_eq!(r["id"], 7);
-        assert!(
-            started.elapsed() > Duration::from_millis(2500),
-            "it waited for the verb, longer than the idle timeout"
-        );
-    }
-
-    #[test]
     fn silence_for_the_idle_timeout_is_a_lost_answer() {
-        let Some(f) = fake(|s| {
+        // The server holds the connection open until the call has ended: only the idle limit can end it.
+        let (release, held) = mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let Some(f) = fake(move |s| {
             send(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: keepalive\n\n");
-            thread::sleep(Duration::from_secs(5));
+            let _ = held.lock().unwrap().recv();
         }) else {
             return;
         };
-        let started = std::time::Instant::now();
-        let impatient = quick().with_timeouts(Duration::from_millis(600), Duration::from_secs(30));
-        let r = impatient.post(&service(&f.url), &request(), &CancelToken::default());
+        let impatient = quick().with_timeouts(Duration::from_millis(600), HANG_GUARD);
+        let (done, outcome) = mpsc::channel();
+        let url = f.url.clone();
+        thread::spawn(move || done.send(impatient.post(&service(&url), &request(), &CancelToken::default())));
+        let r = recv("the idle limit ends the call", &outcome);
         assert!(matches!(r, Err(TransportError::Lost(_))), "{r:?}");
-        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        drop(release);
     }
 
     #[test]
@@ -783,8 +766,8 @@ mod tests {
         };
         let r = quick().post(&service(&f.url), &request(), &CancelToken::default());
         assert!(matches!(r, Err(TransportError::Unavailable(_))), "{r:?}");
-        assert!(f.requests.recv_timeout(Duration::from_secs(5)).is_ok());
-        assert!(f.requests.recv_timeout(Duration::from_millis(300)).is_err(), "no second request");
+        recv("the request", &f.requests);
+        assert!(f.requests.try_recv().is_err(), "no second request");
 
         let Some(f) = fake(|s| {
             send(
@@ -897,23 +880,21 @@ mod tests {
         }) else {
             return;
         };
-        let transport = HttpTransport::new(None).with_timeouts(Duration::from_secs(30), Duration::from_secs(5));
+        // An idle limit beyond the test's own guard: only the cancel can end the call.
+        let transport = HttpTransport::new(None).with_timeouts(HANG_GUARD * 10, HANG_GUARD);
         let cancel = CancelToken::default();
         let c2 = cancel.clone();
         let canceller = thread::spawn(move || {
             // Cancel when the service says it has the call, not after a fixed time.
-            let _ = held_rx.recv_timeout(Duration::from_secs(10));
+            recv("the service has the call", &held_rx);
             c2.cancel();
         });
-        let started = std::time::Instant::now();
-        let r = transport.post(&service(&f.url), &request(), &cancel);
+        let (done, outcome) = mpsc::channel();
+        let (url, of_this_call, signal) = (f.url.clone(), transport.clone(), cancel.clone());
+        thread::spawn(move || done.send(of_this_call.post(&service(&url), &request(), &signal)));
+        let r = recv("the cancel ends the call", &outcome);
         assert!(matches!(r, Err(TransportError::Lost(_))), "{r:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "it did not wait for the idle timeout: {:?}",
-            started.elapsed()
-        );
-        assert!(closed_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "the service saw the connection close");
+        recv("the service sees the connection close", &closed_rx);
         canceller.join().unwrap();
         // Already cancelled: nothing is sent.
         assert!(matches!(transport.post(&service(&f.url), &request(), &cancel), Err(TransportError::Lost(_))));
@@ -990,7 +971,7 @@ mod tests {
         }
 
         fn with_root(root: &str) -> HttpTransport {
-            HttpTransport::new(Some(root.to_owned())).with_timeouts(Duration::from_secs(5), Duration::from_secs(5))
+            HttpTransport::new(Some(root.to_owned())).with_timeouts(HANG_GUARD, HANG_GUARD)
         }
 
         #[test]
@@ -999,7 +980,7 @@ mod tests {
             let Some(f) = fake_with(Some(server_config(&p)), json_ok()) else { return };
             let r = with_root(&p.root_pem).post(&service(&f.url), &request(), &CancelToken::default()).unwrap();
             assert_eq!(r["id"], 7);
-            let head = f.requests.recv_timeout(Duration::from_secs(5)).unwrap().to_ascii_lowercase();
+            let head = recv("the request", &f.requests).to_ascii_lowercase();
             assert!(
                 head.contains("accept: application/json, text/event-stream") && !head.contains("user-agent"),
                 "{head}"
@@ -1018,7 +999,6 @@ mod tests {
                 let chunk = |t: &str| format!("{:x}\r\n{t}\r\n", t.len());
                 for _ in 0..3 {
                     send(s, &chunk(": keepalive\n\n"));
-                    thread::sleep(Duration::from_millis(100));
                 }
                 send(s, &chunk(&format!("data: {a}\n\n")));
                 send(s, "0\r\n\r\n");
@@ -1037,7 +1017,8 @@ mod tests {
             let Some(f) = fake_with(Some(server_config(&server)), json_ok()) else { return };
             let r = with_root(&other.root_pem).post(&service(&f.url), &request(), &CancelToken::default());
             assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
-            assert!(f.requests.recv_timeout(Duration::from_millis(500)).is_err(), "no request reached the server");
+            recv("the server is done with the connection", &f.ended);
+            assert!(f.requests.try_recv().is_err(), "no request reached the server");
         }
 
         #[test]
@@ -1046,7 +1027,8 @@ mod tests {
             let Some(f) = fake_with(Some(server_config(&p)), json_ok()) else { return };
             let r = with_root(&p.root_pem).post(&service(&f.url), &request(), &CancelToken::default());
             assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
-            assert!(f.requests.recv_timeout(Duration::from_millis(500)).is_err());
+            recv("the server is done with the connection", &f.ended);
+            assert!(f.requests.try_recv().is_err());
         }
 
         // ---- the name, the chain, the dates and the version, over a Unix socket (see `testnet`): runs where no port can be bound ----
@@ -1112,6 +1094,9 @@ mod tests {
         struct UnixFake {
             dial: Dial,
             requests: mpsc::Receiver<String>,
+            /// How often the client dialled, and one for each of those connections the server is done with.
+            dialled: Arc<std::sync::atomic::AtomicUsize>,
+            ended: mpsc::Receiver<()>,
             _dir: tempfile::TempDir,
         }
 
@@ -1132,19 +1117,28 @@ mod tests {
             let socket = dir.path().join("s");
             let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket can be bound here");
             let (tx, requests) = mpsc::channel();
+            let (end, ended) = mpsc::channel();
             let respond = Arc::new(respond);
             thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(unix) = stream else { break };
                     let (tx, respond, config) = (tx.clone(), Arc::clone(&respond), Arc::clone(&config));
+                    let end = end.clone();
                     thread::spawn(move || {
                         let tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), unix);
                         serve_connection(Box::new(tls), &tx, &*respond);
+                        let _ = end.send(());
                     });
                 }
             });
-            let dial = Dial(Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)));
-            UnixFake { dial, requests, _dir: dir }
+            let dialled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = Arc::clone(&dialled);
+            let dial = Dial(Arc::new(move || {
+                let stream = std::os::unix::net::UnixStream::connect(&socket)?;
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(stream)
+            }));
+            UnixFake { dial, requests, dialled, ended, _dir: dir }
         }
 
         /// `post` to `https://<host>/mcp` through the fake, with `root` as the only trust.
@@ -1157,7 +1151,39 @@ mod tests {
         }
 
         fn nothing_was_sent(fake: &UnixFake) {
-            assert!(fake.requests.recv_timeout(Duration::from_millis(300)).is_err(), "no request reached the server");
+            for _ in 0..fake.dialled.load(std::sync::atomic::Ordering::SeqCst) {
+                recv("the server is done with the connection", &fake.ended);
+            }
+            assert!(fake.requests.try_recv().is_err(), "no request reached the server");
+        }
+
+        /// The limit on silence is each read's own and the exchange has none as a whole, so a verb that takes longer than
+        /// the limit, with keepalives, is not a lost answer. `ureq`'s timers run on the real clock, which no test can move:
+        /// what is looked at is what `ureq` grants every read.
+        #[test]
+        fn the_idle_limit_is_each_reads_own_and_a_stream_with_keepalives_has_no_limit_as_a_whole() {
+            let p = pki_for(&["a.broker.test"], Shape::default());
+            let a = answer();
+            let fake = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), move |s| {
+                send(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                );
+                let chunk = |t: &str| format!("{:x}\r\n{t}\r\n", t.len());
+                for _ in 0..15 {
+                    send(s, &chunk(": keepalive\n\n"));
+                }
+                send(s, &chunk(&format!("data: {a}\n\n")));
+                send(s, "0\r\n\r\n");
+            });
+            let _ = crate::pact::testnet::reads();
+            let r = post_to("a.broker.test", &p.root_pem, &fake).unwrap();
+            assert_eq!(r["id"], 7);
+            let reads = crate::pact::testnet::reads();
+            // The handshake's reads are under the limit on connecting; every one after them is the answer's.
+            let answered: Vec<_> = reads.iter().skip_while(|(limited, _)| *limited).collect();
+            assert!(!answered.is_empty(), "{reads:?}");
+            assert!(answered.iter().all(|read| **read == (false, Some(HANG_GUARD))), "{reads:?}");
         }
 
         #[test]

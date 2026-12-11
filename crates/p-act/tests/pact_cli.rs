@@ -3,13 +3,18 @@
 #![cfg(feature = "pact")]
 
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, channel};
+
+/// The crate's hang guard.
+#[path = "../src/testing.rs"]
+mod testing;
+use testing::HANG_GUARD;
 
 /// A fresh directory under which a test may bind a Unix socket: under `PACT_TEST_DIR` if set, else `/tmp/claude` if it
 /// is there (some sandboxes allow sockets only under one directory), else the system's temporary directory.
@@ -124,27 +129,56 @@ fn tools_and_call_without_a_service_say_so_in_the_closed_list() {
     assert!(stderr.contains("not JSON"));
 }
 
-/// Wait until `pact serve` is listening **with its final mode** (0600): the socket exists from `bind`, with the mode
-/// `umask 077` gives (0700: never wider than the end), and `pact` then sets 0600 explicitly. A test that read the mode or
-/// connected at "the socket exists" would race that; none can, since this returns only at the end state, and it asserts on
-/// the way that nothing was ever visible to group or others.
-fn wait_for_socket(path: &Path, child: &mut Child) {
-    for _ in 0..400 {
-        if let Ok(meta) = std::fs::metadata(path) {
-            let mode = meta.permissions().mode() & 0o777;
-            assert_eq!(mode & 0o077, 0, "the socket was visible to group or others: {mode:o}");
-            if mode == 0o600 {
-                return;
+/// What a `pact serve` says on its standard error, line by line as it comes.
+struct Said {
+    lines: Receiver<String>,
+    heard: String,
+}
+
+impl Said {
+    fn of(server: &mut Child) -> Said {
+        let stderr = server.stderr.take().unwrap();
+        let (say, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { break };
+                if say.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Said { lines, heard: String::new() }
+    }
+
+    /// Waits for a line with `needle`.
+    fn until(&mut self, needle: &str) {
+        while !self.heard.contains(needle) {
+            match self.lines.recv_timeout(HANG_GUARD) {
+                Ok(line) => self.heard += &format!("{line}\n"),
+                Err(e) => panic!("pact serve never said {needle:?} ({e}): {}", self.heard),
             }
         }
-        if let Some(status) = child.try_wait().unwrap() {
-            let mut stderr = String::new();
-            child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-            panic!("pact serve ended early: {status}: {stderr}");
-        }
-        std::thread::sleep(Duration::from_millis(25));
     }
-    panic!("no socket");
+
+    /// Everything it said, once it has ended.
+    fn all(mut self) -> String {
+        loop {
+            match self.lines.recv_timeout(HANG_GUARD) {
+                Ok(line) => self.heard += &format!("{line}\n"),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return self.heard,
+                Err(e) => panic!("pact serve's standard error did not end ({e}): {}", self.heard),
+            }
+        }
+    }
+}
+
+/// Wait until `pact serve` says it is listening, which it does after `bind` and after it has set the socket's mode: the
+/// mode is then the final one, 0600, and neither group nor others had it before (`umask 077`).
+fn wait_for_socket(path: &Path, child: &mut Child) -> Said {
+    let mut said = Said::of(child);
+    said.until("listening on");
+    assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    said
 }
 
 /// A `pact serve` that is killed and reaped when dropped, so that a test that panics leaves none running.
@@ -195,14 +229,13 @@ fn serve_speaks_mcp_on_its_socket_and_stdio_is_a_shim_to_it() {
         .unwrap();
     let mut server = Reaped(server);
     let _ = server.stdin.take().unwrap().write_all(&good); // if the server ended, `wait_for_socket` says why
-    wait_for_socket(&socket, &mut server);
-    assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
+    let said = wait_for_socket(&socket, &mut server);
 
     // Directly on the socket.
     let mut s = UnixStream::connect(&socket).unwrap();
     // The timeout only matters while the server keeps the connection; if the peer is gone, `set_read_timeout` fails
     // (EINVAL on macOS) and the read that follows shows it.
-    let _ = s.set_read_timeout(Some(Duration::from_secs(20)));
+    let _ = s.set_read_timeout(Some(HANG_GUARD));
     let mut r = BufReader::new(s.try_clone().unwrap());
     let mut ask = |v: Value| {
         let _ = writeln!(s, "{v}"); // a closed server shows in the read below
@@ -230,8 +263,7 @@ fn serve_speaks_mcp_on_its_socket_and_stdio_is_a_shim_to_it() {
     assert!(shim.wait().unwrap().success());
 
     server.kill().unwrap();
-    let mut stderr = String::new();
-    server.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    let stderr = said.all();
     assert!(stderr.contains("listening on"), "{stderr}");
     assert!(stderr.contains("alice") && stderr.contains("SHA256:"), "the identity and delegation are logged: {stderr}");
     server.wait().unwrap();
@@ -392,23 +424,26 @@ fn serve_admits_the_running_user_only_and_says_so_and_drops_other_clients_in_sil
             .unwrap();
         let mut server = Reaped(server);
         let _ = server.stdin.take().unwrap().write_all(&good); // if the server ended, `wait_for_socket` says why
-        wait_for_socket(socket, &mut server);
-        server
+        let said = wait_for_socket(socket, &mut server);
+        (server, said)
     };
     let ping = |socket: &Path| -> String {
         let mut s = UnixStream::connect(socket).unwrap();
         // A server that drops this client has closed its end: setting the timeout may fail (EINVAL on macOS), and
         // the read below shows the drop, which is what the test is about.
-        let _ = s.set_read_timeout(Some(Duration::from_secs(20)));
+        let _ = s.set_read_timeout(Some(HANG_GUARD));
         let _ = writeln!(s, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}));
         let mut line = String::new();
-        let _ = BufReader::new(s).read_line(&mut line);
+        // A closed or reset connection is the server's drop; a read that ran out is a server that did neither.
+        if let Err(e) = BufReader::new(s).read_line(&mut line) {
+            let ran_out = matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
+            assert!(!ran_out, "the server neither answered nor closed");
+        }
         line
     };
-    let finish = |mut server: Reaped| {
+    let finish = |mut server: Reaped, said: Said| {
         let _ = server.kill(); // it may have ended already
-        let mut stderr = String::new();
-        server.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+        let stderr = said.all();
         server.wait().unwrap();
         stderr
     };
@@ -416,27 +451,31 @@ fn serve_admits_the_running_user_only_and_says_so_and_drops_other_clients_in_sil
     // Stage 1: the running user is admitted, and the start says that this means the model can read what pact can; the
     // socket's directory is warned about; the socket's mode is 0600 whatever the umask.
     let socket = wide.join("stage1.sock");
-    let server = start(&[], &socket);
+    let (server, said) = start(&[], &socket);
     let mode_of = || std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
     // (`wait_for_socket` returned at the end state.)
     assert_eq!(mode_of(), 0o600);
     assert!(ping(&socket).contains(r#""result":{}"#));
-    let stderr = finish(server);
+    let stderr = finish(server, said);
     assert!(stderr.contains("same user as pact"), "{stderr}");
     assert!(stderr.contains("directory of the socket") && stderr.contains("0777"), "{stderr}");
 
     // Stage 2: somebody else is the client and the running user is refused, with one line and nothing told to it.
     let other = (own + 1).to_string();
     let socket = dir.path().join("stage2.sock");
-    let server = start(&["--client-uid", &other, "--refuse-own-user"], &socket);
+    let (server, mut said) = start(&["--client-uid", &other, "--refuse-own-user"], &socket);
     assert_eq!(ping(&socket), "", "the connection is closed without a word");
     for _ in 0..3 {
         assert_eq!(ping(&socket), "");
     }
-    let stderr = finish(server);
+    said.until("a client was refused");
+    let stderr = finish(server, said);
     assert!(!stderr.contains("same user as pact"), "{stderr}");
     let refused: Vec<_> = stderr.lines().filter(|l| l.contains("a client was refused")).collect();
-    assert_eq!(refused.len(), 1, "throttled to one line: {stderr}");
+    // Throttled: after the first line, one comes only once an interval of the program's real clock has passed, and it
+    // says how many were held back (the counting itself is `p_ermit::peer`'s test, on its own instants).
+    assert!(!refused[0].contains("more like it"), "{stderr}");
+    assert!(refused[1..].iter().all(|l| l.contains("more like it in the last")), "throttled: {stderr}");
     assert!(refused[0].contains(&own.to_string()), "{stderr}");
 }
 

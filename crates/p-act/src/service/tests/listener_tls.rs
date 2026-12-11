@@ -16,6 +16,12 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::*;
 use crate::service::http::{HttpSettings, Limits, accept_loop_tls};
 use crate::service::http_tls::{TlsError, TlsFiles, TlsServer};
+use crate::testing::{HANG_GUARD, holds, recv};
+
+/// The product's limits with a header window that cannot pass while a test runs: for the tests that are not about it.
+fn patient() -> Limits {
+    Limits { header_timeout: HANG_GUARD, ..Limits::default() }
+}
 
 /// A test CA and what it issued.
 struct Authority {
@@ -323,7 +329,7 @@ fn the_listener_serves_mcp_over_tls_13_with_no_client_certificate_and_refuses_tl
     let tls = Arc::new(TlsServer::load(&files.tls()).unwrap());
     let rt = runtime();
     let (service, _log, _rig) = demo();
-    let on = listen(&rt, service, tls, Limits::default());
+    let on = listen(&rt, service, tls, patient());
     rt.block_on(async {
         let (reply, _) = ask(&client(&authority.root_pem, &tls13(), None), &on.socket, INITIALIZE).await.unwrap();
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
@@ -346,7 +352,7 @@ fn a_service_started_with_an_expired_certificate_starts_and_serves_and_it_is_the
     let tls = Arc::new(TlsServer::load(&files.tls()).expect("an expired certificate is a pair rustls accepts"));
     let rt = runtime();
     let (service, _log, _rig) = demo();
-    let on = listen(&rt, service, tls, Limits::default());
+    let on = listen(&rt, service, tls, patient());
     rt.block_on(async {
         // Serves: a client whose clock is in the certificate's time is answered.
         let in_its_time = UnixTime::since_unix_epoch(std::time::Duration::from_secs(978_307_200 - 86_400 * 30)); // 2000-12-02
@@ -373,12 +379,11 @@ fn pact_against_the_listener_is_answered_by_a_good_certificate_and_ends_unavaila
         let files = Files::new(&authority.issue(expired));
         let tls = Arc::new(TlsServer::load(&files.tls()).unwrap());
         let (service, _log, _rig) = demo();
-        let on = listen(&rt, service, tls, Limits::default());
+        let on = listen(&rt, service, tls, patient());
         let socket = on.socket.clone();
         let dial = Dial(Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)));
-        let transport = HttpTransport::new(Some(authority.root_pem.clone()))
-            .with_timeouts(Duration::from_secs(10), Duration::from_secs(10))
-            .with_dial(dial);
+        let transport =
+            HttpTransport::new(Some(authority.root_pem.clone())).with_timeouts(HANG_GUARD, HANG_GUARD).with_dial(dial);
         let service =
             crate::pact::Service { host: "a.example".into(), name: "demo".into(), url: "https://svc.test/mcp".into() };
         let request = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
@@ -403,7 +408,7 @@ fn a_new_valid_pair_is_used_for_new_connections_and_a_bad_one_is_logged_once_and
     let tls = Arc::new(TlsServer::load(&files.tls()).unwrap());
     let rt = runtime();
     let (service, _log, _rig) = demo();
-    let on = listen(&rt, service, Arc::clone(&tls), Limits::default());
+    let on = listen(&rt, service, Arc::clone(&tls), patient());
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = Arc::clone(&lines);
     // Read again every 50 ms here (60 s in production), and no wait before the second reading of a refused pair; the
@@ -427,19 +432,12 @@ fn a_new_valid_pair_is_used_for_new_connections_and_a_bad_one_is_logged_once_and
         let connector = client(&authority.root_pem, &tls13(), None);
         rt.block_on(async { ask(&connector, &on.socket, INITIALIZE).await.unwrap().1 })
     };
-    let wait = |what: &str, mut done: Box<dyn FnMut() -> bool>| {
-        let started = Instant::now();
-        while !done() {
-            assert!(started.elapsed() < Duration::from_secs(20), "not within 20 s: {what}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
     let before = leaf(true);
     // A new valid pair replaces it for new connections.
     let second = authority.issue(false);
     files.write(&second);
     let sink = Arc::clone(&lines);
-    wait("the new pair is in use", Box::new(move || sink.lock().unwrap().iter().any(|l| l.contains("a new pair"))));
+    holds("the new pair is in use", move || sink.lock().unwrap().iter().any(|l| l.contains("a new pair")));
     let after = leaf(false);
     assert_ne!(before, after, "new connections see the new certificate");
     // A bad one (a key that is not the certificate's) is refused, said once, and the old pair is kept: this is a pair
@@ -451,20 +449,19 @@ fn a_new_valid_pair_is_used_for_new_connections_and_a_bad_one_is_logged_once_and
     let before_bad = refused(&lines);
     files.put(&files.key(), &first.key_pem, 0o600);
     let sink = Arc::clone(&lines);
-    wait("the refusal is logged", Box::new(move || refused(&sink) > before_bad));
+    holds("the refusal is logged", move || refused(&sink) > before_bad);
     let read_so_far = refused_readings.load(Ordering::SeqCst);
     let counter = Arc::clone(&refused_readings);
-    wait("it is read again, and again", Box::new(move || counter.load(Ordering::SeqCst) >= read_so_far + 3));
+    holds("it is read again, and again", move || counter.load(Ordering::SeqCst) >= read_so_far + 3);
     assert_eq!(refused(&lines), before_bad + 1, "said once, not at every reading: {:?}", lines.lock().unwrap());
     assert!(lines.lock().unwrap().iter().any(|l| l.contains("tls_key") && l.contains("the old pair is kept")));
     assert_eq!(leaf(false), after, "the old pair is kept");
     // And a good pair again is used again.
     files.write(&first);
     let sink = Arc::clone(&lines);
-    wait(
-        "the first pair is back",
-        Box::new(move || sink.lock().unwrap().iter().filter(|l| l.contains("a new pair")).count() >= 2),
-    );
+    holds("the first pair is back", move || {
+        sink.lock().unwrap().iter().filter(|l| l.contains("a new pair")).count() >= 2
+    });
     assert_eq!(leaf(false), before);
 }
 
@@ -494,7 +491,7 @@ fn a_pair_caught_between_its_two_writes_is_read_again_and_not_called_refused() {
             tls.keep_fresh_settling(Duration::from_millis(10), settle, note).await
         }
     });
-    said_rx.recv_timeout(Duration::from_secs(20)).expect("the listener says what it did");
+    recv("the listener says what it did", &said_rx);
     assert_eq!(
         *lines.lock().unwrap(),
         ["tls: the certificate and key on disk are a new pair, now used for new connections"]
@@ -522,48 +519,64 @@ fn reloading_says_whether_the_certificate_changed_and_keeps_the_old_pair_when_th
 // The handshake is inside the header window
 // ---------------------------------------------------------------------------
 
+/// Connections handed over in memory: with no kernel between, the runtime's clock can be paused and moved.
+struct Door(tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<tokio::io::DuplexStream>>);
+
+impl crate::service::http::Incoming for Door {
+    type Io = tokio::io::DuplexStream;
+
+    async fn accept(&self) -> std::io::Result<Self::Io> {
+        match self.0.lock().await.recv().await {
+            Some(stream) => Ok(stream),
+            None => std::future::pending().await,
+        }
+    }
+}
+
 #[test]
 fn a_client_that_sends_no_hello_or_no_request_is_closed_within_the_header_window_and_holds_nothing_else() {
     let authority = Authority::new();
     let files = Files::new(&authority.issue(false));
     let tls = Arc::new(TlsServer::load(&files.tls()).unwrap());
-    let rt = runtime();
+    // The runtime's clock stands still and moves when the test says so: the window is the product's own.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
     let (service, _log, _rig) = demo();
-    // A window of 5 s (10 s in production): handshake and head together. A client that is to be served has to get both
-    // done inside it, on a busy machine too; nothing can stand for this limit.
-    let limits = Limits { header_timeout: Duration::from_secs(5), ..Limits::default() };
-    let on = listen(&rt, service, tls, limits);
-    rt.block_on(async {
-        // No hello at all: the server closes the connection.
-        let started = Instant::now();
-        let mut silent = tokio::net::UnixStream::connect(&on.socket).await.unwrap();
-        let closed = tokio::time::timeout(Duration::from_secs(20), async {
-            let mut byte = [0_u8; 1];
-            silent.read(&mut byte).await
-        })
-        .await;
-        assert!(matches!(closed, Ok(Ok(0) | Err(_))), "closed, not left open: {closed:?}");
-        // Window 5 s: a generous bound (a loaded machine is slow), below the 20 s the wait above allows.
-        assert!(
-            started.elapsed() < Duration::from_secs(15),
-            "closed at the window, not later: {:?}",
-            started.elapsed()
-        );
-        // A handshake that completes and then silence: closed too (the head is what is not sent).
-        let stream = tokio::net::UnixStream::connect(&on.socket).await.unwrap();
-        let mut tls = client(&authority.root_pem, &tls13(), None)
-            .connect(ServerName::try_from("svc.test").unwrap(), stream)
-            .await
-            .unwrap();
-        let closed = tokio::time::timeout(Duration::from_secs(20), async {
-            let mut rest = Vec::new();
-            tls.read_to_end(&mut rest).await
-        })
-        .await;
-        assert!(closed.is_ok(), "closed within the window, not left open");
-        // And the listener still serves: nothing was held but those two connections.
-        let (reply, _) = ask(&client(&authority.root_pem, &tls13(), None), &on.socket, INITIALIZE).await.unwrap();
+    let limits = Limits::default();
+    let (window, short_of) = (limits.header_timeout, limits.header_timeout / 10);
+    let (door, incoming) = tokio::sync::mpsc::unbounded_channel();
+    let (_stop, shutdown) = tokio::sync::oneshot::channel();
+    rt.spawn(accept_loop_tls(Door(incoming.into()), service, limits, shutdown, Some(tls)));
+    let dial = || {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        door.send(far).unwrap();
+        near
+    };
+    let connector = client(&authority.root_pem, &tls13(), None);
+    let name = || ServerName::try_from("svc.test").unwrap();
+    // One whole exchange: the listener serves, and what was dialled before it has been taken.
+    let served = async || {
+        let mut tls = connector.connect(name(), dial()).await.unwrap();
+        tls.write_all(post(INITIALIZE).as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        let _ = tls.read_to_string(&mut reply).await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    };
+    rt.block_on(async {
+        // No hello at all; and a handshake that completes and then silence (the head is what is not sent).
+        let mut silent = dial();
+        let no_hello = tokio::spawn(async move { silent.read_to_end(&mut Vec::new()).await });
+        let mut stream = connector.connect(name(), dial()).await.unwrap();
+        let no_request = tokio::spawn(async move { stream.read_to_end(&mut Vec::new()).await });
+        served().await;
+        tokio::time::advance(window - short_of).await;
+        served().await;
+        assert!(!no_hello.is_finished() && !no_request.is_finished(), "open while the window lasts");
+        tokio::time::advance(short_of).await;
+        // Closed at the window: nothing more of the clock is needed than the rounding of its timers.
+        let closed = tokio::time::timeout(short_of, async { (no_hello.await, no_request.await) }).await;
+        assert!(closed.is_ok(), "closed at the window, not left open");
+        // And the listener still serves: nothing was held but those two connections.
+        served().await;
     });
 }
 
@@ -587,7 +600,7 @@ fn over_real_tcp_a_listener_with_a_pair_serves_tls_to_an_ip_name_and_plain_http_
         })
         .await;
     });
-    assert_eq!(up_rx.recv_timeout(Duration::from_secs(30)).unwrap(), format!("127.0.0.1:{port}"));
+    assert_eq!(recv("the listener announces its address", &up_rx), format!("127.0.0.1:{port}"));
     rt.block_on(async {
         let connector = client(&authority.root_pem, &tls13(), None);
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -602,7 +615,10 @@ fn over_real_tcp_a_listener_with_a_pair_serves_tls_to_an_ip_name_and_plain_http_
         let mut plain = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         plain.write_all(post(INITIALIZE).as_bytes()).await.unwrap();
         let mut got = String::new();
-        let _ = tokio::time::timeout(Duration::from_secs(5), plain.read_to_string(&mut got)).await;
+        tokio::time::timeout(HANG_GUARD, plain.read_to_string(&mut got))
+            .await
+            .expect("the server closes a connection that speaks no TLS")
+            .ok();
         assert!(!got.starts_with("HTTP/1.1 200"), "{got}");
     });
 }

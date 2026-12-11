@@ -350,6 +350,7 @@ mod tests {
     use crate::rating::{Damage, Disruption, Exposure, Rating};
     use crate::service::broker_testkit::{Conn, Got, ScriptedBroker};
     use crate::service::{Approver, BrokerParts, ParamSpec, Timing};
+    use crate::testing::HANG_GUARD;
     use std::process::{Command, Stdio};
     use std::sync::{Arc, Mutex};
 
@@ -419,8 +420,10 @@ mod tests {
 
         fn sender(&self, connector: Connector) -> EntrySender {
             let Approver::Broker(broker) = self.settings.approver() else { panic!("broker") };
-            let timing = Timing { io: Duration::from_secs(5), tick: Duration::from_millis(10), ..Timing::default() };
-            let link = BrokerLink::with_connector(broker, connector, timing).unwrap();
+            let timing = Timing { io: HANG_GUARD, tick: Duration::from_millis(10), ..Timing::default() };
+            // The wait for the broker's answer is on a clock that stands still: the answer is what ends it.
+            let still = std::time::Instant::now();
+            let link = BrokerLink::with_connector(broker, connector, timing).unwrap().with_monotonic(move || still);
             let log = Arc::clone(&self.log);
             let sink = move |line: &str| log.lock().unwrap().push(line.to_owned());
             EntrySender::new(self.entrant(), link, self.settings.used_dir(), Box::new(sink))
@@ -439,7 +442,7 @@ mod tests {
 
     /// The entry a connection brought.
     fn entry_of(conn: &mut Conn) -> ServiceEntry {
-        let Got::Line(line) = conn.read(Duration::from_secs(30)) else { panic!("no line") };
+        let Got::Line(line) = conn.read(HANG_GUARD) else { panic!("no line") };
         EntryMessage::parse(line.as_bytes()).expect("a service's message").entry().expect("an entry")
     }
 
@@ -589,8 +592,10 @@ mod tests {
         let broker = ScriptedBroker::start(script);
         let bench = Bench::new(broker.root_pem());
         let mut sender = bench.sender(broker.connector());
+        // One moment, and the seconds after it: how long the steps take is not part of what the sender is told.
+        let start = at(0);
         let mut attempt = |after: i64, connections: usize, why: &str| {
-            sender.step(at(after));
+            sender.step(start.checked_add(after).unwrap());
             assert_eq!(broker.connections(), connections, "after {after} s");
             assert!(bench.state().contains(why), "{why}: {}", bench.state());
         };

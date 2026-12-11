@@ -250,7 +250,7 @@ fn approving(site: &Site) -> Box<dyn Fn(&mut Conn) + Send + Sync> {
     Box::new(move |conn: &mut Conn| {
         let submit = conn.submit();
         conn.send(&Offer::automatic(&site, &submit).line(&submit));
-        conn.wait_for("\"type\":\"ack\"", Duration::from_secs(30));
+        conn.wait_for("\"type\":\"ack\"");
     })
 }
 

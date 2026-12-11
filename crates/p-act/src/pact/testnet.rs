@@ -7,17 +7,33 @@
 //! That is why `ureq` is pinned to an exact version in `Cargo.toml`: **an upgrade must be checked against these tests, and
 //! this module may have to change with it** (the test that a TLS 1.2 server is refused is the guard for the TLS 1.3 rule).
 
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::testing::HANG_GUARD;
 use ureq::Error;
 use ureq::unversioned::resolver::{ArrayVec, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
     Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, RustlsConnector, Transport,
 };
+
+/// What `ureq` told the transport about one read: whether the exchange has a limit as a whole, and the limit of that
+/// read alone.
+pub(crate) type ReadLimits = (bool, Option<Duration>);
+
+thread_local! {
+    /// The reads this thread's agents made: `ureq` is blocking and reads on the caller's thread.
+    static READS: RefCell<Vec<ReadLimits>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The reads of this thread since the last call.
+pub(crate) fn reads() -> Vec<ReadLimits> {
+    READS.take()
+}
 
 /// How to reach "the service": a connection to the socket the fake server listens on.
 #[derive(Clone)]
@@ -80,8 +96,8 @@ fn set_timeout(result: std::io::Result<()>) -> std::io::Result<()> {
 }
 
 fn limit(timeout: NextTimeout) -> Option<Duration> {
-    // A test is never meant to wait long: whatever is left, at most five seconds.
-    Some(timeout.not_zero().map_or(Duration::from_secs(5), |t| (*t).min(Duration::from_secs(5))))
+    // Whatever is left of what `ureq` grants, and under the tests' hang guard where it grants everything.
+    Some(timeout.not_zero().map_or(HANG_GUARD, |t| (*t).min(HANG_GUARD)))
 }
 
 impl Transport for UnixTransport {
@@ -90,6 +106,7 @@ impl Transport for UnixTransport {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
+        let timeout = timeout.for_write();
         set_timeout(self.stream.set_write_timeout(limit(timeout)))?;
         let output = &self.buffers.output()[..amount];
         match self.stream.write_all(output) {
@@ -102,6 +119,8 @@ impl Transport for UnixTransport {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
+        READS.with_borrow_mut(|r| r.push((!timeout.after.is_not_happening(), timeout.per_read.map(|d| *d))));
+        let timeout = timeout.for_read();
         set_timeout(self.stream.set_read_timeout(limit(timeout)))?;
         let input = self.buffers.input_append_buf();
         let amount = loop {

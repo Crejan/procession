@@ -23,6 +23,7 @@ use crate::service::{
     Actions, Approved, Caller, Handled, LocalParts, ParamSpec, Rejected, Service, Settings, ToolCall, ToolSpec,
 };
 use crate::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64};
+use crate::testing::{HANG_GUARD, holds};
 use crate::{Call, CallContent, CallId, Document, ServiceId, Timestamp};
 
 const HOST: &str = "demohost";
@@ -104,7 +105,8 @@ impl Actions for Demo {
             ("look", Some("x")) | ("do it", None) => Ok(Rating::HARMLESS),
             ("look", Some("stuck")) => {
                 let (open, changed) = &self.gate;
-                let _open = changed.wait_while(open.lock().unwrap(), |open| !*open).unwrap();
+                // A test that fails while a call is in here must not leave it there for ever.
+                let _open = changed.wait_timeout_while(open.lock().unwrap(), HANG_GUARD, |open| !*open).unwrap();
                 Ok(Rating::HARMLESS)
             }
             ("look", Some("bad")) => Err(Rejected::Invalid("bad is not a thing to look at".into())),
@@ -212,18 +214,17 @@ impl FakePledge {
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("service.sock");
         let listener = UnixListener::bind(&socket).expect("a socket can be bound here");
-        listener.set_nonblocking(true).unwrap();
         let (submitted, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
         let (s, st) = (submitted.clone(), stop.clone());
         std::thread::spawn(move || {
-            while !st.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let (plan, s) = (plan.clone(), s.clone());
-                        std::thread::spawn(move || connection(&stream, &plan, &s));
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            for stream in listener.incoming() {
+                // `Drop` sets the flag and connects once, to wake this accept.
+                let Ok(stream) = stream else { break };
+                if st.load(Ordering::SeqCst) {
+                    break;
                 }
+                let (plan, s) = (plan.clone(), s.clone());
+                std::thread::spawn(move || connection(&stream, &plan, &s));
             }
         });
         FakePledge { dir, socket, submitted, stop }
@@ -233,12 +234,12 @@ impl FakePledge {
 impl Drop for FakePledge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.socket);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
 fn connection(stream: &UnixStream, plan: &Plan, submitted: &Mutex<Vec<String>>) {
-    stream.set_nonblocking(false).unwrap();
     let mut reader = LineReader::new(stream);
     let Ok(Some(Message::Submit(submit))) = reader.read_message(POLICY) else { return };
     submitted.lock().unwrap().push(String::from_utf8_lossy(submit.request().as_bytes()).into_owned());
@@ -260,18 +261,7 @@ fn connection(stream: &UnixStream, plan: &Plan, submitted: &Mutex<Vec<String>>) 
 }
 
 /// A signed call for `action` with `params`, for the service `service_name` on the demo host, with a fresh identifier and
-/// a deadline `seconds` from now.
-fn signed_call(
-    pki: &Pki,
-    action: &str,
-    params: &[&str],
-    service_name: &str,
-    seconds: i64,
-) -> (String, Vec<String>, String, String, String) {
-    signed_call_at(pki, action, params, service_name, Timestamp::now().unwrap().unix(), seconds)
-}
-
-/// As [`signed_call`], the deadline `seconds` after `now` (a test's own clock).
+/// a deadline `seconds` after `now` (a test's own clock).
 fn signed_call_at(
     pki: &Pki,
     action: &str,
@@ -303,6 +293,8 @@ fn signed_call_at(
 }
 
 struct Rig {
+    /// The service's clock, which stands still: a call's deadline passes by no test's slowness.
+    now: i64,
     pki: Pki,
     pledge: FakePledge,
     service: Service<Demo>,
@@ -335,17 +327,19 @@ impl Rig {
         })
         .unwrap();
         // The directory of identifiers is made by `open`, mode 0700.
+        let now = Timestamp::now().unwrap().unix();
         let service =
             Service::open(&settings, Demo::new(), Box::new(move |line| sink.lock().unwrap().push(line.to_string())))
-                .unwrap();
+                .unwrap()
+                .with_clock(Box::new(move || Timestamp::from_unix(now).unwrap()));
         assert_eq!(std::fs::metadata(&used).unwrap().permissions().mode() & 0o777, 0o700);
         assert!(pki.host_pub.to_string().starts_with("ssh-ed25519"));
-        Rig { pki, pledge, service, log }
+        Rig { now, pki, pledge, service, log }
     }
 
     /// A signed call for `action` with `params`, for this service (or `service_name`), with a fresh identifier.
     fn call(&self, action: &str, params: &[&str], service_name: &str) -> (String, Vec<String>, String, String, String) {
-        signed_call(&self.pki, action, params, service_name, 30)
+        signed_call_at(&self.pki, action, params, service_name, self.now, 30)
     }
 
     fn handle(&self, call: &(String, Vec<String>, String, String, String)) -> (Outcome, String) {
@@ -712,6 +706,7 @@ fn serve_async_runs_on_the_runtime_it_is_given_and_serves_the_mcp_layer() {
         // The client is plain blocking I/O on a thread of its own, so that the runtime under test only serves.
         let reply = tokio::task::spawn_blocking(move || {
             let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
             stream.write_all(request.as_bytes()).unwrap();
             let mut reply = String::new();
             stream.read_to_string(&mut reply).unwrap();
@@ -768,7 +763,7 @@ fn a_call_whose_agent_certificate_cannot_be_read_ends_before_anyone_is_asked() {
     let id = format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst));
     let call = Call::compose(&CallContent {
         id: CallId::parse(&id).unwrap(),
-        deadline: Timestamp::from_unix(Timestamp::now().unwrap().unix() + 30).unwrap(),
+        deadline: Timestamp::from_unix(rig.now + 30).unwrap(),
         service: ServiceId { host: HOST.into(), name: "demo".into() },
         action: "do it".into(),
         params: vec![],
@@ -804,11 +799,7 @@ fn the_slot_is_taken_before_the_service_rates_so_a_service_stuck_in_rate_is_boun
             rig.service.handle(&tool, &AtomicBool::new(false))
         });
         // The first call is inside `rate`, holding the only slot.
-        let started = Instant::now();
-        while rig.service.actions.rated_for.lock().unwrap().is_empty() {
-            assert!(started.elapsed() < Duration::from_secs(10), "the first call never reached rate");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        holds("the first call reaches rate", || !rig.service.actions.rated_for.lock().unwrap().is_empty());
         // A call that `rate` would have refused is **busy** now, and nothing was rated for it: before, it was refused.
         let (name, params, call, sig) = tool(&denied);
         let second = ToolCall { name: &name, params: &params, claim: None, call: &call, call_sig: &sig };
