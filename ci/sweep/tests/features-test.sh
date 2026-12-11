@@ -33,6 +33,8 @@ mkdir "$d/repo/crates/guarded/tests" || exit 2
 printf '%s\n' '#[test]' 'fn in_its_own_target() {}' > "$d/repo/crates/guarded/tests/needs_extra.rs"
 : > "$d/repo/ci/clippy-sets.txt"
 cp "$sweep" "$d/repo/ci/sweep/sweep.sh" || exit 2
+# The landing check also holds how tests wait: its script, with a list that names nothing.
+cp "${sweep%/*}/waits.py" "$d/repo/ci/sweep/waits.py" && : > "$d/repo/ci/sweep/waits.list" || exit 2
 (cd "$d/repo" && cargo generate-lockfile --offline -q) || exit 2
 g() { git -C "$d/repo" -c user.name=test -c user.email=test@example.invalid -c core.hooksPath=/dev/null "$@"; }
 g init -q && g add . && g commit -qm start || exit 2
