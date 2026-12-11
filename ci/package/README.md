@@ -14,7 +14,8 @@ What is here:
 - `build-in-container.sh` makes the Linux archive and wheel in a fresh
   container ("In the container of `ci/linux`").
 - `release.sh` is the operator's way from the candidate to the published
-  release, on their Mac: it has this Mac compile what only a Mac compiles, then
+  release, on their Mac: it has this Mac compile what only a Mac compiles and
+  run the tests it can run with nobody, then
   pushes `main`, runs the workflow as a dry run, asks for the tag's name and
   pushes the tag ("From the candidate to the release").
 - `build-mac.sh` makes the Mac archive and wheel of a release from its tag; the
@@ -67,7 +68,8 @@ arm64 macOS archive is not built on GitHub, whose hosted macOS runner gave
 the job no runner: the operator builds it from the same tag on their own Mac
 with `build-mac.sh` (below), and it has no attestation. Each of the two runs
 the workspace tests (`cargo test --workspace --locked --offline`) before it
-packages, and the Linux build runs the repository engine's tests after them,
+packages (`build-mac.sh` not a second time where `release.sh` ran them green on
+that Mac for the same commit), and the Linux build runs the repository engine's tests after them,
 because its `preserve` has the engine. A red test means no archive. The release, its assets and how
 a site takes them: `doc/mvp-install.md`, section 4; the Mac archive and the
 package: section 2 there.
@@ -419,10 +421,64 @@ git switch --detach agent/main && sh ci/package/release.sh
 
 The operator's steps, what it prints and how a second run goes on:
 `doc/mvp-install.md`, section 4, "From a release"; what it does in which order:
-the head of the script. Three properties hold it: a release tag is pushed only
+the head of the script. Four properties hold it: a release tag is pushed only
 after a green dry run of the same commit and the typed tag name, a fault
-that a Mac's compiler shows stops the run before any tag, and no call to GitHub
+that a Mac's compiler shows stops the run before any tag, no tag is pushed
+before the tests the Mac runs with nobody are green, and no call to GitHub
 waits without a limit.
+
+**The Mac's tests before the tag.** After the compile and before `main` is
+pushed, `release.sh` clones the candidate into
+`~/procession-archives/TAG/mac-test`, builds into the compile's build tree, runs
+`cargo fetch --locked` and then each step that the candidate's
+`sh ci/sweep/sweep.sh --test-steps` names, as `--step NAME` runs it, each ended
+after an hour. All run; then a red one is a STOP that names the failing tests
+and their log, and nothing is pushed.
+
+| Step | What runs |
+|---|---|
+| `holder-tests` | `make test` of `crates/p-ledge/mac`: the Swift tests of the key holder (software keys) and of the dialog's protocol |
+| `test` | the workspace tests, with p-layer's `service-tests`; before them the key holder with its fake and the scripted dialog are built and required, without which the tests that speak to them skip themselves |
+| `reserve-engine` | preserve's engine tests; `SKIPPED` without `restic` on the `PATH` |
+| `mac-apps` | `front-checks` of `mac/apps` against the `pledge` of the commit |
+| `package-mac-tests` | `ci/package/tests/run-tests.sh`: `build-mac.sh` and `sign-mac.sh` against stand-ins |
+| `release-script-test` | `ci/package/tests/release-test.sh`; `SKIPPED` without `jq` |
+| `package-scripts-tests`, `clock-test`, `ci-linux-tests`, `sweep-tests` | the other shell tests of the sweep |
+| `flow-tests` | every flow test of a hand script, against stand-ins |
+
+They run in the operator's account and are to ask nobody: no Touch ID, keychain
+prompt, `sudo`, signing identity or notary, and no network but `localhost`
+(cargo's fetch before them is the one exception). That is read from the tests,
+not seen on a Mac. So that none of the account's own
+reaches them, they get no ssh agent (`SSH_AUTH_SOCK` unset), no signing of
+commits or tags, nothing on standard input and a temporary directory of the
+run's own. A step or test that says `SKIPPED` did not run: the script lists it
+after the tests and again before it asks for the tag. There is no option to
+leave a test out: a test that cannot run on this Mac stops the release until
+it is fixed.
+
+No test runs on the Mac for the first time after the tag: `build-mac.sh` makes
+the archive and `sign-mac.sh` signs it. Run only in the hand session
+(`ci/hand-test/README.md`): whatever needs a person, a signature of the
+developer identity or the installed package (the key holder's first signed run,
+the identity and `control.sock` checks, the bound key service, the package's
+install and removal, the setup, the approval, the windows, the apps as a person
+sees them, preserve's snapshot helper and first backup), the terminal tests
+with a pseudo-terminal required (`pty-check.sh`; the same tests run in `test`
+without requiring one), preserve over Apple's `ssh` as a run of its own
+(`sftp-run.sh`; its tests run in `test` and `reserve-engine`), and the lints and
+source checks of the full sweep. Run on no Mac: the sweep's `overlay-run` and
+`probe-broker`, which are Linux only.
+
+How long the tests take on a Mac is not measured. The log's line
+`step 3: green (N min M s)` says it.
+
+A green run is recorded as `~/procession-archives/before-tag/<commit>-tests`,
+written only when every step was green: a later run for the same commit says
+`already`, and `build-mac.sh` does not run the workspace tests again. Another
+commit has no such file. A changed Mac, Xcode or installed tool is not seen by
+it: remove the file to run the tests again. The logs lie in a directory beside
+the run's log, `release-logs/release-<time>-<number>-tests`.
 
 Each call of `gh`, and each of git to GitHub, ends after its limit with all it
 started: 30 s for `gh`'s reads of a run, its jobs and a release; 60 s for the
@@ -446,9 +502,9 @@ site's pin take any name `release-*` of letters, digits and `. _ -`, so a
 suffix is nothing new to them.
 
 `sh ci/package/tests/release-test.sh` runs the flow on any system with `git` and
-`jq`, against a bare repository for GitHub and stand-ins for `gh` and the build;
-the sweep runs it as `release-script-test`. It shows nothing of GitHub, `gh` or
-a Mac. What a run on a Mac has shown and what is not seen:
+`jq`, against a bare repository for GitHub and stand-ins for `gh`, the build and
+the candidate's sweep; the sweep runs it as `release-script-test`. It shows
+nothing of GitHub, `gh` or a Mac. What a run on a Mac has shown and what is not seen:
 `doc/mvp-install.md`, section 15, "Not verified".
 
 ## Building the Mac archive
@@ -469,7 +525,8 @@ own account, once the release `TAG` is published with its Linux archive. It
 builds nothing in the checkout: it clones the tag into
 `~/procession-archives/TAG/mac-build/src` and runs there
 `cargo fetch --locked`,
-`cargo test --workspace --locked --offline --no-fail-fast`,
+`cargo test --workspace --locked --offline --no-fail-fast` (not where
+`release.sh` recorded the tests green for this commit, above),
 `sh ci/package/package.sh --offline --release TAG --out ~/procession-archives/TAG/mac-build/out`,
 `sh ci/package/wheel.sh --fetch` into the clone's `target/maturin` and
 `sh ci/package/wheel.sh --offline` into `~/procession-archives/TAG/mac-build/wheel`,

@@ -4,12 +4,15 @@
 # What it protects, each check named by its property:
 #   a_release_tag_is_pushed_only_after_a_green_dry_run_of_that_commit_and_the_typed_tag_name
 #   a_fault_a_macs_compiler_shows_stops_the_run_before_any_tag
+#   no_tag_is_pushed_before_the_macs_unattended_tests_are_green
 #   no_call_to_github_waits_without_a_limit
 # and that a red run names its failed job and step and keeps its log or gives the commands for it, that a second run goes
-# on where the first stopped, and that the checkout is left ready for build-mac.sh.
+# on where the first stopped, that build-mac.sh does not run the tests a second time, and that the checkout is left ready
+# for it.
 # GitHub is a bare repository that git reaches through a stand-in for ssh, so pushes are git's own; gh is a stand-in that
 # answers from files and puts the script's own --jq through jq. cargo, rustc, package.sh, wheel.sh, xcodebuild, swift, uname,
-# id, date, sleep and mktemp are stand-ins. WHAT THIS DOES NOT TEST: that GitHub and gh take these calls and answer like
+# id, date, sleep and mktemp are stand-ins, and the candidate's ci/sweep/sweep.sh is one with two steps: that the real
+# sweep's steps run and pass on a Mac is not seen here. WHAT THIS DOES NOT TEST: that GitHub and gh take these calls and answer like
 # this (the paths and fields of the Actions API, head_branch of a tag's run, what a run's states are), and anything a Mac
 # does: no compiler here is Apple's, and perl, ps and the signals are this system's. A stand-in that hangs is a process that
 # waits, not a connection that stalls, and it lets its call's limit run out itself, with the signal of limited's alarm: that
@@ -56,10 +59,13 @@ fake sleep <<'FAKE'
 #!/bin/sh
 exit 0
 FAKE
-# build-mac.sh's temporary directory of /tmp lies under the test's own.
+# The temporary directories that build-mac.sh and release.sh make under /tmp lie under the test's own.
 fake mktemp <<'FAKE'
 #!/bin/sh
-case "$*" in "-d /tmp/pb.XXXXXX") exec /usr/bin/mktemp -d "$FAKE_TMP/pb.XXXXXX" ;; esac
+case "$*" in
+  "-d /tmp/pb.XXXXXX") exec /usr/bin/mktemp -d "$FAKE_TMP/pb.XXXXXX" ;;
+  "-d /tmp/rt.XXXXXX") exec /usr/bin/mktemp -d "$FAKE_TMP/rt.XXXXXX" ;;
+esac
 exec /usr/bin/mktemp "$@"
 FAKE
 # trouble WHAT: where $STATE/hang-WHAT or fail-WHAT counts more than 0, this call of WHAT hangs or fails, and the count
@@ -188,7 +194,11 @@ case "$1 $2" in
   "release download")
     read -r _ short < "$STATE/release-$3"
     for last; do :; done
-    printf '%064d  procession-%s-x86_64-linux.tar.gz\n%064d  p_ermit-x.whl\n' 7 "$short" 8 > "$last/SHA256SUMS" ;;
+    printf '%064d  procession-%s-x86_64-linux.tar.gz\n%064d  p_ermit-0.1.0+g%s-cp312-abi3-manylinux_2_41_x86_64.whl\n' \
+      7 "$short" 8 "$short" > "$last/SHA256SUMS" ;;
+  "api --paginate")
+    ref=${3#*matching-refs/tags/}
+    git -C "$GITHUB_DIR" for-each-ref "refs/tags/$ref" --format='%(refname) %(objecttype) %(objectname)' ;;
   *) echo "the stand-in for gh does not know: $*" >&2; exit 99 ;;
 esac
 FAKE
@@ -220,6 +230,22 @@ if [ "${FAIL_COMPILE:-}" = package ]; then
 fi
 FAKE
   printf '#!/bin/sh\nexit 0\n' > "$CO/ci/package/wheel.sh"
+  mkdir -p "$CO/ci/sweep" || exit 2
+  cat > "$CO/ci/sweep/sweep.sh" <<'FAKE'
+#!/bin/sh
+# FAIL_TEST names a step that is red; $STATE/hang-STEP makes one that does not end.
+[ "$1" != --test-steps ] || { echo first-tests; echo second-tests; exit 0; }
+echo "mac-test $2 $(git rev-parse HEAD)" >> "$STATE/events"
+"$FAKE_BIN/trouble" "$2" || exit 1
+mkdir -p "$TMPDIR/sweep"
+if [ "${FAIL_TEST:-}" = "$2" ]; then
+  echo 'test the_mac_part::holds ... FAILED' > "$TMPDIR/sweep/$2.log"
+  echo "$2 exit 101"
+  exit 1
+fi
+[ "$2" != second-tests ] || echo "reserve-engine SKIPPED: restic is not on the PATH"
+echo "$2 exit 0"
+FAKE
   printf 'the profile\n' > "$W/home/profile"
   ( umask 077; printf 'team=TEAM123456\nholder_profile=%s\n' "$W/home/profile" > "$W/home/procession-archives/mac-release.values" )
   git init -q --bare "$GITHUB_DIR" && git init -q "$CO" && git -C "$CO" symbolic-ref HEAD refs/heads/main || exit 2
@@ -244,6 +270,14 @@ run() {
   # The kernel's limits end a run that spins or writes without end.
   printf '%s\n' "$answer" | ( cd "$CO" && ulimit -t 300 && ulimit -f 200000 && env HOME="$W/home" PATH="$BIN:$PATH" FAKE_BIN="$BIN" FAKE_TMP="$W/tmp" STATE="$STATE" \
     GITHUB_DIR="$GITHUB_DIR" GIT_SSH_COMMAND="$BIN/ssh" GIT_SSH_VARIANT=simple GIT_CONFIG_NOSYSTEM=1 "$@" sh ci/package/release.sh ) > "$T/out" 2>&1 9> "$STATE/held"
+  RC=$?
+}
+# after_tag [NAME=VALUE...]: build-mac.sh in the checkout release.sh left; sets RC; what it printed is in $T/out.
+after_tag() {
+  : > "$STATE/events"
+  rm -rf "${W:?}/home/procession-archives/$TODAY/mac-build"
+  ( cd "$CO" && ulimit -t 300 && ulimit -f 200000 && env HOME="$W/home" PATH="$BIN:$PATH" FAKE_BIN="$BIN" FAKE_TMP="$W/tmp" STATE="$STATE" \
+    GITHUB_DIR="$GITHUB_DIR" GIT_CONFIG_NOSYSTEM=1 "$@" sh ci/package/build-mac.sh ) > "$T/out" 2>&1 < /dev/null
   RC=$?
 }
 there() { git -C "$GITHUB_DIR" rev-parse --verify --quiet "$1" || echo none; }
@@ -311,9 +345,9 @@ run ""
 same "$P: no answer stops the run" "$RC" 1
 same "$P: and pushes no tag" "$(there_tags)" "$TODAY "
 has "a second run says already for the compile" "step 2: already compiled"
-has "and for main" "step 3: already: GitHub's main is the candidate"
-has "and for the green dry run" "step 4: already green for this commit"
-same "and starts no other" "$(grep -c -e '^dispatch' -e '^cargo' -e '^package.sh' "$STATE/events")" 0
+has "and for main" "step 4: already: GitHub's main is the candidate"
+has "and for the green dry run" "step 5: already green for this commit"
+same "and starts no other" "$(grep -c -e '^dispatch' -e '^cargo' -e '^package.sh' -e '^mac-test' "$STATE/events")" 0
 
 # From the start in a new world, to see the order within one run.
 world
@@ -321,14 +355,16 @@ printf '#!/bin/sh\nwhile read -r _ _ ref; do echo "pushed $ref" >> "$STATE/event
 chmod 0755 "$GITHUB_DIR/hooks/post-receive"
 run "$TODAY"
 same "the release goes through" "$RC" 0
-same "$P: the order: compile, main, dry run, its green end, then the tag" \
-  "$(grep -e '^package.sh' -e '^pushed' -e '^dispatch' -e '^ended workflow_dispatch' "$STATE/events" | sed 's/^package.sh .*/compiled/' | tr '\n' ';')" \
-  "compiled;pushed refs/heads/main;dispatch $NEW;ended workflow_dispatch $NEW success;pushed refs/tags/$TODAY;"
+same "$P: the order: compile, the Mac's tests, main, dry run, its green end, then the tag" \
+  "$(grep -e '^package.sh' -e '^mac-test' -e '^pushed' -e '^dispatch' -e '^ended workflow_dispatch' "$STATE/events" \
+    | sed -e 's/^package.sh .*/compiled/' -e "s/^\(mac-test .*\) $NEW\$/\1/" | tr '\n' ';')" \
+  "compiled;mac-test first-tests;mac-test second-tests;pushed refs/heads/main;dispatch $NEW;ended workflow_dispatch $NEW success;pushed refs/tags/$TODAY;"
 same "the tag on GitHub is the candidate" "$(there "refs/tags/$TODAY")" "$NEW"
 has "the line for the mayor" "send these to the mayor (a site pins them; they are no secret):"
 has "the archive's line of SHA256SUMS" "0000000000000000000000000000000000000000000000000000000000000007  procession-$(echo "$NEW" | cut -c 1-12)-x86_64-linux.tar.gz"
 has "the asset's address" "https://github.com/example/things/releases/download/$TODAY/procession-"
-has "every step with its time" "step 6: the release $TODAY is published with its three assets ("
+has "every step with its time" "step 7: the release $TODAY is published with its three assets ("
+has "the Mac's tests with their time" "step 3: green ("
 same "ready for build-mac.sh: main is checked out" "$(git -C "$CO" symbolic-ref --short HEAD)" main
 same "ready for build-mac.sh: one release tag on it" "$(git -C "$CO" tag --points-at HEAD)" "$TODAY"
 has "and it says so" "    sh ci/package/build-mac.sh"
@@ -338,6 +374,50 @@ run ""
 same "a run after the release asks nothing and succeeds" "$RC" 0
 has "it says already for the release" "the release: already published"
 same "it pushes and starts nothing" "$(grep -c . "$STATE/events")" 0
+# build-mac.sh after the tag. package.sh is made to fail, so that it ends right after the step of the tests.
+after_tag FAIL_COMPILE=package
+has "build-mac.sh does not run the tests again that release.sh recorded green" "the workspace tests are not run again"
+same "it runs no test and goes on to the archive" "$(grep -c '^cargo test' "$STATE/events") $(grep -c '^package.sh' "$STATE/events")" "0 1"
+rm -f "$W/home/procession-archives/before-tag/$NEW-tests"
+after_tag FAIL_COMPILE=package
+same "without that record it runs them" "$(grep -c '^cargo test' "$STATE/events")" 1
+
+# -- the Mac's tests --------------------------------------------------------------------------------------------------------
+P=no_tag_is_pushed_before_the_macs_unattended_tests_are_green
+test_limit=$(sed -n 's/^TEST_LIMIT=\([0-9]*\)$/\1/p' "$ROOT/ci/package/release.sh")
+tested() { grep -c '^mac-test' "$STATE/events"; }
+world
+run "$TODAY" FAIL_TEST=first-tests
+same "$P: a red step stops the run" "$RC" 1
+same "$P: GitHub's main is not moved" "$(there refs/heads/main)" "$OLD"
+same "$P: no tag, here or on GitHub" "$(here_tags)$(there_tags)" ""
+hasnot "$P: no dry run is started" "the dry run of"
+has "$P: the STOP names the failing test" \
+  "STOP: the tests of this Mac are red: first-tests: the_mac_part::holds, log $W/home/procession-archives/release-logs/release-"
+log=$(sed -n 's/^STOP: .*, log \(.*first-tests\.log\)\. No tag.*/\1/p' "$T/out")
+same "$P: and that log is there" "$(grep -c FAILED "$log" 2> /dev/null)" 1
+same "$P: every step runs, in a clone at the candidate" "$(grep '^mac-test' "$STATE/events" | tr '\n' ';')" \
+  "mac-test first-tests $NEW;mac-test second-tests $NEW;"
+left=$(ls -d "$W/tmp"/rt.* "$W/home/procession-archives/$TODAY/mac-test" 2> /dev/null)
+same "the tests' clone and temporary directory are gone, the build tree stays" \
+  "$left$([ -d "$W/home/procession-archives/$TODAY/target" ] && echo tree)" tree
+echo 1 > "$STATE/hang-second-tests"
+run "$TODAY"
+same "$P: a red run is no record: the next one tests again" "$(tested)" 2
+same "$P: a step that does not end is red" "$RC $(there refs/heads/main)" "1 $OLD"
+has "$P: and the STOP says so" "red: second-tests did not end within $test_limit s"
+nothing_left "$P: nothing the step started is left" 1
+run ""
+same "the tests green, the run goes on to the question" "$(there refs/heads/main) $(tested)" "$NEW 2"
+same "a step that did not run is listed after the tests and again before the question" \
+  "$(grep -c '^      reserve-engine SKIPPED: restic is not on the PATH$' "$T/out")" 2
+run ""
+has "a second run says already for the same commit with a green record" "step 3: already green on this Mac for this commit"
+same "and runs no test" "$(tested)" 0
+echo newer > "$CO/newer" && git -C "$CO" add newer && git -C "$CO" commit -qm newer && git -C "$CO" branch -f agent/main HEAD || exit 2
+run "" FAIL_TEST=second-tests
+same "$P: another commit is not already: its tests run, and a red one stops before the push" \
+  "$(tested) $RC $(there refs/heads/main)" "2 1 $NEW"
 
 # -- no call without a limit ------------------------------------------------------------------------------------------------------
 P=no_call_to_github_waits_without_a_limit

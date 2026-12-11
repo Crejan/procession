@@ -344,8 +344,9 @@ GitHub does not build it: the release workflow builds the Linux archive
 alone (section 4), since GitHub's hosted macOS runner gave its macOS job no
 runner (section 15), and no machine of the operator's is attached to GitHub
 as a runner. The operator builds the archive on their own Mac, from the
-release's tag, with `ci/package/build-mac.sh` (below), which runs the
-workspace tests there first. The archive is unsigned, with the linker's
+release's tag, with `ci/package/build-mac.sh` (below). The workspace tests run
+on that Mac first: in `release.sh` before the tag (section 4), or else in
+`build-mac.sh`. The archive is unsigned, with the linker's
 ad-hoc signature only: no certificate and no Apple credential goes into
 GitHub. What a person's Mac takes is one of two:
 
@@ -639,7 +640,8 @@ only):
    <home>/procession-archives/<tag>/mac-build/src: at <commit>, no file changed
 == 5. in the clone: cargo fetch --locked, then the workspace tests (they take a while)
    rustc <x.y.z> (...)
-   <what cargo fetch prints, then the tests>
+   <what cargo fetch prints>
+   <the tests; or, where release.sh ran them for this commit on this Mac: "the workspace tests are not run again: ...">
 == 6. in the clone: package.sh, then wheel.sh
    <what package.sh prints: each build, then the build of the key holder and the dialog program ("== make program dialog release-agents ..."), then of each app ("== swift build -c release --product pledge-app ...", then preserve-app), then "packaged the commit <commit>" and the archive's entries>
    <maturin fetched from PyPI, its build, then the wheel's path; "SKIPPED: ... was not loaded" where the Mac's python3 is older than 3.12>
@@ -674,7 +676,9 @@ and no archive: report it; it is not worked around. The archive and its
 `wheel` beside it. For the wheel `/usr/bin/python3` needs `venv` and `pip`,
 and the run needs `pypi.org` and `files.pythonhosted.org`.
 
-**A test that cannot run on this Mac.** `--skip-test <name>` after the
+**A test that cannot run on this Mac.** This is for a release whose tests
+`release.sh` did not run on this Mac; where it did, they were all green and
+none is run here. `--skip-test <name>` after the
 repository, once per test, leaves the test of that full name out of the
 workspace tests; `<name>` is what its result line shows after `test `, for
 example
@@ -1172,8 +1176,21 @@ Expect, in this order, each step ending in a line `step N: ... (<time>)`:
    program, the apps of pledge and preserve) and the wheel. Where one does not
    compile, the run stops, names what failed and shows the compiler's errors
    with file and line: nothing is pushed and no tag exists. Send the log.
-3. `main moves forward to the candidate and is pushed`.
-4. `the dry run`: the workflow `release` by hand on `main`, which publishes
+3. `this Mac runs the tests it can run with nobody`: still before anything is
+   pushed, from a clone of the commit, the Swift tests, the workspace and
+   engine tests, the front ends' checks and the shell tests
+   (`ci/package/README.md`, "From the candidate to the release", has the
+   list). Nothing asks you anything and you need not stay. Each part prints its
+   name and then `green` with its time. Where one is red the others still run,
+   then the run stops: the `STOP:` line names the failing tests and the log of
+   each; nothing is pushed and no tag exists. Send the log of the run and the
+   directory of the same name ending `-tests` beside it. What did not run for
+   want of a tool is listed under `NOT run on this Mac`, here and again before
+   the question (preserve's engine tests need `restic`, the test of
+   `release.sh` needs `jq`). How long it takes is not measured; the line
+   `step 3: green (...)` says it.
+4. `main moves forward to the candidate and is pushed`.
+5. `the dry run`: the workflow `release` by hand on `main`, which publishes
    nothing; the script finds the run itself and says its address and its
    state. A red or cancelled run stops here, the `STOP:` line with the failed
    job and step and the address: no tag. Above it the end of the failing job's
@@ -1181,15 +1198,15 @@ Expect, in this order, each step ending in a line `step N: ... (<time>)`:
    log: send that file. Where the log cannot be had within 60 s, one line says
    so and the commands that fetch it into that file follow, as they are to be
    pasted.
-5. `your word for the tag`: what happens next and that it cannot be undone.
+6. `your word for the tag`: what happens next and that it cannot be undone.
    Type the tag's name, as shown, and press return. Anything else stops
    without a tag.
-6. `the tag, its run and its release`: the tag is pushed, its run waited for,
+7. `the tag, its run and its release`: the tag is pushed, its run waited for,
    the release's three assets checked. Then, under
    `send these to the mayor (a site pins them; they are no secret):`, the
    archive's line of the release's `SHA256SUMS` and the archive's address:
    send those two lines.
-7. `the checkout, ready for build-mac.sh`: `main` is checked out, at the
+8. `the checkout, ready for build-mac.sh`: `main` is checked out, at the
    release.
 
 It ends with the next command (`sh ci/package/build-mac.sh`, section 2, "Per
@@ -1199,8 +1216,8 @@ A run that stops says `STOP:` with the cause and `NOT DONE:` with what is and
 is not on GitHub. No call to GitHub waits without a limit (30 s to 60 s, a
 push 300 s): a read that fails while a run is waited for is asked again, and a
 line says so. The same command again goes on where it stopped: what is
-there already (the compile of that commit, `main` on GitHub, a green dry run,
-the tag, the release) is looked at first and said as `already`. After the tag
+there already (the compile of that commit, its green tests on this Mac, `main`
+on GitHub, a green dry run, the tag, the release) is looked at first and said as `already`. After the tag
 is on GitHub a failed run of the tag is not started again by the script: it
 prints the commands that do (`gh run rerun`, and for a draft left behind
 `gh release delete`, which asks). A new commit on `agent/main` is a new
@@ -1283,7 +1300,7 @@ asks before it deletes):
 gh release delete "$(git tag --list 'release-*' --sort=-refname --sort=-creatordate | head -n 1)"
 ```
 
-Started by hand ("Run workflow" in the Actions tab, or step 4 of
+Started by hand ("Run workflow" in the Actions tab, or step 5 of
 `release.sh` above), the workflow builds and tests the Linux archive and wheel and keeps
 them as an artifact of the run for 7 days; it publishes nothing. GitHub runs a workflow
 by hand only when it is on the default branch.
@@ -2485,7 +2502,11 @@ built from (section 4).
   passphrase under a limit, whether `gh` answers for a run's jobs as the
   stand-in does, the push of `main` and of a tag, the branch name a tag's run
   carries, the release's fields, and how much the shared build tree spares
-  `build-mac.sh`.
+  `build-mac.sh`. The Mac's tests before the tag (its step 3) came after that
+  run and have run only against a stand-in for the candidate's sweep, on Linux:
+  whether each step passes on a Mac, the key holder's fake required in the
+  workspace tests included, how long they take, and whether any of them puts a
+  question on the screen of the operator's account is not seen.
 - The Mac archive (section 2): `ci/package/build-mac.sh` has not run, only
   its tests against stand-ins that model neither GitHub, Xcode, cargo nor
   `package.sh`. `package.sh` has not run on a Mac with a real Xcode, nor

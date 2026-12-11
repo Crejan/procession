@@ -12,7 +12,10 @@
 #      Linux archive and wheel of that commit
 #   3. Xcode answers xcodebuild -version, and its swift answers (the apps are built with it)
 #   4. a clone of the tag in src: at the tag's commit, no file changed. Nothing is built in the checkout
-#   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests; a red test means no archive
+#   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests; a red test means no archive.
+#      Where release.sh ran the Mac's tests for this commit on this Mac and every step was green, which its record
+#      ~/procession-archives/before-tag/<commit>-tests says, the workspace tests are not run a second time: they were among
+#      those, from the same commit
 #   6. in the clone: ci/package/package.sh --offline --release TAG --team TEAMID --holder-profile PATH, into out (the archive then
 #      also holds the key holder with that profile in it, the dialog program, the launch agents' property lists and the apps of pledge and preserve,
 #      unsigned; the first compile of the app's views is this one, and a failure shows the compiler's errors); then
@@ -366,13 +369,21 @@ echo "   $(cat "$LOG/rustc")"
 build fetch cargo fetch --locked || stop "cargo fetch --locked failed; what it printed: $LOG/fetch"
 # A test program leaves a test out by its full name with --exact --skip NAME: --exact makes a skip the whole name too, and
 # without a filter it changes nothing else.
+TESTED=$HOME/procession-archives/before-tag/$COMMIT-tests
+if [ -z "$COMPILE" ] && [ -f "$TESTED" ] && [ -n "$SKIP" ]; then
+  echo "   --skip-test leaves nothing out here: no workspace test is run (below)"
+  SKIP=''
+fi
 set --
 if [ -n "$SKIP" ]; then
   left_out | tee "$LOG/left-out" "$LOG/test" || stop "cannot write $LOG/left-out"
   set -- -- --exact
   for t in $SKIP; do set -- "$@" --skip "$t"; done
 fi
-if [ -z "$COMPILE" ]; then
+if [ -z "$COMPILE" ] && [ -f "$TESTED" ]; then
+  echo "   the workspace tests are not run again: release.sh ran them green for this commit on this Mac, $(head -n 1 "$TESTED") ($TESTED)" \
+    | tee -a "$LOG/test"
+elif [ -z "$COMPILE" ]; then
   build test cargo test --workspace --locked --offline --no-fail-fast "$@" \
     || stop "the workspace tests are red: no archive is made; what they printed: $LOG/test"
 else

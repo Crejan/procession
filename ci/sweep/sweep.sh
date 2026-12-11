@@ -16,6 +16,16 @@
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
 #                                          docslint alone when only documentation changed
+#   sh ci/sweep/sweep.sh --test-steps      prints the names of the steps that are tests and that a Mac runs with nobody:
+#                                          what ci/package/release.sh runs before a release's tag
+#   sh ci/sweep/sweep.sh --step <name>     one of those steps alone
+#
+# Those steps are the full set's test steps (the lints and checks of the sources are not among them, nor what runs on Linux
+# only), with two differences. holder-tests is `make test` of p-ledge/mac, the Swift tests of the key holder and the dialog
+# program, which the full set does not run: on a Mac only, elsewhere it says SKIPPED. And the workspace round (--step
+# test) shows what a passing test printed, so that a test that skips itself is seen, and on a Mac first builds the key
+# holder with its fake and the scripted dialog (the step holder-fakes) and requires them (PLEDGE_REQUIRE_SWIFT_HOLDER):
+# without them the tests that speak to those two skip themselves. The engine's tests show their skips likewise.
 #
 # The step clock is ci/package/package.sh --check-clock: no package a release ships has tokio's test-util among its normal
 # dependencies. It runs in the full set and with --since wherever cargo's steps run, whatever changed. It asks for every
@@ -115,11 +125,19 @@
 # The tests run once, under umask 022. ci/linux runs them under 022 (with --full also 002 and 077), and runs the p-act guard
 # (serde_json's preserve_order for the whole build, with pact-tls and toml), which no build here can share.
 cd "$(dirname "$0")/../.." || exit 2
-since=
+# In the order they run: the quick ones that others need or that fail early first.
+test_steps="holder-tests test reserve-engine mac-apps package-mac-tests release-script-test package-scripts-tests clock-test
+ci-linux-tests sweep-tests flow-tests"
+usage() { echo "usage: sh ci/sweep/sweep.sh [--since <commit> | --test-steps | --step <name>]"; exit 2; }
+since= step= show_output=
 case "$1" in
   '') ;;
-  --since) since=$2; [ -n "$since" ] || { echo "usage: sh ci/sweep/sweep.sh [--since <commit>]"; exit 2; } ;;
-  *) echo "usage: sh ci/sweep/sweep.sh [--since <commit>]"; exit 2 ;;
+  --since) since=$2; [ -n "$since" ] || usage ;;
+  --test-steps) printf '%s\n' $test_steps; exit 0 ;;
+  --step)
+    step=$2
+    printf '%s\n' $test_steps | grep -qxF -- "$step" || usage ;;
+  *) usage ;;
 esac
 if [ -n "$TMPDIR" ]; then
   out="$TMPDIR/sweep"
@@ -213,7 +231,7 @@ reserve_skip=
 [ "$(uname -s)" = Darwin ] && reserve_skip="--skip names_that_are_not_utf8"
 reserve_engine() {
   env $strict cargo test -p p-reserve-core -p p-reserve --offline --no-fail-fast \
-    --features p-reserve-core/testing,p-reserve/engine-tests -- $reserve_skip
+    --features p-reserve-core/testing,p-reserve/engine-tests -- $reserve_skip $show_output
 }
 reserve_step() {
   if [ "$(uname -s)" = Darwin ] && ! command -v restic > /dev/null 2>&1; then
@@ -340,6 +358,25 @@ package_mac_tests() {
   run package-mac-tests '^(FAIL|STOP)' sh ci/package/tests/run-tests.sh
 }
 
+holder_tests() {
+  system=$(uname -s)
+  if [ "$system" != Darwin ]; then
+    echo "holder-tests SKIPPED: make test of p-ledge/mac needs a Mac's frameworks, and this system is $system"
+    return 0
+  fi
+  run holder-tests '^FAIL|error:|tests, [0-9]+ failures' make -C crates/p-ledge/mac test
+}
+# The workspace test round of --step test (this script's head).
+step_round() {
+  swift_required=
+  if [ "$(uname -s)" = Darwin ]; then
+    run holder-fakes 'error:' make -C crates/p-ledge/mac fake dialog-scripted
+    swift_required=PLEDGE_REQUIRE_SWIFT_HOLDER=1
+  fi
+  run test "$tests" env $strict $swift_required cargo test --workspace --offline --locked --no-fail-fast \
+    --features "$round_features" -- --show-output
+}
+
 # flow_name TEST: the step's name, flow-<owner>-<name>.
 flow_name() {
   case "$1" in crates/*) owner=${1#crates/}; owner=${owner%%/*} ;; *) owner=ci ;; esac
@@ -401,7 +438,22 @@ format_check() { run fmt '^Diff in' cargo fmt --all --check; }
 waits_check() { run waits '^(FAIL|red|green)' python3 ci/sweep/waits.py; }
 clock_check() { run clock '^(FAIL|STOP|error)' sh ci/package/package.sh --check-clock --offline; }
 
-if [ -z "$since" ]; then
+if [ -n "$step" ]; then
+  show_output=--show-output
+  case "$step" in
+    holder-tests) holder_tests ;;
+    test) step_round ;;
+    reserve-engine) reserve_step ;;
+    mac-apps) apps_checks pledge ;;
+    package-mac-tests) package_mac_tests ;;
+    release-script-test) release_script_test ;;
+    package-scripts-tests) package_scripts_tests ;;
+    clock-test) clock_test ;;
+    ci-linux-tests) ci_linux_tests ;;
+    sweep-tests) sweep_tests ;;
+    flow-tests) flow_tests ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh ;;
+  esac
+elif [ -z "$since" ]; then
   format_check
   waits_check
   run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"

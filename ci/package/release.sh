@@ -10,14 +10,27 @@
 #   2. before anything is pushed: this Mac compiles what the build of the Mac archive compiles (build-mac.sh --compile-only:
 #      the test programs, package.sh with the apps, the key holder and preserve with its engine, the wheel), from a clone in
 #      ~/procession-archives. A failure shows the compiler's errors with file and line
-#   3. main moves forward to the candidate and is pushed
-#   4. the dry run: .github/workflows/release.yml by hand on main, found and waited for. Red or cancelled: a STOP with the
+#   3. before anything is pushed: this Mac runs every test it can run with nobody, in a clone of the candidate that builds
+#      into step 2's build tree. First cargo fetch --locked, then each step that the candidate's
+#      `sh ci/sweep/sweep.sh --test-steps` names, as `--step NAME` runs it (that script's head), each ended after TEST_LIMIT.
+#      They are: the Swift tests of the key holder and its dialog, the workspace tests (with the key holder's fake built and
+#      required), preserve's engine tests, the front ends' checks, the tests of build-mac.sh and sign-mac.sh, of this
+#      script, of the package's scripts, of ci/linux, ci/sweep and the clock check, and every flow test of a hand script.
+#      They get nothing on their input, a temporary directory of their own, no ssh agent of the account and no signing of
+#      commits or tags. All steps run; a red one is then a STOP that names the failing tests and their log. A step or a
+#      test that says SKIPPED did not run: it is listed here and again before the question
+#   4. main moves forward to the candidate and is pushed
+#   5. the dry run: .github/workflows/release.yml by hand on main, found and waited for. Red or cancelled: a STOP with the
 #      run's address and the failed job and step; before it the end of that log, kept whole beside this run's log, or,
 #      where the log cannot be had, the commands that fetch it
-#   5. one question, answered by typing the tag's name. Only then:
-#   6. the tag is made and pushed, its run waited for, the release's three assets checked; the digest and the address of
+#   6. one question, answered by typing the tag's name. Only then:
+#   7. the tag is made and pushed, its run waited for, the release's three assets checked; the digest and the address of
 #      the Linux archive are printed for the mayor
-#   7. the checkout is left on main at the release, so that sh ci/package/build-mac.sh runs as it stands
+#   8. the checkout is left on main at the release, so that sh ci/package/build-mac.sh runs as it stands
+# No test runs on the Mac for the first time after the tag: build-mac.sh builds the archive there and does not run step 3's
+# tests again, which it knows by step 3's record. Only the hand session (ci/hand-test/session.sh) runs what needs a person,
+# a signature of the developer identity or the installed package, and, with the full sweep, the lints and source checks.
+# How long step 3 takes is NOT measured on a Mac; its line in the log, "step 3: ... (N min M s)", says it.
 # A second run goes on where the first stopped: each step first looks at what is there and says "already" for it. A tag
 # that is on the candidate is the release's, whatever its day. Where release-<today> is on another commit, the name is the
 # next free release-<today>-N.
@@ -26,13 +39,16 @@
 # fails or ends at its limit while a run or its release is waited for is asked again, with a line that says so.
 #
 # A tag that is pushed publishes a release and is not taken back. So the tag is pushed only after a green dry run of the
-# same commit and the typed name, and the compile of step 2 comes before anything is pushed.
+# same commit and the typed name, and the compile and the tests of steps 2 and 3 come before anything is pushed.
 #
 # It writes: one log in ~/procession-archives/release-logs, whose path is the last line; beside it the failed log of a red
 # run, where it can be had; ~/procession-archives/before-tag/
-# <commit> once step 2 passed (a later run does not compile that commit again); what build-mac.sh --compile-only writes
+# <commit> once step 2 passed (a later run does not compile that commit again) and <commit>-tests once every step of step 3
+# was green (a later run, and build-mac.sh after the tag, do not run them again for that commit; to run them again, remove
+# that file); the logs of step 3 in a directory beside this run's log; its clone in ~/procession-archives/<tag>/mac-test and
+# a temporary directory /tmp/rt.XXXXXX, both removed when the run ends; what build-mac.sh --compile-only writes
 # (~/procession-archives/<tag>/mac-compile and the build tree ~/procession-archives/<tag>/target, which build-mac.sh then
-# uses); in the checkout main, the tag and, in step 7, the branch checked out. Every step's line carries the time it took.
+# uses); in the checkout main, the tag and, in step 8, the branch checked out. Every step's line carries the time it took.
 # It refuses in an agent session (CLAUDECODE is set).
 #
 # Exit code: 0 the release is published and the checkout ready; 1 a step stopped; 2 it could not start.
@@ -56,6 +72,9 @@ FIND_POLLS=60
 READ_LIMIT=30
 CALL_LIMIT=60
 PUSH_LIMIT=300
+# How long cargo fetch and each step of the Mac's tests may take, in seconds.
+TEST_LIMIT=3600
+XCODE_APP=/Applications/Xcode.app/Contents/Developer
 
 LEFT="nothing was pushed or tagged"
 RC=2
@@ -77,9 +96,9 @@ usage() {
   cat <<'USAGE'
 usage, on the Mac, in the root of the checkout of procession, after gastown/sync --apply:
   git switch --detach agent/main && sh ci/package/release.sh
-It takes no value. It compiles on this Mac what only a Mac compiles, moves main to agent/main and pushes it, runs the
-release workflow as a dry run, asks once for the tag's name, pushes the tag, waits for the release and prints what the
-mayor needs. A second run goes on where the first stopped.
+It takes no value. It compiles on this Mac what only a Mac compiles, runs the tests this Mac can run with nobody, moves
+main to agent/main and pushes it, runs the release workflow as a dry run, asks once for the tag's name, pushes the tag,
+waits for the release and prints what the mayor needs. A second run goes on where the first stopped.
 USAGE
 }
 
@@ -137,6 +156,8 @@ at_end() {
     echo "the steps of this run:"
     sed 's/^/   /' "$WORK/steps"
   fi
+  [ -z "$TEST_CLONE" ] || rm -rf "${TEST_CLONE:?}"
+  [ -z "$TEST_TMP" ] || rm -rf "${TEST_TMP:?}"
   rm -rf "${WORK:?}"
 }
 
@@ -339,10 +360,101 @@ compile_failed() {
   done
 }
 
+# in_clone COMMAND...: COMMAND in the clone for the tests, ended after TEST_LIMIT, with nothing on its input, step 2's build
+# tree (TEST_TREE), the PATH and the locale this script was started with and the Xcode build-mac.sh would take. Nothing of
+# the account that could put a question on the screen (an ssh agent's key, a signing of commits or tags) or turn the build
+# elsewhere reaches it.
+in_clone() {
+  (
+    cd "$TEST_CLONE/src" || exit 1
+    unset CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
+      SWEEP_SWIFT SSH_AUTH_SOCK SSH_AGENT_PID
+    CARGO_TARGET_DIR=$TEST_TREE
+    export CARGO_TARGET_DIR
+    GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=tag.gpgsign GIT_CONFIG_VALUE_1=false
+    export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1
+    TMPDIR=$TEST_TMP
+    export TMPDIR
+    if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "$XCODE_APP" ]; then DEVELOPER_DIR=$XCODE_APP; export DEVELOPER_DIR; fi
+    if [ "${START_LC_ALL+set}" = set ]; then LC_ALL=$START_LC_ALL; else unset LC_ALL; fi
+    limited "$TEST_LIMIT" env PATH="$START_PATH" "$@" < /dev/null
+  )
+}
+
+# red_step NAME CODE: adds to RED the words for the STOP: which of the sweep's steps in NAME were red, the first failing
+# tests of each and its log.
+red_step() {
+  if [ "$2" = 124 ]; then
+    RED="${RED:+$RED. }$1 did not end within $TEST_LIMIT s, log $TEST_LOGS/$1.out"
+    return
+  fi
+  inner=$(awk '$2 == "exit" && $3 ~ /^[1-9]/ { print $1 }' "$TEST_LOGS/$1.out")
+  for n in ${inner:-$1}; do
+    f=$TEST_LOGS/$n.log
+    [ -f "$f" ] || f=$TEST_LOGS/$1.out
+    failing=$(grep -e '^test .* \.\.\. FAILED$' -e '^FAIL' -e '^error' "$f" | sed 's/^test \(.*\) \.\.\. FAILED$/\1/' | head -n 5 \
+      | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
+    RED="${RED:+$RED. }$n: ${failing:-no failing test is named}, log $f"
+  done
+}
+
+# mac_tests: every step of the Mac's tests; a STOP after the last where one was red. Writes TESTED where all were green.
+mac_tests() {
+  TEST_LOGS=${LOG%.log}-tests
+  mkdir "$TEST_LOGS" || stop "cannot make $TEST_LOGS"
+  TEST_TREE=$ARCHIVES/$TAG/target
+  clone=$ARCHIVES/$TAG/mac-test
+  # Only this step makes a directory of this name, and nothing in it is more than a clone.
+  if [ -d "$clone" ] && [ ! -L "$clone" ]; then rm -rf "${clone:?}" || stop "cannot remove $clone of an earlier run"; fi
+  mkdir -p "$TEST_TREE" && mkdir "$clone" || stop "cannot make $clone"
+  TEST_CLONE=$clone
+  # A short name: the tests bind Unix sockets below it, and a socket's path has about 100 bytes.
+  tmp=$(mktemp -d /tmp/rt.XXXXXX) || stop "cannot make a temporary directory under /tmp"
+  case "$tmp" in /*/rt.??????) TEST_TMP=$tmp ;; *) stop "mktemp named \"$tmp\", which is no directory /tmp/rt.XXXXXX of this run's own" ;; esac
+  { git clone --quiet --no-local --no-checkout "$TOP" "$TEST_CLONE/src" \
+      && git -C "$TEST_CLONE/src" -c advice.detachedHead=false checkout --quiet --detach "$COMMIT"
+  } > "$TEST_LOGS/clone.log" 2>&1 < /dev/null || stop_with "$TEST_LOGS/clone.log" "no clone of the commit $COMMIT could be made from $TOP"
+  echo "   the logs: $TEST_LOGS"
+  in_clone cargo fetch --locked > "$TEST_LOGS/fetch.log" 2>&1 || stop_with "$TEST_LOGS/fetch.log" "cargo fetch --locked failed"
+  steps=$(in_clone sh ci/sweep/sweep.sh --test-steps 2> "$TEST_LOGS/steps.log") && [ -n "$steps" ] \
+    || stop_with "$TEST_LOGS/steps.log" "ci/sweep/sweep.sh of the candidate names no test step"
+  # So that the Mac does not sleep for want of a person.
+  awake=$(command -v caffeinate) && awake="$awake -i" || awake=''
+  RED=''
+  for name in $steps; do
+    echo "   $(date +%H:%M:%S) $name"
+    began=$(date +%s)
+    in_clone $awake sh ci/sweep/sweep.sh --step "$name" > "$TEST_LOGS/$name.out" 2>&1
+    code=$?
+    for f in "$TEST_TMP"/sweep/*.log; do
+      [ -f "$f" ] || continue
+      mv "$f" "$TEST_LOGS/" || stop "cannot keep $f"
+    done
+    if [ "$code" = 0 ]; then
+      echo "            green ($(spent "$began"))"
+    else
+      sed 's/^/    | /' "$TEST_LOGS/$name.out"
+      red_step "$name" "$code"
+    fi
+  done
+  grep -h -E '^(SKIPPED|[a-z-]+ SKIPPED)' "$TEST_LOGS"/*.log "$TEST_LOGS"/*.out 2> /dev/null | sort -u > "$WORK/skipped"
+  [ -z "$RED" ] || stop "the tests of this Mac are red: $RED. No tag exists for the commit"
+  { echo "$(date '+%Y-%m-%d %H:%M') for $TAG"; echo "logs: $TEST_LOGS"; sed 's/^/not run: /' "$WORK/skipped"; } > "$TESTED.new" \
+    && mv "$TESTED.new" "$TESTED" || stop "cannot write $TESTED"
+}
+
+# not_run: what the record of the tests lists as skipped.
+not_run() {
+  grep -q '^not run: ' "$TESTED" 2> /dev/null || return 0
+  echo "   NOT run on this Mac, so not shown by these tests:"
+  sed -n 's/^not run: /      /p' "$TESTED"
+}
+
 # -- the run ----------------------------------------------------------------------------------------------------------------
 release() {
   trap 'stop "interrupted"' HUP INT TERM
   WORK=$(mktemp -d "$LOGS/work.XXXXXX") || stop "cannot make a directory in $LOGS"
+  TEST_CLONE='' TEST_TMP=''
   trap at_end EXIT
   RC=1
 
@@ -412,8 +524,23 @@ release() {
     done_step "this Mac compiled it"
   fi
 
-  # -- 3. main ----------------------------------------------------------------------------------------------------------------
-  step 3 "main moves forward to the candidate and is pushed"
+  # -- 3. the Mac's tests ----------------------------------------------------------------------------------------------------
+  step 3 "this Mac runs the tests it can run with nobody, before anything is pushed (they take a while)"
+  TESTED=$ARCHIVES/before-tag/$COMMIT-tests
+  if [ "$TAG_THERE" = 1 ]; then
+    done_step "already past it: the tag is pushed"
+  elif [ -f "$TESTED" ]; then
+    echo "   known by $TESTED, which is written only when every step was green for this commit; rm '$TESTED' runs them again"
+    not_run
+    done_step "already green on this Mac for this commit, $(head -n 1 "$TESTED")"
+  else
+    mac_tests
+    not_run
+    done_step "green"
+  fi
+
+  # -- 4. main ----------------------------------------------------------------------------------------------------------------
+  step 4 "main moves forward to the candidate and is pushed"
   moved=0
   commit_of refs/heads/main || stop "$TOP has no branch main"
   if [ "$FOUND" != "$COMMIT" ]; then
@@ -440,8 +567,8 @@ release() {
   fi
   [ "$TAG_THERE" = 1 ] || LEFT="main is on GitHub at the candidate; no tag was pushed"
 
-  # -- 4. the dry run ----------------------------------------------------------------------------------------------------------
-  step 4 "the dry run of $WORKFLOW on main, which publishes nothing"
+  # -- 5. the dry run ----------------------------------------------------------------------------------------------------------
+  step 5 "the dry run of $WORKFLOW on main, which publishes nothing"
   if [ "$TAG_THERE" = 1 ]; then
     done_step "already past it: the tag is pushed"
   else
@@ -471,14 +598,15 @@ release() {
     fi
   fi
 
-  # -- 5. the question ---------------------------------------------------------------------------------------------------------
-  step 5 "your word for the tag"
+  # -- 6. the question ---------------------------------------------------------------------------------------------------------
+  step 6 "your word for the tag"
   if [ "$TAG_THERE" = 1 ]; then
     done_step "already past it: the tag is pushed"
   else
     echo "   Next, the tag $TAG on the commit $SHORT is pushed to $REPO on GitHub. That starts $WORKFLOW,"
     echo "   which publishes the release $TAG with the Linux archive, the wheel and SHA256SUMS."
     echo "   THIS CANNOT BE UNDONE: a pushed tag and its release are not taken back."
+    not_run
     # What was typed while the run was waited for is not the answer. On what is no terminal this does nothing.
     perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' 2> /dev/null
     printf '   To go on, type the tag, %s, and press return (anything else stops): ' "$TAG"
@@ -490,8 +618,8 @@ release() {
     done_step "$TAG was typed"
   fi
 
-  # -- 6. the tag and its release ------------------------------------------------------------------------------------------------
-  step 6 "the tag $TAG, its run and its release"
+  # -- 7. the tag and its release ------------------------------------------------------------------------------------------------
+  step 7 "the tag $TAG, its run and its release"
   if [ "$TAG_HERE" = 0 ]; then
     if [ "$TAG_THERE" = 1 ]; then
       limited "$CALL_LIMIT" git -C "$TOP" fetch --quiet --no-tags "$REMOTE" "refs/tags/$TAG:refs/tags/$TAG" > "$WORK/fetch" 2>&1 < /dev/null \
@@ -551,9 +679,9 @@ release() {
   echo "https://github.com/$REPO/releases/download/$TAG/$linux"
   echo
 
-  # -- 7. the checkout ------------------------------------------------------------------------------------------------------------
+  # -- 8. the checkout ------------------------------------------------------------------------------------------------------------
   LEFT="the release $TAG is published; the checkout is not ready for build-mac.sh"
-  step 7 "the checkout, ready for build-mac.sh"
+  step 8 "the checkout, ready for build-mac.sh"
   if [ "$(git -C "$TOP" symbolic-ref -q --short HEAD)" = main ]; then
     was="already: main is checked out"
   else
