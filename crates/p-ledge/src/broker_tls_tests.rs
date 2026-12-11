@@ -2,13 +2,18 @@
 //! a Unix socket in a directory of the test's own. The sandbox cannot bind TCP, so
 //! `TcpStream::connect`, name resolution and real-network timeouts are what these tests never ran.
 
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use p_act::Document as _;
+use p_act::broker::FromPledge;
 use p_act::exchange::{ClearancePolicy, Message, Outcome, Submit};
+use p_act::limits::PING_INTERVAL_SECONDS;
 use p_act::rating::Rating;
 use p_act::sign::{ApprovalKind, ApprovalTrust, PublicKey, verify_approval};
 use p_age::net::{Broker, Lines, serve_tls};
@@ -16,10 +21,10 @@ use p_age::testing::{BrokerSetup, PersonSpec, SiteBuilder, TestBroker, TestPki, 
 use tokio::io::AsyncWriteExt;
 
 use crate::approvals_tests::{Lab, yes};
-use crate::broker_link::{self, BrokerLink, DynTransport, SessionConfig, TlsLines};
+use crate::broker_link::{self, BrokerLink, DynTransport, SessionConfig, TlsLines, Transport};
 use crate::broker_state::Withdrawal;
 use crate::testing::TestDir;
-use crate::testing::guard::{HANG_GUARD, holds};
+use crate::testing::guard::{HANG_GUARD, holds, recv};
 
 /// The broker's clock: the real time, which a test can move to a date its own certificate is not valid at.
 struct MovableClock(std::sync::atomic::AtomicI64);
@@ -293,6 +298,74 @@ fn a_block_by_an_administrator_reaches_pledge_in_the_standing_and_lifting_it_doe
     eventually("blocked in pledge", || lab.rig.shared.broker_state.is_blocked());
     site.rt.block_on(site.broker.unblock_person("jan".into())).expect("unblocked");
     eventually("not blocked in pledge", || !lab.rig.shared.broker_state.is_blocked());
+}
+
+/// pledge's real connection, held at its `ping` until the test says to go on; a write that fails is counted.
+struct HeldAtPing {
+    inner: Box<dyn DynTransport>,
+    /// The socket under `inner`, to shut its writing side.
+    wire: UnixStream,
+    at_ping: Sender<()>,
+    go: Receiver<()>,
+    failed: Arc<AtomicUsize>,
+}
+
+impl Transport for HeldAtPing {
+    fn binding(&mut self) -> std::io::Result<p_act::broker::Secret32> {
+        self.inner.binding()
+    }
+    fn write_line(&mut self, line: &[u8]) -> std::io::Result<()> {
+        if matches!(FromPledge::parse(line.trim_ascii_end()), Ok(FromPledge::Ping)) {
+            self.at_ping.send(()).expect("the test listens");
+            recv("the test says to go on", &self.go);
+            // That the broker's task has ended does not say that its socket is closed (a program another test is
+            // starting can hold it a moment longer), so a write could still be taken. This one fails for certain.
+            self.wire.shutdown(Shutdown::Write)?;
+        }
+        self.inner.write_line(line).inspect_err(|_| {
+            self.failed.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+    fn read_line(&mut self, wait: Duration) -> std::io::Result<Option<Vec<u8>>> {
+        self.inner.read_line(wait)
+    }
+}
+
+/// The same over the real connection and p-age's broker, which says `blocked` and closes while pledge is about to ping.
+#[test]
+fn a_block_of_the_connection_key_said_before_the_broker_closed_is_kept_though_the_ping_could_not_be_written() {
+    let lab = Lab::stage2();
+    let site = Site2::new(&lab, &delegation_key(&lab));
+    let (at_ping, pinging) = mpsc::channel();
+    let (go, going) = mpsc::channel();
+    let failed: Arc<AtomicUsize> = Arc::default();
+    let held = Mutex::new(Some((at_ping, going)));
+    let (tls, socket) = (broker_link::client_config(&site.root_pem).expect("client config"), site.socket.clone());
+    let count = Arc::clone(&failed);
+    let connect = Box::new(move || -> std::io::Result<Box<dyn DynTransport>> {
+        let (at_ping, go) = held.lock().expect("held").take().ok_or(std::io::ErrorKind::ConnectionRefused)?;
+        let stream = UnixStream::connect(&socket)?;
+        let wire = stream.try_clone()?;
+        let inner = Box::new(TlsLines::connect(Arc::clone(&tls), "broker.test", stream, HANG_GUARD)?);
+        Ok(Box::new(HeldAtPing { inner, wire, at_ping, go, failed: Arc::clone(&count) }))
+    });
+    let cfg = SessionConfig { person: "jan".into(), site_ca: PublicKey::parse(&lab.material.ca_line()).expect("ca") };
+    let link = broker_link::start(&lab.rig.shared, cfg, connect);
+    eventually("signed in, with a standing", || link.can_issue());
+    lab.rig.dialogs.hand.advance(Duration::from_secs(PING_INTERVAL_SECONDS));
+    recv("pledge is about to ping", &pinging);
+    let key = lab.rig.shared.key_with_purpose("connection").expect("connection key").fingerprint;
+    let by = p_age::register::Actor::Administrator { uid: 0, account: None };
+    let _ = site.rt.block_on(site.broker.block_key(key, by));
+    eventually("the broker has said it and ended", || {
+        site.tasks.lock().expect("tasks").iter().all(|t| t.is_finished())
+    });
+    go.send(()).expect("pledge waits");
+    eventually("the connection is over", || link.status().last_failure.is_some());
+    link.stop();
+    assert!(failed.load(Ordering::SeqCst) > 0, "no write failed, so nothing was shown");
+    assert_eq!(link.status().last_failure.map(|(failure, _)| failure.as_str()), Some("signin-blocked"));
+    eventually("the block is kept", || lab.rig.shared.broker_state.is_blocked());
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! signatures by `ssh-keygen` (a throwaway site CA, a broker key it certified), real approvals checked
 //! against the CA. The conversation over real TLS against p-age's own code is `tests/broker_tls.rs`.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -13,13 +14,16 @@ use p_act::broker::{
     ToPledge,
 };
 use p_act::exchange::{ClearancePolicy, Message, PledgeReason};
+use p_act::limits::PING_INTERVAL_SECONDS;
 use p_act::rating::Rating;
 use p_act::sign::{ApprovalKind, ApprovalTrust, PublicKey, verify_approval};
 use p_act::{Document, Request};
 use serde_json::{Value, json};
 
 use crate::approvals_tests::{Lab, Svc, approval, dialogs, hold, refusal, settle, yes};
-use crate::broker_link::{BrokerLink, End, PAUSE_RETRY, RegisterError, SILENCE, Session, SessionConfig, backoff};
+use crate::broker_link::{
+    BrokerLink, End, PAUSE_RETRY, RESEND_WITHDRAWALS, RegisterError, SILENCE, Session, SessionConfig, backoff,
+};
 use crate::broker_state::Withdrawal;
 use crate::control::Code;
 use crate::testing::guard::{HANG_GUARD, holds, recv};
@@ -1013,6 +1017,138 @@ impl crate::broker_link::Transport for Played {
         self.took_one = line.is_some();
         Ok(line)
     }
+}
+
+/// A connection the broker closes as pledge writes the line `closes_at` picks: that write and every later one fail, what
+/// the broker sent before it closed (`last`) is still read, and then comes the end. Until then pledge reads `before`, and
+/// `then` is done once, when it has: what makes pledge write.
+struct Closing<'a> {
+    before: VecDeque<ToPledge>,
+    then: Option<Box<dyn FnOnce() + 'a>>,
+    closes_at: Box<dyn FnMut(&FromPledge) -> bool + 'a>,
+    last: VecDeque<ToPledge>,
+    closed: bool,
+    idle: usize,
+}
+
+impl crate::broker_link::Transport for Closing<'_> {
+    fn binding(&mut self) -> std::io::Result<Secret32> {
+        Ok(BINDING)
+    }
+    fn write_line(&mut self, line: &[u8]) -> std::io::Result<()> {
+        self.closed |= FromPledge::parse(line.trim_ascii_end()).is_ok_and(|said| (self.closes_at)(&said));
+        if self.closed { Err(std::io::ErrorKind::BrokenPipe.into()) } else { Ok(()) }
+    }
+    fn read_line(&mut self, _: Duration) -> std::io::Result<Option<Vec<u8>>> {
+        let next = if self.closed {
+            Some(self.last.pop_front().ok_or(std::io::ErrorKind::UnexpectedEof)?)
+        } else {
+            let next = self.before.pop_front();
+            if next.is_none() {
+                if let Some(then) = self.then.take() {
+                    then();
+                }
+                self.idle += 1;
+                assert!(self.idle < 10, "pledge did not write the line the case closes at");
+            }
+            next
+        };
+        Ok(next.map(|message| message.encode().expect("encodes").trim_ascii_end().to_vec()))
+    }
+}
+
+/// A session of its own run on a [`Closing`] connection, signed in first: how it ended.
+fn run_closing<'a>(
+    w: &W,
+    before: Vec<ToPledge>,
+    closes_at: impl FnMut(&FromPledge) -> bool + 'a,
+    then: impl FnOnce(mpsc::Sender<Vec<u8>>) + 'a,
+    last: Vec<ToPledge>,
+) -> End {
+    let cfg = Arc::new(SessionConfig {
+        person: "jan".into(),
+        site_ca: PublicKey::parse(&w.lab.material.ca_line()).expect("ca"),
+    });
+    let (out, outgoing) = mpsc::channel();
+    let mut transport = Closing {
+        before: [ToPledge::Challenge(NONCE), ToPledge::Ready].into_iter().chain(before).collect(),
+        then: Some(Box::new(move || then(out))),
+        closes_at: Box::new(closes_at),
+        last: last.into(),
+        closed: false,
+        idle: 0,
+    };
+    let mut session = Session::new(Arc::clone(&w.lab.rig.shared), Arc::clone(&w.link), cfg, BINDING);
+    let end = session.run(&mut transport, &outgoing).expect_err("a connection ends");
+    assert!(transport.closed && transport.last.is_empty(), "closed at the write, and read to the end: {end:?}");
+    end
+}
+
+#[test]
+fn pledge_acts_on_what_the_broker_sent_before_it_closed_whatever_it_was_about_to_write() {
+    let exchange = |message| ToPledge::Exchange(Box::new(message));
+    // A ping: the person was blocked, so the broker took back what waited and sent the standing that says so.
+    let mut w = W::new();
+    let agent = w.agent();
+    w.ready();
+    w.lab.rig.dialogs.push(hold());
+    let (waiting, _) = w.lab.make(&agent, &["x"], crate::approvals_tests::INTERNAL);
+    let submit = p_act::exchange::Submit::new(waiting.clone(), &sig_for(&w, &waiting)).expect("submit");
+    let mut content = w.content();
+    content.blocked = true;
+    let cancel = exchange(Message::Cancel(p_act::exchange::Cancel { request: waiting.hash() }));
+    let end = run_closing(
+        &w,
+        vec![exchange(Message::Submit(submit))],
+        |said| matches!(said, FromPledge::Ping),
+        |_| {
+            settle(|| dialogs(&w.lab) == 1);
+            w.lab.rig.dialogs.hand.advance(Duration::from_secs(PING_INTERVAL_SECONDS));
+        },
+        vec![cancel, w.notice(&content)],
+    );
+    assert!(matches!(end, End::Io(_)), "{end:?}");
+    assert!(w.lab.rig.shared.broker_state.is_blocked(), "the block in the standing is kept");
+    settle(|| w.lab.results().iter().any(|(result, _)| result == "cancelled"));
+
+    // A line another thread wants written (an answer, a registration, a withdrawal): the connection key is blocked.
+    let w = W::new();
+    let id: p_act::sign::Fingerprint = format!("SHA256:{}", "A".repeat(43)).parse().expect("fingerprint");
+    let line = FromPledge::Withdraw(id.clone()).encode().expect("encodes");
+    let end = run_closing(
+        &w,
+        vec![],
+        |said| matches!(said, FromPledge::Withdraw(_)),
+        |out| out.send(line).expect("queued"),
+        vec![error_line(p_act::exchange::ErrorCode::Blocked)],
+    );
+    assert!(matches!(end, End::Blocked), "{end:?}");
+
+    // The withdrawals told at `ready`: the standing behind it names a delegation an administrator withdrew.
+    let mut w = W::new();
+    w.lab.rig.shared.broker_state.note_withdrawal(id.as_str()).expect("noted");
+    let mut content = w.content();
+    content.withdrawn = vec![id.clone()];
+    let end = run_closing(&w, vec![], |said| matches!(said, FromPledge::Withdraw(_)), |_| {}, vec![w.notice(&content)]);
+    assert!(matches!(end, End::Io(_)), "{end:?}");
+    assert!(w.lab.rig.shared.broker_state.is_withdrawn(id.as_str()), "the administrator's withdrawal is kept");
+
+    // The withdrawal sent again a minute later: the broker cannot clear any more.
+    let w = W::new();
+    w.lab.rig.shared.broker_state.note_withdrawal(id.as_str()).expect("noted");
+    let mut told = 0;
+    let end = run_closing(
+        &w,
+        vec![],
+        move |said| {
+            told += usize::from(matches!(said, FromPledge::Withdraw(_)));
+            told == 2
+        },
+        |_| w.lab.rig.dialogs.hand.advance(RESEND_WITHDRAWALS),
+        vec![ToPledge::NotReady { reason: NotReadyReason::Directory }],
+    );
+    assert!(matches!(end, End::Io(_)), "{end:?}");
+    assert_eq!(w.events("broker-directory-stale").len(), 1, "`not-ready` is acted on");
 }
 
 #[test]

@@ -11,6 +11,9 @@
 //! `broker` against the site CA, is not for this person, is not for this connection (its nonce) or is not newer
 //! (`n`); accept a certificate the CA did not sign for its own key; use a service's entry it has not verified itself
 //! (`known_services.rs`); or treat a request as anything but a request to check.
+//!
+//! A write that fails decides nothing yet: the broker may have said `blocked`, sent a standing or a `cancel` and closed.
+//! What it sent is read and acted on as ever, and only where nothing more comes is the connection lost.
 
 use std::collections::HashMap;
 use std::io;
@@ -649,14 +652,16 @@ impl Session {
         }
     }
 
-    /// Runs the conversation on `transport` until it ends. `outgoing` holds what other threads want written.
+    /// Runs the conversation on `transport` until it ends. `outgoing` holds what other threads want written. After a
+    /// write that fails nothing more is written, what arrived is read and handled, and then the connection is lost.
     ///
     /// # Errors
     ///
     /// [`End`] when the connection is over.
     pub fn run<T: Transport>(&mut self, transport: &mut T, outgoing: &mpsc::Receiver<Vec<u8>>) -> Result<(), End> {
-        let hello = Self::hello();
-        transport.write_line(&hello).map_err(End::Io)?;
+        // Why a write failed, once one has.
+        let mut failed = None;
+        write(transport, &mut failed, &Self::hello());
         let ticks = self.shared.ticks.clone();
         let started = ticks.now();
         let mut last_received = ticks.now();
@@ -666,16 +671,30 @@ impl Session {
             if self.link.stop.load(Ordering::SeqCst) {
                 return Err(End::Stopped);
             }
-            while let Ok(line) = outgoing.try_recv() {
-                transport.write_line(&line).map_err(End::Io)?;
+            while failed.is_none()
+                && let Ok(line) = outgoing.try_recv()
+            {
+                write(transport, &mut failed, &line);
                 last_sent = ticks.now();
             }
-            if let Some(line) = transport.read_line(TICK).map_err(End::Io)? {
-                last_received = ticks.now();
-                for reply in self.handle(&line)? {
-                    transport.write_line(&reply).map_err(End::Io)?;
-                    last_sent = ticks.now();
+            match transport.read_line(TICK) {
+                Ok(Some(line)) => {
+                    last_received = ticks.now();
+                    for reply in self.handle(&line)? {
+                        write(transport, &mut failed, &reply);
+                        last_sent = ticks.now();
+                    }
                 }
+                Ok(None) => {
+                    if let Some(why) = failed.take() {
+                        return Err(End::Io(why));
+                    }
+                }
+                Err(e) => return Err(End::Io(failed.unwrap_or(e))),
+            }
+            // A connection a write has failed on is only read to its end.
+            if failed.is_some() {
+                continue;
             }
             // Anything received counts. Nothing for the silence limit: the connection is dead or the broker is; close
             // it and make it again (the 30 s ping is answered by the broker, so a live one is never this quiet).
@@ -687,19 +706,25 @@ impl Session {
             }
             if self.phase == Phase::Ready {
                 if ticks.since(last_sent) >= self.ping {
-                    transport
-                        .write_line(&FromPledge::Ping.encode().map_err(|e| End::Protocol(e.to_string()))?)
-                        .map_err(End::Io)?;
+                    let ping = FromPledge::Ping.encode().map_err(|e| End::Protocol(e.to_string()))?;
+                    write(transport, &mut failed, &ping);
                     last_sent = ticks.now();
                 }
                 if ticks.since(last_resend) >= RESEND_WITHDRAWALS {
                     for line in self.withdrawals() {
-                        transport.write_line(&line).map_err(End::Io)?;
+                        write(transport, &mut failed, &line);
                     }
                     last_resend = ticks.now();
                 }
             }
         }
+    }
+}
+
+/// Writes `line`, unless a write on this connection has failed already: why the first one did is kept in `failed`.
+fn write<T: Transport>(transport: &mut T, failed: &mut Option<io::Error>, line: &[u8]) {
+    if failed.is_none() {
+        *failed = transport.write_line(line).err();
     }
 }
 
