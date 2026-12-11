@@ -977,7 +977,8 @@ pub(crate) struct Speaker {
 
 pub(crate) fn played() -> (Played, Speaker) {
     let (said, lines) = mpsc::channel();
-    let (written, handled): (Arc<Mutex<Vec<Vec<u8>>>>, Arc<AtomicUsize>) = (Arc::default(), Arc::default());
+    let written: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let handled: Arc<AtomicUsize> = Arc::default();
     let broker = Played { lines, written: Arc::clone(&written), handled: Arc::clone(&handled), took_one: false };
     (broker, Speaker { lines: said, written, handled, said: 0 })
 }
