@@ -5,12 +5,11 @@
 mod common;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
 use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{FakeSetter, Recorder, clock, cpus, env, fixture_procfs, settings};
-use p_usher::throttle::Clock;
 use p_roc::change::Change;
 use p_roc::task::{PF_KTHREAD, Sample, Stat};
 use p_usher::accounts::StaticAccounts;
@@ -20,6 +19,7 @@ use p_usher::decide::Exemptions;
 use p_usher::engine::{Engine, SetError};
 use p_usher::event::Event;
 use p_usher::status::{Snapshot, StatusFile};
+use p_usher::throttle::Clock;
 use p_usher::watchdog::{
     Actuator, Canaries, Check, Cpus, Lookup, Owner, Sentinel, SentinelEnv, Watchdog, WatchdogSettings,
 };
