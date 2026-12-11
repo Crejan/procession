@@ -269,8 +269,9 @@ mod tests {
     fn a_second_daemon_starting_at_once_refuses_and_the_first_keeps_its_socket() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SOCKET_NAME);
-        // a dead daemon's socket
-        drop(UnixListener::bind(&path).unwrap());
+        // A dead daemon's socket: a file at which nothing takes a connection. Not a listener just closed, which a
+        // command another test is starting may still hold open.
+        drop(std::os::unix::net::UnixDatagram::bind(&path).unwrap());
         let (told, second) = std::sync::mpsc::channel();
         let other = path.clone();
         BETWEEN.set(Some(Box::new(move || told.send(bind(&other)).unwrap())));

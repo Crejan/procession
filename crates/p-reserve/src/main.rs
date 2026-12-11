@@ -4,6 +4,8 @@
 //! `check`, `verify` and `serve` are implemented, the rest are not yet. What each will do is in `SPEC.md`.
 
 mod config;
+#[cfg(test)]
+mod guard;
 mod health;
 mod instances;
 mod maintain;

@@ -104,6 +104,9 @@ if [ "$UNDO" = 1 ]; then
   pkill -f "$WORK/" 2>/dev/null
   sleep 1
   pkill -9 -f "$WORK/" 2>/dev/null
+  # A kill is not waited for by the system: what is still there at the end of this wait is told below.
+  n=0
+  while pgrep -f "$WORK/" >/dev/null 2>&1 && [ "$n" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done
   if [ -d "$WORK" ] && [ ! -f "$WORK/.made-by-helper-run" ]; then
     echo "$WORK exists and was not made by this script; left alone" >&2
     exit 1

@@ -154,6 +154,8 @@ fn between() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guard::HANG_GUARD;
+    use crate::lock::test_clock;
     use crate::marker::JobKind;
 
     fn books(dir: &Path) -> Books {
@@ -203,17 +205,22 @@ mod tests {
             if name == "recover" {
                 drop(held.begin(&job("j-1")).unwrap());
             }
-            // Another holder saves a failed check while this writer is between its read and its save: it either waits
-            // for the writer or is done within the half second the writer is held here.
+            // Another holder saves a failed check while this writer is between its read and its save: the writer is held
+            // here until the other says that it waits for the lock, or that it is done.
             let (other, (told, done)) = (books(dir.path()), std::sync::mpsc::channel());
             let (hand, over) = std::sync::mpsc::channel();
             BETWEEN.set(Some(Box::new(move || {
                 let thread = std::thread::spawn(move || {
+                    let waits = told.clone();
+                    // nobody listens once the writer went on
+                    test_clock::ON_PAUSE.set(Some(Box::new(move || {
+                        let _ = waits.send(());
+                    })));
                     let failed = MaintenanceResult::Failed;
                     other.maintained("offsite", Maintenance::Check, failed, None, now).unwrap();
-                    let _ = told.send(()); // nobody listens once the writer went on
+                    let _ = told.send(());
                 });
-                let _ = done.recv_timeout(Duration::from_millis(500));
+                done.recv_timeout(HANG_GUARD).expect("the other holder neither waits nor ends");
                 hand.send(thread).unwrap();
             })));
             write(&held, now);

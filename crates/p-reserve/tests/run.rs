@@ -21,6 +21,10 @@ use p_reserve_core::rustic::{Location, RusticEngine};
 use p_reserve_core::textfile::{DEFAULT_PREFIX, Textfile};
 use p_reserve_core::{Entry, Outcome, Pair};
 
+#[path = "../src/guard.rs"]
+mod guard;
+use guard::{HANG_GUARD, until};
+
 const PASSWORD: &str = "pw-for-the-run-test";
 
 fn write_mode(path: &Path, text: &str, mode: u32) {
@@ -361,14 +365,17 @@ fn lock_wait_waits_for_the_holder_and_a_verb_holds_the_lock_until_it_is_done() {
 
     let held = hold(&lock);
     let home = w.root.join("home");
+    let patience = HANG_GUARD.as_secs().to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_preserve"))
-        .args(["ls", "good", "latest", home.to_str().unwrap(), "--lock-wait", "120"])
+        .args(["ls", "good", "latest", home.to_str().unwrap(), "--lock-wait", &patience])
         .args(["--config", w.config.to_str().unwrap()])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(child.try_wait().unwrap().is_none(), "it waits");
+    until("preserve ls pausing for the lock", || {
+        assert!(child.try_wait().unwrap().is_none(), "it waits");
+        pausing_with(child.id(), &lock).then_some(())
+    });
     drop(held);
     let mut out = child.stdout.take().unwrap();
     out.read_exact(&mut [0]).unwrap();
@@ -377,6 +384,16 @@ fn lock_wait_waits_for_the_holder_and_a_verb_holds_the_lock_until_it_is_done() {
     out.read_to_end(&mut Vec::new()).unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(fs::read_to_string(&lock).unwrap(), "");
+}
+
+/// Whether the process has `file` open and a thread of it sleeps: of one that was started to take the lock on `file`,
+/// that it found the lock held and pauses before it asks again. The kernel tells no more of it than this (Linux).
+fn pausing_with(process: u32, file: &Path) -> bool {
+    let of = PathBuf::from(format!("/proc/{process}"));
+    let entries = |dir: &str| fs::read_dir(of.join(dir)).into_iter().flatten().flatten();
+    entries("fd").any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == file))
+        && entries("task")
+            .any(|task| fs::read_to_string(task.path().join("wchan")).is_ok_and(|at| at.contains("nanosleep")))
 }
 
 /// Declare the dump source `db` in place of what `World::new` declares, paired with `good`.
@@ -848,14 +865,16 @@ fn the_register_gets_one_line_per_run_of_the_restore_test_and_none_from_one_that
     assert_eq!(fs::read_to_string(&register).unwrap(), by_hand, "a test that did not run is not recorded");
     drop(held);
 
-    let today = |line: &str| {
+    // the day before the run and after it: a run may cross midnight
+    let today = || {
         let date = Command::new("date").arg("+%Y-%m-%d").output().unwrap();
-        assert_eq!(&line[..10], String::from_utf8_lossy(&date.stdout).trim(), "{line}");
+        String::from_utf8_lossy(&date.stdout).trim().to_owned()
     };
+    let before = today();
     assert_eq!(tested(&w, &["--register", arg]).0, Some(0));
     let written = fs::read_to_string(&register).unwrap();
     let line = written.strip_prefix(by_hand).unwrap().strip_suffix('\n').unwrap();
-    today(line);
+    assert!([before, today()].iter().any(|day| line.starts_with(day.as_str())), "{line}");
     let fields: Vec<&str> = line.split(" | ").collect();
     assert_eq!(fields[1], "auto: restored and listed out of restic:good", "{line}");
     assert!(fields[2].strip_suffix('s').unwrap().parse::<u64>().unwrap() >= 1, "{line}");

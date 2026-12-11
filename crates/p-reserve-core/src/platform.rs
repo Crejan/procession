@@ -61,6 +61,10 @@ const COMMAND_OUTPUT: u64 = 4 * 1024 * 1024;
 
 /// The standard output of `program`, run with `args` and an empty environment, if it exits 0 within the deadline.
 fn output(program: &str, args: &[&str]) -> Option<String> {
+    output_within(program, args, COMMAND_DEADLINE)
+}
+
+fn output_within(program: &str, args: &[&str], limit: Duration) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
@@ -76,7 +80,7 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
         let mut bytes = Vec::new();
         stdout.take(COMMAND_OUTPUT).read_to_end(&mut bytes).ok().map(|_| bytes)
     });
-    let deadline = Instant::now() + COMMAND_DEADLINE;
+    let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -290,13 +294,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let url = format!("rest:http://127.0.0.1:{port}/repo");
         assert_eq!(reachable(&url, None), Some(true));
-        drop(listener);
-        // not at once: a command another test is starting holds a copy of the socket until its exec
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while reachable(&url, None) != Some(false) {
-            assert!(Instant::now() < deadline, "the closed port still answers");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // A port that takes no connection: the near end of one, which listens nowhere and is the test's while it lives.
+        // A listener that was just closed could still be held by a command another test is starting.
+        let near = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let closed = near.local_addr().unwrap().port();
+        assert_eq!(reachable(&format!("rest:http://127.0.0.1:{closed}/repo"), None), Some(false));
     }
 
     #[test]
@@ -304,7 +306,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let report = dir.path().join("report");
         let leak = Leak::new();
-        assert!(output("/bin/sh", &["-c", &leak.script(&report)]).is_some());
+        assert!(output_within("/bin/sh", &["-c", &leak.script(&report)], crate::guard::HANG_GUARD).is_some());
         assert_free(&report, "ioreg and pmset");
     }
 }

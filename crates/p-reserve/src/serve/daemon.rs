@@ -527,6 +527,12 @@ pub struct Daemon {
     reading: Reading,
     /// How long a question waits for its answer.
     deadline: Duration,
+    /// In a test: the time a question's deadline is measured by, which moves only when the test moves it.
+    #[cfg(test)]
+    question_clock: Mutex<Instant>,
+    /// In a test: told of each pause of what waits its turn, a connection or a job by name.
+    #[cfg(test)]
+    told_of_turns: Mutex<Option<std::sync::mpsc::Sender<String>>>,
     /// Held while the repository of a target is being opened, one per declared target.
     opening: HashMap<String, Mutex<()>>,
     stop: AtomicBool,
@@ -573,10 +579,35 @@ impl Daemon {
             engine,
             reading,
             deadline: DEADLINE,
+            #[cfg(test)]
+            question_clock: Mutex::new(Instant::now()),
+            #[cfg(test)]
+            told_of_turns: Mutex::default(),
             opening,
             stop: AtomicBool::new(false),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// The time a question's deadline is measured by: the real clock's.
+    fn question_time(&self) -> Instant {
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
+        #[cfg(test)]
+        {
+            *self.question_clock.lock().unwrap()
+        }
+    }
+
+    /// The pause of what waits its turn: a request behind another's question, a restore behind another restore.
+    fn wait_a_turn(&self, _who: impl Fn() -> String) {
+        #[cfg(test)]
+        if let Some(told) = self.told_of_turns.lock().unwrap().as_ref() {
+            let _ = told.send(_who()); // nobody listens once the test has seen what it waited for
+        }
+        std::thread::sleep(crate::owner::POLL);
     }
 
     /// Keep a schedule by `policy`, its gates read from `platform`. Where no job can run there is none to keep.
@@ -1287,12 +1318,9 @@ mod tests {
 
     use super::*;
     use crate::config::{PairConfig, SourceConfig, TargetConfig};
+    use crate::guard::{HANG_GUARD, until};
     use crate::owner::YES_LASTS;
     use crate::owner::fake::Person;
-
-    /// How long a test waits for an event of the daemon, writes to disk included, before it gives up: a guard, not a
-    /// measure.
-    const WAIT: Duration = Duration::from_secs(60);
 
     /// A runner that stays in the engine until the test lets it out: `entered` says the engine was started, `go`
     /// ends it with a summary (`Ok`) or a failure (`Err`).
@@ -1564,7 +1592,7 @@ mod tests {
         }
 
         fn next(&self) -> Value {
-            serde_json::from_slice(&self.out.recv_timeout(WAIT).expect("a message")).unwrap()
+            serde_json::from_slice(&self.out.recv_timeout(HANG_GUARD).expect("a message")).unwrap()
         }
 
         fn ask(&mut self, line: &str) -> Value {
@@ -1593,25 +1621,27 @@ mod tests {
         }
 
         fn wait_finished(&mut self, job: &str) -> Value {
-            let deadline = Instant::now() + WAIT;
-            loop {
-                let record = self.job(job);
-                if record["state"] == "finished" {
-                    return record;
-                }
-                assert!(Instant::now() < deadline, "{record}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            until(&format!("the end of job {job}"), || {
+                Some(self.job(job)).filter(|record| record["state"] == "finished")
+            })
         }
     }
 
-    /// Wait for what a thread of the daemon does and tells no client of. The limit only keeps a fault from hanging.
+    /// Wait for what a thread of the daemon does and tells no client of.
     fn wait_until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + WAIT;
-        while !done() {
-            assert!(Instant::now() < deadline, "{what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until(what, || done().then_some(()));
+    }
+
+    /// From now on: each pause of what waits its turn, by name.
+    fn turns(w: &World) -> Receiver<String> {
+        let (told, turns) = channel();
+        *w.daemon.told_of_turns.lock().unwrap() = Some(told);
+        turns
+    }
+
+    /// Wait until `who` (a job, or `conn N`) has found that it is not its turn.
+    fn waits(turns: &Receiver<String>, who: &str) {
+        wait_until(&format!("{who} waiting its turn"), || turns.try_iter().any(|told| told == who));
     }
 
     fn accepted(reply: &Value) -> String {
@@ -1689,19 +1719,19 @@ mod tests {
         let w = world();
         let mut client = Client::new(&w.daemon);
         let first = accepted(&client.backup("1", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         let busy = client.backup("2", "a");
         assert_eq!((busy["type"].clone(), busy["code"].clone()), ("error".into(), "busy".into()));
         assert_eq!(busy["job"], first.as_str());
         // another repository is free, and this one is again once its job has finished
         let other = accepted(&client.backup("3", "b"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         w.go.send(Ok(summary())).unwrap();
         client.wait_finished(&first);
         client.wait_finished(&other);
         let again = accepted(&client.backup("4", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         client.wait_finished(&again);
     }
@@ -1714,7 +1744,7 @@ mod tests {
         let seq = sub["result"]["seq"].as_u64().unwrap();
         let reply = client.backup("1", "a");
         assert_eq!(reply["type"], "answer");
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         let (mut steps, mut seqs) = (Vec::new(), Vec::new());
         loop {
@@ -1759,7 +1789,7 @@ mod tests {
         assert!(w.daemon.books.load().unwrap().entry(&Pair::new("home", "a")).is_none());
         assert_eq!(markers(&w), 0);
         let next = accepted(&client.backup("2", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         client.wait_finished(&next);
     }
@@ -1769,7 +1799,7 @@ mod tests {
         let w = world();
         let mut client = Client::new(&w.daemon);
         let job = accepted(&client.backup("1", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         let cancelled = client.cancel(&job);
         assert_eq!(cancelled["result"]["job"]["state"], "cancelling");
         w.go.send(Ok(summary())).unwrap();
@@ -1786,7 +1816,7 @@ mod tests {
         let w = world();
         let mut client = Client::new(&w.daemon);
         let job = accepted(&client.backup("1", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.daemon.unregister(client.conn);
         drop(client);
         w.go.send(Err(())).unwrap();
@@ -1818,12 +1848,12 @@ mod tests {
         let w = world();
         let mut client = Client::new(&w.daemon);
         let one = accepted(&client.backup("1", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         let attached = client.ask(&format!(r#"{{"schema_version":1,"type":"attach","id":"t","job":"{one}"}}"#));
         assert_eq!(attached["result"]["job"]["state"], "running", "{attached}");
         assert_eq!(client.ask(r#"{"schema_version":1,"type":"attach","id":"t","job":"j-none"}"#)["code"], "not-found");
         let two = accepted(&client.backup("2", "b"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         w.go.send(Ok(summary())).unwrap();
         // events of `one` only, ending with its finish
@@ -1933,14 +1963,15 @@ mod tests {
         let mut client = Client::new(&w.daemon);
         assert_eq!(client.ask(&ls("1", "latest", None, 500))["type"], "answer");
         let first = accepted(&client.ask(&restore_to(&w.root.join("one"))));
-        stands.recv_timeout(WAIT).unwrap();
+        stands.recv_timeout(HANG_GUARD).unwrap();
+        let turns = turns(&w);
         let second = accepted(&client.ask(&restore_to(&w.root.join("one"))));
-        std::thread::sleep(Duration::from_millis(300));
+        waits(&turns, &second);
         assert_eq!(client.job(&second)["state"], "queued", "two restores write at once");
         // a read is served beside them, from the one open repository; a backup of the target is not held off
         assert_eq!(client.ask(&ls("2", "latest", None, 500))["type"], "answer");
         let backup = accepted(&client.backup("b", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         client.wait_finished(&backup);
         assert_eq!(w.reads.opens.load(Ordering::SeqCst), 1);
@@ -1949,11 +1980,11 @@ mod tests {
         let mut other = Client::new(&w.daemon);
         assert_eq!(open_of(&mut other)["open"], true);
         go.send(()).unwrap();
-        stands.recv_timeout(WAIT).unwrap();
+        stands.recv_timeout(HANG_GUARD).unwrap();
         go.send(()).unwrap();
         assert_eq!(other.wait_finished(&first)["outcome"], "ok");
         for _ in 0..2 {
-            stands.recv_timeout(WAIT).unwrap();
+            stands.recv_timeout(HANG_GUARD).unwrap();
             go.send(()).unwrap();
         }
         assert_eq!(other.wait_finished(&second)["outcome"], "ok");
@@ -1968,7 +1999,7 @@ mod tests {
         let mut client = Client::new(&w.daemon);
         // while the engine works out what to write: honoured
         let planning = accepted(&client.ask(&restore_to(&w.root.join("one"))));
-        stands.recv_timeout(WAIT).unwrap();
+        stands.recv_timeout(HANG_GUARD).unwrap();
         // one that waits its turn ends at once, without the engine
         let waiting = accepted(&client.ask(&restore_to(&w.root.join("two"))));
         assert_eq!(client.cancel(&waiting)["result"]["job"]["state"], "cancelling");
@@ -1980,9 +2011,9 @@ mod tests {
         assert!(done.get("cancel_late").is_none() && stands.try_recv().is_err(), "{done}");
         // once the writing has begun: the real outcome, and the job says the cancel was late
         let writing = accepted(&client.ask(&restore_to(&w.root.join("three"))));
-        stands.recv_timeout(WAIT).unwrap();
+        stands.recv_timeout(HANG_GUARD).unwrap();
         go.send(()).unwrap();
-        stands.recv_timeout(WAIT).unwrap();
+        stands.recv_timeout(HANG_GUARD).unwrap();
         client.cancel(&writing);
         go.send(()).unwrap();
         let done = client.wait_finished(&writing);
@@ -2031,11 +2062,12 @@ mod tests {
         watching.ask(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["questions"]}"#);
         let mut asker = Client::of(&w.daemon, QUEUE, Some("/opt/two\nlines"));
         assert_eq!(asker.next()["type"], "hello");
+        let before = SystemTime::now();
         asker.say(&ls("1", "latest", None, 500));
         asker.say(&ls("2", "latest", None, 500));
         let open = watching.next()["question"].clone();
         assert_eq!((open["asks"].clone(), open["targets"].clone()), ("browse".into(), json!(["a", "b"])), "{open}");
-        assert!(open["deadline"].as_u64().unwrap() > unix(SystemTime::now()) && open.get("closed").is_none());
+        assert!(open["deadline"].as_u64().unwrap() >= unix(before + DEADLINE) && open.get("closed").is_none());
         let id = open["question"].as_str().unwrap().to_owned();
 
         // another front end: it sees the question, has no request that says yes, and its own read waits its turn
@@ -2049,11 +2081,11 @@ mod tests {
         assert_eq!(other.ask(wrong)["code"], "not-found");
         let with_a_yes = json!({"schema_version": 1, "type": "decline", "id": "d", "question": id, "yes": true});
         assert_eq!(other.ask(&with_a_yes.to_string())["code"], "bad-request");
+        let turns = turns(&w);
         other.say(&ls("3", "latest", None, 500));
         // the question is told before its prompt is put on the screen
         wait_until("no prompt came on the screen", || person.prompts() > 0);
-        // nothing says that a request waits: a while in which a wrong answer would show; a slow machine passes it
-        std::thread::sleep(Duration::from_millis(300));
+        waits(&turns, &format!("conn {}", other.conn));
         assert!(asker.out.try_recv().is_err() && other.out.try_recv().is_err(), "served without a yes");
         assert_eq!((person.prompts(), w.reads.opens.load(Ordering::SeqCst)), (1, 0), "one question at a time");
         // what the prompt says: the targets, and the program in the escape form
@@ -2091,10 +2123,13 @@ mod tests {
 
     #[test]
     fn a_question_nobody_answers_ends_refused_at_its_deadline_and_leaves_the_screen() {
-        // The deadline is also what the yes below has to arrive within, on however busy a machine.
-        let (w, person) = world_asking(Duration::from_secs(2));
+        let (w, person) = world_asking(DEADLINE);
         let mut client = Client::new(&w.daemon);
-        let refused = client.ask(&contents("ls"));
+        client.say(&contents("ls"));
+        wait_until("no prompt came on the screen", || person.prompts() > 0);
+        // the deadline passes, by the daemon's clock for it
+        *w.daemon.question_clock.lock().unwrap() += DEADLINE;
+        let refused = client.next();
         assert_eq!((refused["code"].clone(), refused["reason"].clone()), ("refused".into(), "timed-out".into()));
         assert_eq!(person.taken_off.load(Ordering::SeqCst), 1);
         assert_eq!(client.ask(r#"{"schema_version":1,"type":"status","id":"1"}"#)["result"]["questions"], json!([]));
@@ -2197,12 +2232,12 @@ mod tests {
         let conn = w.daemon.register(tx, None, None).unwrap();
         let mut session = Session::default();
         w.daemon.handle_line(conn, &mut session, br#"{"schema_version":1,"type":"status","id":"1"}"#);
-        let reply: Value = serde_json::from_slice(&out.recv_timeout(WAIT).unwrap()).unwrap();
+        let reply: Value = serde_json::from_slice(&out.recv_timeout(HANG_GUARD).unwrap()).unwrap();
         assert_eq!((reply["code"].clone(), reply["reason"].clone()), ("bad-request".into(), "hello-first".into()));
         // a hello of another version is unsupported and ends the connection
         let mut other = Session::default();
         w.daemon.handle_line(conn, &mut other, br#"{"schema_version":2,"type":"hello","client":"x"}"#);
-        let reply: Value = serde_json::from_slice(&out.recv_timeout(WAIT).unwrap()).unwrap();
+        let reply: Value = serde_json::from_slice(&out.recv_timeout(HANG_GUARD).unwrap()).unwrap();
         assert_eq!(reply["code"], "unsupported");
         assert!(other.close);
     }
@@ -2263,7 +2298,7 @@ mod tests {
         slow.say(r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["jobs"]}"#);
         let mut fast = Client::new(&w.daemon);
         let job = accepted(&fast.backup("1", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         fast.wait_finished(&job);
         assert!(w.daemon.lock().conns.contains_key(&fast.conn));
@@ -2275,13 +2310,13 @@ mod tests {
         let w = world();
         let mut client = Client::new(&w.daemon);
         let first = accepted(&client.backup("0", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         client.wait_finished(&first);
         let mut last = first.clone();
         for i in 1..=RECENT_JOBS {
             last = accepted(&client.backup(&i.to_string(), "a"));
-            w.entered.recv_timeout(WAIT).unwrap();
+            w.entered.recv_timeout(HANG_GUARD).unwrap();
             w.go.send(Ok(summary())).unwrap();
             client.wait_finished(&last);
         }
@@ -2338,7 +2373,7 @@ mod tests {
     /// followed by jobs of its own, which hold the repository until they end.
     fn finish_jobs(w: &World, client: &mut Client, n: usize, how: Result<(), ()>) {
         for _ in 0..n {
-            w.entered.recv_timeout(WAIT).expect("a backup in the engine");
+            w.entered.recv_timeout(HANG_GUARD).expect("a backup in the engine");
         }
         for _ in 0..n {
             w.go.send(how.map(|()| summary())).unwrap();
@@ -2362,22 +2397,16 @@ mod tests {
 
     /// The jobs once none is left to run: a job is put on the list before the one it follows is seen to have ended.
     fn all_ended(client: &mut Client) -> Vec<Value> {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let jobs = jobs_of(client);
-            if jobs.iter().all(|job| job["state"] == "finished") {
-                return jobs;
-            }
-            assert!(Instant::now() < deadline, "{jobs:?}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until("the end of every job", || {
+            Some(jobs_of(client)).filter(|jobs| jobs.iter().all(|job| job["state"] == "finished"))
+        })
     }
 
     /// Let the schedule start the pair's backup `days` from now, let it store, and give the jobs that came of it.
     fn a_scheduled_backup(w: &World, client: &mut Client, days: u32) -> Vec<Value> {
         let before = jobs_of(client).len();
         w.daemon.tick(SystemTime::now() + days * 24 * HOUR);
-        w.entered.recv_timeout(WAIT).expect("the schedule starts the backup");
+        w.entered.recv_timeout(HANG_GUARD).expect("the schedule starts the backup");
         w.go.send(Ok(summary())).unwrap();
         all_ended(client).split_off(before)
     }
@@ -2401,7 +2430,7 @@ mod tests {
         let (w, _machine) = kept();
         let mut client = Client::new(&w.daemon);
         let asked = accepted(&client.backup("1", "a"));
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         client.wait_finished(&asked);
         assert_eq!(all_ended(&mut client).len(), 1, "a requested backup is followed by nothing");
@@ -2464,7 +2493,7 @@ mod tests {
         w.reads.kept_in_order.lock().unwrap().clear();
         let before = jobs_of(&mut client).len();
         w.daemon.tick(SystemTime::now() + 6 * 24 * HOUR);
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         machine.0.lock().unwrap().external_power = Some(false);
         w.go.send(Ok(summary())).unwrap();
         let jobs = all_ended(&mut client).split_off(before);
@@ -2501,7 +2530,7 @@ mod tests {
         let (w, machine) = kept();
         let mut client = Client::new(&w.daemon);
         w.daemon.tick(SystemTime::now() + 48 * HOUR);
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         // the mains go while the backup runs
         machine.0.lock().unwrap().external_power = Some(false);
         w.go.send(Ok(summary())).unwrap();
@@ -2547,8 +2576,8 @@ mod tests {
         assert_eq!(markers(&w), 0);
         machine.0.lock().unwrap().external_power = Some(true);
         w.daemon.tick(SystemTime::now());
-        w.entered.recv_timeout(WAIT).unwrap();
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         w.go.send(Ok(summary())).unwrap();
     }
@@ -2568,11 +2597,11 @@ mod tests {
         assert_eq!(pairs[1]["holds"], json!(["busy"]), "{pairs}");
         assert_eq!((last(&w, "a"), last(&w, "b")), (None, Some(Outcome::Deferred)));
         w.daemon.finish(&held, Finish::failed());
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
         client.wait_finished(&asked);
         w.daemon.tick(SystemTime::now());
-        w.entered.recv_timeout(WAIT).unwrap();
+        w.entered.recv_timeout(HANG_GUARD).unwrap();
         w.go.send(Ok(summary())).unwrap();
     }
 

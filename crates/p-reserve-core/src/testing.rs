@@ -3,16 +3,19 @@
 //! anything real.
 
 use std::fs;
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead as _, BufReader};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use rustic_backend::BackendOptions;
 use rustic_core::{
     BackupOptions, ConfigOptions, Credentials, KeyOptions, PathList, Repository, RepositoryOptions, SnapshotOptions,
 };
+
+use crate::guard::HANG_GUARD;
 
 /// Initialise a new repository at `repo` (a directory that does not exist yet
 /// or is empty) with `password`, and store one snapshot of `source` in it.
@@ -63,10 +66,6 @@ impl Sshd {
     /// # Panics
     /// On any other failure: it is a test helper.
     pub fn start(dir: &Path, login: Option<&Path>) -> Result<Sshd, String> {
-        let probe = TcpListener::bind("127.0.0.1:0")
-            .map_err(|_| "binding a local TCP port is not allowed here, so no sshd can run".to_owned())?;
-        let port = probe.local_addr().expect("addr").port();
-        drop(probe);
         let sshd = ["/usr/sbin/sshd", "/usr/bin/sshd"]
             .into_iter()
             .find(|p| Path::new(p).exists())
@@ -82,36 +81,66 @@ impl Sshd {
             assert!(made.success(), "ssh-keygen {key}");
         }
         let host_pub = fs::read_to_string(at("host_key.pub")).expect("host pub");
-        fs::write(at("known_hosts"), format!("[127.0.0.1]:{port} {}", host_pub.trim())).expect("known_hosts");
         fs::copy(at("user_key.pub"), at("authorized_keys")).expect("authorized_keys");
         let login = login.map_or(String::new(), |d| format!(" -d {}", d.display()));
-        fs::write(
-            at("sshd_config"),
-            format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nUsePAM no\n\
-                 PasswordAuthentication no\nStrictModes no\nSubsystem sftp internal-sftp{login}\nLogLevel ERROR\n",
-                at("host_key").display(),
-                at("sshd.pid").display(),
-                at("authorized_keys").display(),
-            ),
-        )
-        .expect("config");
         let id = Command::new("id").arg("-un").output().expect("id");
         let user = String::from_utf8(id.stdout).expect("user").trim().to_owned();
-        let daemon = Command::new(sshd)
-            .args(["-D", "-e", "-f"])
-            .arg(at("sshd_config"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("sshd");
-        let server = Sshd { port, daemon, known_hosts: at("known_hosts"), key: at("user_key"), user };
-        let started = Instant::now();
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(started.elapsed() < Duration::from_secs(60), "sshd did not listen on {port}");
-            thread::sleep(Duration::from_millis(50));
+        // The port is free when it is chosen and may be taken by the time sshd binds it: sshd then says so and ends,
+        // and another is tried.
+        let mut said = String::new();
+        for _ in 0..5 {
+            let probe = TcpListener::bind("127.0.0.1:0")
+                .map_err(|_| "binding a local TCP port is not allowed here, so no sshd can run".to_owned())?;
+            let port = probe.local_addr().expect("addr").port();
+            drop(probe);
+            fs::write(at("known_hosts"), format!("[127.0.0.1]:{port} {}", host_pub.trim())).expect("known_hosts");
+            fs::write(
+                at("sshd_config"),
+                format!(
+                    "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nUsePAM no\n\
+                     PasswordAuthentication no\nStrictModes no\nSubsystem sftp internal-sftp{login}\nLogLevel INFO\n",
+                    at("host_key").display(),
+                    at("sshd.pid").display(),
+                    at("authorized_keys").display(),
+                ),
+            )
+            .expect("config");
+            let mut daemon = Command::new(sshd)
+                .args(["-D", "-e", "-f"])
+                .arg(at("sshd_config"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("sshd");
+            let log = daemon.stderr.take().expect("piped");
+            let (known_hosts, key) = (at("known_hosts"), at("user_key"));
+            let server = Sshd { port, daemon, known_hosts, key, user: user.clone() };
+            match listening(log) {
+                Ok(()) => return Ok(server),
+                Err(why) => said = why,
+            }
         }
-        Ok(server)
+        panic!("sshd did not listen: {said}");
+    }
+}
+
+/// Waits for the line by which `sshd` says that it listens; what it said instead, where it ended without. Its log is
+/// read to its end all the same, so that a full pipe never holds the server up.
+fn listening(log: ChildStderr) -> Result<(), String> {
+    let (tell, lines) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(log).lines().map_while(Result::ok) {
+            let _ = tell.send(line); // nobody listens once the server is up
+        }
+    });
+    let mut said = String::new();
+    loop {
+        match lines.recv_timeout(HANG_GUARD) {
+            Ok(line) if line.contains("Server listening on") => return Ok(()),
+            Ok(line) => said = said + &line + "\n",
+            Err(RecvTimeoutError::Disconnected) => return Err(said),
+            Err(RecvTimeoutError::Timeout) => panic!("sshd neither listens nor ends after {HANG_GUARD:?}: {said}"),
+        }
     }
 }

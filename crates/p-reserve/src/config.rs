@@ -939,8 +939,8 @@ mod tests {
             format!("[schedule]\nreachable = true\n[[pair]]\nsource = \"a\"\ntarget = \"t\"\n{target}{}", sftp(port));
         let config = load(&text).unwrap().unwrap();
         assert_eq!(config.target("t").unwrap().reachable(), Some(true));
-        drop(listener);
-        until_refused(port);
+        let (closed, _held) = closed_port(&listener);
+        let config = load(&text.replace(&format!("port = {port}\n"), &format!("port = {closed}\n"))).unwrap().unwrap();
         assert_eq!(config.target("t").unwrap().reachable(), Some(false));
     }
 
@@ -1000,14 +1000,12 @@ mod tests {
         assert!(refused.contains("a source is a snapshot"), "{refused}");
     }
 
-    /// A child that another test is starting holds a copy of every descriptor until its exec: a dropped listener may
-    /// take a connection for a moment more.
-    fn until_refused(port: u16) {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            assert!(std::time::Instant::now() < end, "port {port} still takes connections");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    /// A port of this machine that takes no connection while the second value lives: the near end of a connection to
+    /// `listener`, which listens nowhere. A listener that was just closed could still be held by a command another test
+    /// is starting.
+    fn closed_port(listener: &std::net::TcpListener) -> (u16, std::net::TcpStream) {
+        let near = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (near.local_addr().unwrap().port(), near)
     }
 
     #[test]
@@ -1019,8 +1017,8 @@ mod tests {
         let mac = pledge.mac(&dir.path().join("state"), Path::new("/run/agent.sock"));
         let config = Config::load(&write(dir.path(), "", 0o600), &mac).unwrap().unwrap();
         assert_eq!(config.reachable("site"), Some(true));
-        drop(listener);
-        until_refused(port);
+        let (closed, _held) = closed_port(&listener);
+        pledge.says(Ok(Answer { port: closed, ..answer() }));
         assert_eq!(config.reachable("site"), Some(false));
         pledge.says(Err(Without::NoBackup));
         assert_eq!(config.reachable("site"), None, "without an answer it cannot be told, and the gate waits");

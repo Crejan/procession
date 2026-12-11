@@ -3,19 +3,20 @@
 //! against a real repository. What needs no engine is run without it.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use p_reserve_core::Pair;
 use p_reserve_core::marker::{Job, JobKind, MarkerDir};
 use serde_json::{Value, json};
 
-/// A guard on waits that follow their event, engine jobs on a busy machine included.
-const WAIT: Duration = Duration::from_secs(60);
+#[path = "../src/guard.rs"]
+mod guard;
+use guard::{HANG_GUARD, until};
 
 /// The target of the declared pair. A Mac's preserve takes no `[[target]]`: there it is the site's, and what these
 /// tests ask of the daemon neither opens it nor asks pledge. The jobs against a repository are not run there; the
@@ -92,25 +93,24 @@ impl World {
     }
 
     fn serve(&self) -> Daemon {
-        let log = fs::File::create(self.root.join(format!("serve-{}.log", std::process::id()))).unwrap();
+        let log = self.root.join(format!("serve-{}.log", std::process::id()));
         let child = self
             .command(&["serve"])
             .args(["--socket-dir", self.socket_dir.to_str().unwrap()])
             .stdout(Stdio::null())
-            .stderr(log)
+            .stderr(fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
         let mut daemon = Daemon { child, socket: self.socket() };
-        let deadline = Instant::now() + WAIT;
-        while UnixStream::connect(&daemon.socket).is_err() {
+        // The daemon says `serving on` once its socket is bound with its mode and SIGTERM is caught.
+        until("the daemon saying that it serves", || {
+            let said = fs::read_to_string(&log).unwrap();
             if let Some(status) = daemon.child.try_wait().unwrap() {
-                panic!("the daemon ended at start: {status}");
+                panic!("the daemon ended at start: {status}: {said}");
             }
-            assert!(Instant::now() < deadline, "the daemon did not come up");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // The socket takes connections before it has its mode and before SIGTERM is caught; an answer comes from the
-        // loop that starts after both.
+            said.contains("serving on ").then_some(())
+        });
+        // and answers
         Client::hello(&daemon.socket);
         daemon
     }
@@ -147,7 +147,7 @@ struct Client {
 impl Client {
     fn connect(socket: &Path) -> Client {
         let stream = UnixStream::connect(socket).unwrap();
-        stream.set_read_timeout(Some(WAIT)).unwrap();
+        stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
         Client { lines: BufReader::new(stream.try_clone().unwrap()), stream }
     }
 
@@ -163,9 +163,14 @@ impl Client {
         self.stream.write_all(b"\n").unwrap();
     }
 
+    /// The next message; `None` where the connection has ended. A connection that stays open and says nothing is no
+    /// end of it.
     fn next(&mut self) -> Option<Value> {
         let mut line = String::new();
         match self.lines.read_line(&mut line) {
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                panic!("neither a message nor the connection's end in {HANG_GUARD:?}")
+            }
             Ok(0) | Err(_) => None,
             Ok(_) => Some(serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"))),
         }
@@ -312,15 +317,10 @@ mod with_the_engine {
 
     impl Client {
         fn wait_finished(&mut self, job: &str) -> Value {
-            let deadline = Instant::now() + WAIT;
-            loop {
-                let reply = self.request("job", json!({"job": job}));
-                if reply["result"]["job"]["state"] == "finished" {
-                    return reply["result"]["job"].clone();
-                }
-                assert!(Instant::now() < deadline, "{reply}");
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            until(&format!("the end of job {job}"), || {
+                let record = self.request("job", json!({"job": job}))["result"]["job"].clone();
+                (record["state"] == "finished").then_some(record)
+            })
         }
     }
 
@@ -606,15 +606,11 @@ mod with_the_engine {
             // the client leaves with the job just accepted
         }
         let mut other = Client::hello(&daemon.socket);
-        let deadline = Instant::now() + WAIT;
-        let job = loop {
+        let job = until("the backup on the list", || {
             let jobs = other.request("jobs", json!({}))["result"]["jobs"].clone();
-            if let Some(backup) = jobs.as_array().unwrap().iter().find(|j| j["kind"] == "backup") {
-                break backup["job"].as_str().unwrap().to_owned();
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(20));
-        };
+            let backup = jobs.as_array().unwrap().iter().find(|j| j["kind"] == "backup")?;
+            Some(backup["job"].as_str().unwrap().to_owned())
+        });
         assert_eq!(other.wait_finished(&job)["outcome"], "ok");
         assert_eq!(run_command(&w, &["health"]).status.code(), Some(0));
     }
@@ -629,51 +625,38 @@ mod with_the_engine {
         {
             let daemon = w.serve();
             let mut client = Client::hello(&daemon.socket);
-            let deadline = Instant::now() + WAIT;
-            loop {
+            let status = until("the schedule's run held and recorded as deferred", || {
                 let status = client.request("status", json!({}))["result"].clone();
                 assert!(status["can"].as_array().unwrap().contains(&json!("schedule")), "{status}");
-                if status["schedule"]["pairs"][0]["state"] == "deferred" {
-                    assert_eq!(status["schedule"]["pairs"][0]["holds"], json!(["target-unreachable"]), "{status}");
-                    assert_eq!(status["health"]["pairs"][0]["last_outcome"], "deferred", "{status}");
-                    assert_eq!(status["jobs"], json!([]), "{status}");
-                    break;
-                }
-                assert!(Instant::now() < deadline, "{status}");
-                std::thread::sleep(Duration::from_millis(50));
-            }
+                (status["schedule"]["pairs"][0]["state"] == "deferred").then_some(status)
+            });
+            assert_eq!(status["schedule"]["pairs"][0]["holds"], json!(["target-unreachable"]), "{status}");
+            assert_eq!(status["health"]["pairs"][0]["last_outcome"], "deferred", "{status}");
+            assert_eq!(status["jobs"], json!([]), "{status}");
         }
         assert_eq!(run_command(&w, &["reprovision", "good"]).status.code(), Some(0));
         // nothing asks for a backup: the first look of the schedule starts it, and the check, the prune and the restore
         // test of its target follow
         let daemon = w.serve();
         let mut client = Client::hello(&daemon.socket);
-        let deadline = Instant::now() + WAIT;
-        loop {
+        // The schedule says `later` after a look of its own, which may come after the last job has ended.
+        let status = until("the four jobs ended and the pair waiting for its next time", || {
             let status = client.request("status", json!({}))["result"].clone();
             let jobs = status["jobs"].as_array().unwrap();
-            // The schedule says `later` after a look of its own, which may come after the last job has ended.
-            if jobs.len() == 4
+            (jobs.len() == 4
                 && jobs.iter().all(|job| job["state"] == "finished")
-                && status["schedule"]["pairs"][0]["state"] == "later"
-            {
-                assert_eq!(status["health"]["level"], "ok", "{status}");
-                let ends: Vec<_> = jobs.iter().map(|job| (job["kind"].clone(), job["outcome"].clone())).collect();
-                assert_eq!(
-                    ends,
-                    ["backup", "check", "prune", "verify"].map(|kind| (json!(kind), json!("ok"))),
-                    "{status}"
-                );
-                assert_eq!((jobs[1]["errors"].clone(), jobs[2]["kept"].clone()), (json!(0), json!(1)), "{status}");
-                assert_eq!(jobs[3]["result"], "verified", "{status}");
-                let target = &status["health"]["targets"][0];
-                assert_eq!(target["check"]["result"], "ok", "{status}");
-                assert_eq!(target["verify"]["result"], "ok", "{status}");
-                break;
-            }
-            assert!(Instant::now() < deadline, "{status}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+                && status["schedule"]["pairs"][0]["state"] == "later")
+                .then_some(status)
+        });
+        let jobs = status["jobs"].as_array().unwrap();
+        assert_eq!(status["health"]["level"], "ok", "{status}");
+        let ends: Vec<_> = jobs.iter().map(|job| (job["kind"].clone(), job["outcome"].clone())).collect();
+        assert_eq!(ends, ["backup", "check", "prune", "verify"].map(|kind| (json!(kind), json!("ok"))), "{status}");
+        assert_eq!((jobs[1]["errors"].clone(), jobs[2]["kept"].clone()), (json!(0), json!(1)), "{status}");
+        assert_eq!(jobs[3]["result"], "verified", "{status}");
+        let target = &status["health"]["targets"][0];
+        assert_eq!(target["check"]["result"], "ok", "{status}");
+        assert_eq!(target["verify"]["result"], "ok", "{status}");
         assert_eq!(w.markers(), 0);
     }
 }

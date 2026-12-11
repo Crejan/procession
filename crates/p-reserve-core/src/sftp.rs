@@ -894,6 +894,8 @@ mod tests {
         std::fs::write(&key, "").unwrap();
         let mut o = SftpOptions::new("backup.example", 22, "person", "/srv/repo", hosts, key);
         o.ssh_program = ssh;
+        // The stand-in is not cut short while it writes what it holds: the patience is more than the hang guard's.
+        o.connect_timeout = u32::try_from(crate::guard::HANG_GUARD.as_secs()).unwrap();
         // The stand-in speaks no SFTP and ends: the connection fails after it ran.
         assert!(SftpBackend::connect(&o).is_err());
         assert_free(&report, "ssh");

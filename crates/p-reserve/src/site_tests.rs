@@ -3,16 +3,16 @@
 //! `PRESERVE_REQUIRE_SSHD=1` that is a failure.
 
 use std::fs;
+use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
 
 use p_reserve_core::snapshot::machine::Machine;
 use p_reserve_core::testing::Sshd;
 use serde_json::Value;
 
+use crate::guard::within;
 use crate::owner::Reading;
 use crate::site::model::{Model, answer};
 use crate::site::{self, Answer, Targets, Without};
@@ -41,13 +41,17 @@ fn agent(socket: &Path, key: &Path) -> Agent {
     };
     let mut start = Command::new("ssh-agent");
     quiet(start.arg("-D").arg("-a").arg(socket));
-    let agent = Agent(start.spawn().expect("ssh-agent"));
-    let began = Instant::now();
-    // The path is there before `ssh-agent` listens on it, and `ssh-add` does not try again: wait until it answers.
-    while UnixStream::connect(socket).is_err() {
-        assert!(began.elapsed() < Duration::from_secs(60), "ssh-agent did not listen on its socket");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let mut agent = Agent(start.stdout(Stdio::piped()).spawn().expect("ssh-agent"));
+    // The path is there before `ssh-agent` listens on it, and `ssh-add` does not try again: its first line, which it
+    // prints once it listens, is waited for. Its output stays open for as long as the test needs the agent.
+    let said = agent.0.stdout.take().expect("piped");
+    let (line, said) = within("ssh-agent says where it listens", move || {
+        let (mut said, mut line) = (BufReader::new(said), String::new());
+        said.read_line(&mut line).expect("ssh-agent's output");
+        (line, said)
+    });
+    assert!(line.starts_with("SSH_AUTH_SOCK="), "ssh-agent did not listen on its socket: {line:?}");
+    agent.0.stdout = Some(said.into_inner());
     let mut add = Command::new("ssh-add");
     quiet(add.arg(key).env("SSH_AUTH_SOCK", socket));
     assert!(add.status().expect("ssh-add").success());

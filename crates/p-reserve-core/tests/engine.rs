@@ -16,10 +16,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 
 use p_reserve_core::Outcome;
 use p_reserve_core::engine::{Engine, NodeKind};
+use p_reserve_core::guard::until;
 use p_reserve_core::rustic::{Location, RusticEngine};
 use p_reserve_core::testing::make_repository;
 use sha2::{Digest, Sha256};
@@ -316,11 +316,11 @@ fn a_repository_restic_is_writing_to_can_be_read_and_data_written_after_the_open
     let mut writer = spawn_writing_restic(&repo);
     let locks = repo.join("locks");
     let lock_count = || fs::read_dir(&locks).unwrap().count();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while lock_count() == 0 {
-        assert!(Instant::now() < deadline, "restic took no lock");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    // A lock is there once it has its name, which is the hash of what is in it: restic renames the file it wrote.
+    let named = |name: &std::ffi::OsStr| name.len() == 64 && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit);
+    until("restic's lock", || {
+        fs::read_dir(&locks).unwrap().any(|entry| named(&entry.unwrap().file_name())).then_some(())
+    });
     assert_eq!(lock_count(), 1);
 
     // opened while restic holds its lock and is mid-backup: rustic neither waits nor refuses, takes no lock of its own

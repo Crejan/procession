@@ -372,6 +372,7 @@ fn without(end: End) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guard::HANG_GUARD;
 
     const TEAM: &str = "ABCDE12345";
     /// `SSH_AGENTC_REQUEST_IDENTITIES`, as a frame.
@@ -424,9 +425,24 @@ mod tests {
 
     /// Sends `request` on a new or open connection and reads one frame back; `None` where the connection was ended.
     fn ask(connection: &mut UnixStream, request: &[u8]) -> Option<Vec<u8>> {
-        connection.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        connection.set_read_timeout(Some(HANG_GUARD)).unwrap();
         connection.write_all(request).ok()?;
-        read_frame(connection)
+        read_frame(&mut Heard(connection))
+    }
+
+    /// The connection as the test reads it: an end is an end, and a connection that stays open and says nothing is a
+    /// failure of its own, never taken for one.
+    struct Heard<'a>(&'a mut UnixStream);
+
+    impl Read for Heard<'_> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            let read = self.0.read(into);
+            if let Err(e) = &read {
+                let silent = matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut);
+                assert!(!silent, "neither an answer nor the connection's end in {HANG_GUARD:?}");
+            }
+            read
+        }
     }
 
     /// A directory with a short path: a Unix socket's path is at most 103 bytes on a Mac, and `TMPDIR` can be long.

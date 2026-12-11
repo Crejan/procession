@@ -13,6 +13,8 @@ pub mod books;
 pub mod dump;
 pub mod engine;
 pub mod freshness;
+#[cfg(any(test, feature = "testing"))]
+pub mod guard;
 pub mod health;
 pub mod instance;
 pub mod ledger;

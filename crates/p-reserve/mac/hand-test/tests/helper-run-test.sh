@@ -64,7 +64,7 @@ use strict; use warnings; use IO::Socket::UNIX;
 exit 3 unless @ARGV && $ARGV[0] eq "serve";
 my ($dir) = grep { $ARGV[$_ - 1] eq "--socket-dir" } 1 .. $#ARGV;
 mkdir $ARGV[$dir];
-alarm 120;
+alarm 600; # a copy left running must outlast the hang guard, or it would pass for one that was ended
 my $s = IO::Socket::UNIX->new(Local => "$ARGV[$dir]/p-reserve.sock", Listen => 4) or die "$!\n";
 while (my $c = $s->accept) { close $c }
 STUB
@@ -121,7 +121,17 @@ undo() {
 said() { grep -qF -- "$1" "$T/out"; }
 # The two copies under preserve's identifier were there while the run was under way.
 were_there() { grep -qx preserve "$STUBS/copies-then" && grep -qx drive-preserve "$STUBS/copies-then"; }
-no_copy_left() { [ ! -e "$W/bin" ] && ! pgrep -f "$W/bin/" > /dev/null 2>&1; }
+# The hang guard, in seconds. The script does not wait for what it kills: that is gone in a moment, and one that stays is
+# a failure whatever the guard's length.
+HANG_GUARD=120
+no_copy_left() {
+  [ ! -e "$W/bin" ] || return 1
+  looks=0
+  while pgrep -f "$W/bin/" > /dev/null 2>&1; do
+    [ "$looks" -lt $((10 * HANG_GUARD)) ] || return 1
+    sleep 0.1; looks=$((looks + 1))
+  done
+}
 NAME=hand_copy_under_preserves_identifier_is_removed_at_every_end
 
 go

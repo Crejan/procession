@@ -74,13 +74,13 @@ impl Locked {
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("not a regular file"));
         }
-        let started = Instant::now();
+        let waiting = Waiting::begin();
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Locked(file)),
                 Err(TryLockError::Error(e)) => return Err(e),
-                Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
-                    std::thread::sleep(Duration::from_millis(5));
+                Err(TryLockError::WouldBlock) if waiting.passed() < wait => {
+                    waiting.pause(Duration::from_millis(5));
                 }
                 Err(TryLockError::WouldBlock) => return Err(io::ErrorKind::WouldBlock.into()),
             }
@@ -123,7 +123,7 @@ impl Locks {
         if self.held.iter().any(|(held, _)| *held == identity) {
             return Ok(());
         }
-        let started = Instant::now();
+        let waiting = Waiting::begin();
         let mut once_more = true;
         loop {
             match file.try_lock() {
@@ -131,16 +131,16 @@ impl Locks {
                 Err(TryLockError::Error(source)) => return Err(unusable(source)),
                 Err(TryLockError::WouldBlock) => {}
             }
-            let left = wait.saturating_sub(started.elapsed());
+            let left = wait.saturating_sub(waiting.passed());
             if !left.is_zero() {
-                std::thread::sleep(left.min(POLL));
+                waiting.pause(left.min(POLL));
                 continue;
             }
             let record = read_holder(&file);
             // An empty record at the end of the wait means the holder is releasing (or has not written yet).
             if record.is_empty() && once_more {
                 once_more = false;
-                std::thread::sleep(POLL);
+                waiting.pause(POLL);
                 continue;
             }
             return Err(LockError::Busy { path: shown(), holder: record, wait });
@@ -151,6 +151,55 @@ impl Locks {
         (&held.0).write_all(format!("{holder}\n").as_bytes()).map_err(unusable)?;
         self.held.push((identity, held));
         Ok(())
+    }
+}
+
+/// The time one wait for a lock has taken, and the pause between two askings: the real clock's. In this crate's own
+/// tests a thread may keep that time itself and be told of a pause ([`test_clock`]).
+struct Waiting {
+    started: Instant,
+}
+
+impl Waiting {
+    fn begin() -> Waiting {
+        Waiting { started: Instant::now() }
+    }
+
+    fn passed(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(passed) = test_clock::PASSED.get() {
+            return passed;
+        }
+        self.started.elapsed()
+    }
+
+    fn pause(&self, how_long: Duration) {
+        #[cfg(test)]
+        if test_clock::pause(how_long) {
+            return;
+        }
+        std::thread::sleep(how_long);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    thread_local! {
+        /// Where set, the time this thread's waits have taken: a pause adds to it and does not sleep.
+        pub(crate) static PASSED: Cell<Option<Duration>> = const { Cell::new(None) };
+        /// What a test does once when this thread finds a lock held and is about to pause.
+        pub(crate) static ON_PAUSE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    /// Whether the pause is over without sleeping.
+    pub(super) fn pause(how_long: Duration) -> bool {
+        if let Some(told) = ON_PAUSE.take() {
+            told();
+        }
+        PASSED.get().map(|passed| PASSED.set(Some(passed + how_long))).is_some()
     }
 }
 
@@ -169,13 +218,14 @@ mod tests {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::os::unix::process::CommandExt;
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, Stdio};
     use std::thread::JoinHandle;
     use std::time::SystemTime;
 
     use super::*;
     use crate::books::Books;
     use crate::dump::{self, Dump};
+    use crate::guard::{HANG_GUARD, until};
     use crate::ledger::Pair;
     use crate::marker::{Job, JobKind};
 
@@ -204,15 +254,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("repo.lock");
         let held = take(&path, Duration::ZERO, "first").unwrap();
-        let started = Instant::now();
-        assert!(matches!(take(&path, Duration::from_millis(400), "x"), Err(LockError::Busy { .. })));
-        assert!(started.elapsed() >= Duration::from_millis(400));
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            drop(held);
-        });
-        take(&path, Duration::from_secs(20), "second").unwrap();
-        releaser.join().unwrap();
+        // the time of these waits is the test's own
+        let wait = Duration::from_millis(400);
+        test_clock::PASSED.set(Some(Duration::ZERO));
+        assert!(matches!(take(&path, wait, "x"), Err(LockError::Busy { .. })));
+        assert_eq!(test_clock::PASSED.get(), Some(wait), "it gave up before the wait was over, or after");
+        // let go while the next one waits, after its first asking
+        test_clock::PASSED.set(Some(Duration::ZERO));
+        test_clock::ON_PAUSE.set(Some(Box::new(move || drop(held))));
+        take(&path, wait, "second").unwrap();
     }
 
     #[test]
@@ -228,7 +278,7 @@ mod tests {
     }
 
     /// Two pipes by which a command says that it has been forked and is then told to go on to its exec. It goes on
-    /// when this is dropped, and by itself after a while, so that no failed assertion leaves it waiting.
+    /// when this is dropped, which a failed assertion does too.
     struct Between {
         forked: io::PipeReader,
         go: io::PipeWriter,
@@ -240,6 +290,8 @@ mod tests {
         }
     }
 
+    const GUARD_MILLIS: libc::c_int = HANG_GUARD.as_secs() as libc::c_int * 1000;
+
     /// Start `command` on a thread of its own and hold it between its fork and its exec.
     fn held_before_exec(mut command: Command) -> (Between, JoinHandle<io::Result<Child>>) {
         let (forked, says) = io::pipe().unwrap();
@@ -250,7 +302,8 @@ mod tests {
             command.pre_exec(move || {
                 let mut wait = libc::pollfd { fd: hears.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 libc::write(says.as_raw_fd(), b"f".as_ptr().cast(), 1);
-                libc::poll(&mut wait, 1, 30_000);
+                // the hang guard, so that a test run that is killed leaves no child of it waiting for good
+                libc::poll(&mut wait, 1, GUARD_MILLIS);
                 Ok(())
             });
         }
@@ -277,9 +330,10 @@ mod tests {
         let socket = dir.path().join("socket");
         let listener = UnixListener::bind(&socket).unwrap();
 
-        let mut sleep = Command::new("/bin/sleep");
-        sleep.arg("60");
-        let (between, spawn) = held_before_exec(sleep);
+        // runs until its input ends, which is not before the test has looked
+        let mut cat = Command::new("/bin/cat");
+        cat.stdin(Stdio::piped()).stdout(Stdio::null());
+        let (between, spawn) = held_before_exec(cat);
         // The command has a copy of every descriptor now. What another job lets go of is free all the same.
         drop(marker);
         drop(dumped);
@@ -291,18 +345,15 @@ mod tests {
         let mut child = spawn.join().unwrap().unwrap();
         drop(listener);
         // not at once: a command another test is starting holds a copy of the socket until its exec
-        let started = Instant::now();
-        while UnixStream::connect(&socket).is_ok() && started.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let answers = UnixStream::connect(&socket).is_ok();
+        // a copy the command kept would answer for as long as it runs, and it runs until the test ends it
+        until("the closed listener answers no more", || UnixStream::connect(&socket).is_err().then_some(()));
         let running = child.try_wait().unwrap().is_none();
         child.kill().unwrap();
         child.wait().unwrap();
         // asserted once the command is gone, so that a failure leaves nothing running
         assert_eq!(interrupted, 1, "the dropped marker passes for a running job's");
         assert!(guard_free, "the guard of a dump that is over is still locked");
-        assert!(running && !answers, "running {running}, the closed listener answers {answers}");
+        assert!(running, "the command ended by itself, so the listener's end shows nothing");
     }
 
     #[test]

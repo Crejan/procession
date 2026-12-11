@@ -24,7 +24,6 @@ use p_reserve_core::{Cause, Outcome};
 
 use super::browse::{Reader, Refusal};
 use super::{Daemon, Finish, JobState, Kind, Plan, log};
-use crate::owner::POLL;
 use crate::repo::Failure;
 use crate::serve::proto::{Code, Restore};
 
@@ -66,7 +65,7 @@ impl Daemon {
                 return;
             }
             match self.turn(id) {
-                Turn::Wait => std::thread::sleep(POLL),
+                Turn::Wait => self.wait_a_turn(|| id.to_owned()),
                 Turn::Run => break,
                 Turn::GivenUp => return self.finish(id, Finish::Cancelled),
             }

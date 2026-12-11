@@ -129,7 +129,7 @@ impl Daemon {
                     return self.put(owner.as_ref(), program.as_deref());
                 }
             }
-            std::thread::sleep(POLL);
+            self.wait_a_turn(|| format!("conn {conn}"));
         }
     }
 
@@ -153,13 +153,13 @@ impl Daemon {
     fn put(&self, owner: &dyn Owner, program: Option<&str>) -> Result<(), Refusal> {
         let targets: Vec<&str> = self.config.target.iter().map(|t| t.name.as_str()).collect();
         let reason = owner::reason("show and restore files", &targets, program);
-        let until = Instant::now() + self.deadline;
+        let until = self.question_time() + self.deadline;
         let mut prompt = owner.ask(&reason);
         let how = loop {
             let answer = prompt.answer(POLL);
             let mut state = self.lock();
             // A yes that comes after the deadline is none.
-            if Instant::now() >= until {
+            if self.question_time() >= until {
                 state.close_question(Closed::TimedOut);
             } else if let Some(yes) = answer {
                 state.close_question(if yes { Closed::Approved } else { Closed::Declined });

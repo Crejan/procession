@@ -190,13 +190,20 @@ pub(crate) struct ControlSocket(pub(crate) PathBuf);
 
 impl Pledge for ControlSocket {
     fn backup_target(&self) -> Result<Answer, Without> {
+        self.ask(ANSWER_DEADLINE)
+    }
+}
+
+impl ControlSocket {
+    /// The question, with `patience` for each write and read.
+    fn ask(&self, patience: Duration) -> Result<Answer, Without> {
         let mut stream = UnixStream::connect(&self.0).map_err(|_| Without::Unreachable)?;
         let gone = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset => Without::NotAdmitted,
             _ => Without::Unreachable,
         };
-        stream.set_read_timeout(Some(ANSWER_DEADLINE)).map_err(gone)?;
-        stream.set_write_timeout(Some(ANSWER_DEADLINE)).map_err(gone)?;
+        stream.set_read_timeout(Some(patience)).map_err(gone)?;
+        stream.set_write_timeout(Some(patience)).map_err(gone)?;
         stream.write_all(format!("{COMMAND}\n").as_bytes()).map_err(gone)?;
         let mut line = Vec::new();
         BufReader::new(stream.take(ANSWER_BYTES)).read_until(b'\n', &mut line).map_err(gone)?;
@@ -1103,7 +1110,8 @@ mod tests {
             }
             command
         });
-        let answer = ControlSocket(socket).backup_target();
+        // the stand-in answers in its own time
+        let answer = ControlSocket(socket).ask(crate::guard::HANG_GUARD);
         (answer, server.join().unwrap())
     }
 

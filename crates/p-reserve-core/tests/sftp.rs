@@ -9,7 +9,7 @@
 //! `PRESERVE_REQUIRE_SSHD=1` in the environment not running is a failure, so that a pass means it ran.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -17,12 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use p_ermit::xpc::{Connection, End, Event, Handler};
 use p_reserve_core::Outcome;
 use p_reserve_core::engine::Engine;
+use p_reserve_core::guard::{HANG_GUARD, within};
 use p_reserve_core::relay::{self, Relay};
 use p_reserve_core::rustic::{Reprovisioned, RusticEngine, reprovision_sftp};
 use p_reserve_core::sftp::{SftpBackend, SftpFailure, SftpOptions};
@@ -66,17 +65,20 @@ fn agent(socket: &Path, key: &Path) -> Reaped {
         .arg("-a")
         .arg(socket)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .expect("ssh-agent");
-    let agent = Reaped(agent);
-    let started = Instant::now();
-    // The path is there before `ssh-agent` listens on it, and `ssh-add` does not try again: wait until it answers.
-    while UnixStream::connect(socket).is_err() {
-        assert!(started.elapsed() < Duration::from_secs(60), "ssh-agent did not listen on its socket");
-        thread::sleep(Duration::from_millis(50));
-    }
+    let mut agent = Reaped(agent);
+    // The path is there before `ssh-agent` listens on it, and `ssh-add` does not try again: its first line, which it
+    // prints once it listens, is waited for.
+    let said = agent.0.stdout.take().expect("piped");
+    let (line, _said) = within("ssh-agent says where it listens", move || {
+        let (mut said, mut line) = (BufReader::new(said), String::new());
+        said.read_line(&mut line).expect("ssh-agent's output");
+        (line, said)
+    });
+    assert!(line.starts_with("SSH_AUTH_SOCK="), "ssh-agent did not listen on its socket: {line:?}");
     run(Command::new("ssh-add").arg(key).env("SSH_AUTH_SOCK", socket));
     agent
 }
@@ -495,10 +497,15 @@ fn ssh_logs_in_through_the_relay_which_serves_no_other_process_meanwhile() {
     let [directory] = made.as_slice() else { panic!("{made:?}") };
     assert_eq!(mode(directory), 0o700);
     let mut other = UnixStream::connect(directory.join("agent")).expect("connect");
-    other.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+    other.set_read_timeout(Some(HANG_GUARD)).expect("timeout");
     let _ = other.write_all(&[0, 0, 0, 1, 11]);
     let mut answer = [0; 1];
-    assert!(!matches!(other.read(&mut answer), Ok(n) if n > 0), "another process is answered nothing");
+    // ended, not merely silent
+    match other.read(&mut answer) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        read => panic!("another process is answered nothing and its connection ended: {read:?}"),
+    }
     assert_eq!(pledge.connections.load(Ordering::SeqCst), 1, "and reaches nobody");
 
     drop(backend);

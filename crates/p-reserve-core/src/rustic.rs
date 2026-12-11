@@ -682,6 +682,8 @@ mod tests {
         big: Vec<u8>,
         engine: RusticEngine,
         scratch_root: PathBuf,
+        /// The clock before and after the one backup.
+        backed_up: (SystemTime, SystemTime),
     }
 
     impl Fixture {
@@ -715,15 +717,13 @@ mod tests {
                 .collect();
             put(source.join("d/e/big.bin"), &big).unwrap();
             let repo = root.join("repo");
-            let t = std::time::Instant::now();
+            let before = SystemTime::now();
             make_repository(&repo, PASSWORD, &source);
-            eprintln!("fixture: init and backup took {:?}", t.elapsed());
+            let backed_up = (before, SystemTime::now());
             let scratch_root = root.join("scratch");
             mkdir(&scratch_root).unwrap();
-            let t = std::time::Instant::now();
             let engine = RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap();
-            eprintln!("fixture: open and index took {:?}", t.elapsed());
-            Fixture { _dir: dir, repo, source, big, engine, scratch_root }
+            Fixture { _dir: dir, repo, source, big, engine, scratch_root, backed_up }
         })
     }
 
@@ -738,8 +738,9 @@ mod tests {
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].paths, vec![f.source.to_str().unwrap().to_owned()]);
         assert_eq!(snapshots[0].id.len(), 64);
-        let age = SystemTime::now().duration_since(snapshots[0].time).unwrap();
-        assert!(age < std::time::Duration::from_secs(600), "{age:?}");
+        // the time of the backup, however long ago another test made the fixture
+        let (before, after) = f.backed_up;
+        assert!((before..=after).contains(&snapshots[0].time), "{:?} not in {before:?}..{after:?}", snapshots[0].time);
     }
 
     #[test]

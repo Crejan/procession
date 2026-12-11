@@ -223,10 +223,10 @@ mod tests {
     fn a_command_that_does_not_end_in_its_time_is_killed_and_is_a_failure() {
         let dir = tempfile::tempdir().expect("dir");
         let slow = dir.path().join("slow");
-        stand_in::write(&slow, "#!/bin/sh\nexec sleep 30\n", 0o755);
-        let started = Instant::now();
-        let ended = run(&slow, &[], Duration::from_millis(200));
-        assert!(ended.is_err() && started.elapsed() < Duration::from_secs(10));
+        stand_in::write(&slow, "#!/bin/sh\nexec tail -f /dev/null\n", 0o755);
+        // It never ends by itself, so no length of limit is raced: with none at all it is killed at the first look.
+        let Err(failed) = run(&slow, &[], Duration::ZERO) else { panic!("a command that never ends has ended") };
+        assert!(failed.detail.contains("did not end within"), "{}", failed.detail);
     }
 
     #[test]
@@ -235,7 +235,7 @@ mod tests {
         let report = dir.path().join("report");
         let leak = Leak::new();
         let script = leak.script(&report);
-        let ended = run(Path::new("/bin/sh"), &[OsStr::new("-c"), script.as_ref()], Duration::from_secs(20));
+        let ended = run(Path::new("/bin/sh"), &[OsStr::new("-c"), script.as_ref()], crate::guard::HANG_GUARD);
         assert!(ended.expect("ran").success);
         assert_free(&report, "a snapshot tool");
     }

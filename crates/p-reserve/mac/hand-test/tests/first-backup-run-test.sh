@@ -20,6 +20,10 @@ unset CDPATH SSH_CONNECTION SSH_TTY
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
 SHELL_UNDER_TEST=${FIRST_TEST_SH:-sh}
+# The hang guard, in seconds: the one ceiling on a wait for what a stand-in or the script does. It only turns a wait that
+# would never end into a failure.
+HANG_GUARD=120
+export HANG_GUARD
 . "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
 T=$(mktemp -d /tmp/first-backup-test.XXXXXX) || exit 2
 DAEMON=''
@@ -58,6 +62,15 @@ echo "preserve $*" >> "$CALLS"
 # At every call, while the run's own files are still there: is the password in one of them?
 ! grep -rq "$SECRET" "$HOME" "$TMPDIR" 2> /dev/null || : > "$T/leaked"
 if [ -f "$T/kill-at" ] && [ "$(cat "$T/kill-at")" = "$1" ]; then rm "$T/kill-at"; kill -KILL "$PPID"; exit 9; fi
+# With "$T/app-signal", that signal reaches the script as it asks for the snapshots with the app open and noted: only
+# what it noted is ended when it is interrupted. The script waits for this answer, so the signal comes at this place.
+if [ "$1" = snapshots ] && [ -e "$T/app-signal" ] && grep -q "/preserve-app\$" "$HOME/procession-archives/hand-checks/first-backup.state/pids" 2> /dev/null; then
+  signal=$(cat "$T/app-signal")
+  rm "$T/app-signal"
+  # The script's shell alone, the oldest of that command line: a signal to its group would end the app too, and show
+  # nothing.
+  pkill -"$signal" -o -f "^$SHELL_UNDER_TEST $T/repo/crates/p-reserve/mac/hand-test/first-backup-run.sh"
+fi
 case "$1" in
   catalog) exit 0 ;;
   target-from-site)
@@ -152,36 +165,31 @@ fi
 STUB
 for tool in security tmutil sw_vers nc ssh; do printf '#!/bin/sh\nexit 0\n' > "$STUBS/$tool"; done
 # preserve's app as installed. It makes the password where there is none, as the person's press would, and with
-# "$T/app-restores" writes the file a restore would. With "$T/app-signal" it sends that signal to the script and stays.
+# "$T/app-restores" writes the file a restore would; then it says that it has done both, and stays.
 mkdir -p "$SYS/Applications/preserve.app/Contents/MacOS"
 stub "$SYS/Applications/preserve.app/Contents/MacOS/preserve-app" <<'STUB'
 #!/bin/sh
 state="$HOME/Library/Application Support/p-reserve"
 [ -e "$state/repository-password" ] || : > "$state/repository-password"
-if [ -e "$T/app-restores" ]; then cp "$HOME/preserve-hand-test-source/keep.txt" "$HOME/preserve-app-restored.txt"; fi
-if [ -e "$T/app-signal" ]; then
-  # Once the script has noted the app's pid: only what it noted is ended when it is interrupted.
-  n=0
-  until grep -q "^$$ " "$HOME/procession-archives/hand-checks/first-backup.state/pids" 2> /dev/null || [ "$n" -ge 600 ]; do
-    sleep 0.1; n=$((n + 1))
-  done
-  # And a moment more, in which the script comes to the wait for what the person's press does.
-  sleep 1
-  # The script's shell alone: a signal to its group would end the app too, and show nothing.
-  pkill -"$(cat "$T/app-signal")" -f "^$SHELL_UNDER_TEST $T/repo/crates/p-reserve/mac/hand-test/first-backup-run.sh"
+if [ -e "$T/app-restores" ]; then
+  # whole, or not there
+  cp "$HOME/preserve-hand-test-source/keep.txt" "$HOME/preserve-app-restored.part"
+  mv "$HOME/preserve-app-restored.part" "$HOME/preserve-app-restored.txt"
 fi
-n=0
-while [ "$n" -lt 120 ]; do sleep 1; n=$((n + 1)); done
+: > "$T/app-ready.$$"
+# Until the test is over and its directory gone: it ends by no time of its own.
+while [ -d "$T" ]; do sleep 1; done
 STUB
 stub "$STUBS/open" <<'STUB'
 #!/bin/sh
 echo "open $*" >> "$CALLS"
 "$2/Contents/MacOS/preserve-app" < /dev/null > /dev/null 2>&1 &
 # Back once the app has done what it does at its start: the script looks for it right after.
+app=$!
 n=0
-while [ "$n" -lt 600 ]; do
-  [ -e "$HOME/Library/Application Support/p-reserve/repository-password" ] &&
-    { [ ! -e "$T/app-restores" ] || [ -s "$HOME/preserve-app-restored.txt" ]; } && break
+until [ -e "$T/app-ready.$app" ]; do
+  kill -0 "$app" 2> /dev/null || { echo "the app ended at its start" >&2; exit 1; }
+  [ "$n" -lt $((10 * HANG_GUARD)) ] || { echo "the app never did what it does at its start" >&2; exit 1; }
   sleep 0.1; n=$((n + 1))
 done
 STUB
@@ -205,9 +213,10 @@ chmod 755 "$STUBS"/*
 # A daemon that answers on preserve's socket so that the script goes on; what it answers means nothing.
 cat > "$T/daemon.pl" <<'DAEMON'
 use strict; use warnings; use IO::Socket::UNIX; use JSON::PP;
-$SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE"; alarm 900;
+$SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE"; alarm 10 * $ENV{HANG_GUARD};
 my ($path, $config) = @ARGV;
 my $server = IO::Socket::UNIX->new(Local => $path, Listen => 8) or die "$!\n";
+$| = 1; print "listening\n";
 my $json = JSON::PP->new->canonical;
 while (my $c = $server->accept) {
   if (open my $f, "<", $config) { local $/; my $text = <$f>; if ($text =~ /^\[\[target\]\]|^\[source\.dump\]/m) { close $c; next } }
@@ -225,6 +234,11 @@ while (my $c = $server->accept) {
 DAEMON
 perl "$T/daemon.pl" "$PSTATE/p-reserve.sock" "$PSTATE/p-reserve.toml" > "$T/daemon.log" 2>&1 &
 DAEMON=$!
+n=0
+until grep -qx listening "$T/daemon.log" 2> /dev/null; do
+  kill -0 "$DAEMON" 2> /dev/null && [ "$n" -lt $((10 * HANG_GUARD)) ] || { echo "STOP: the stand-in daemon does not listen" >&2; cat "$T/daemon.log" >&2; exit 2; }
+  sleep 0.1; n=$((n + 1))
+done
 
 seed() {
   rm -rf "${RECORDS:?}" "${T:?}/snaps" "${T:?}/loaded" "${T:?}/snapshots" "${T:?}/count" "${T:?}/kill-at" "${T:?}/leaked"
@@ -241,7 +255,7 @@ seed() {
 script() {
   ( ulimit -t 120; ulimit -f 40000
     PATH=$STUBS:$PATH FIRST_ROOT=$SYS FIRST_TTY=$T/answers FIRST_SHOWN=$T/shown HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 APP_WAIT=2 \
-      time_limit 300 $SHELL_UNDER_TEST "$REPO/crates/p-reserve/mac/hand-test/first-backup-run.sh" "$@" > "$T/out" 2>&1 )
+      time_limit "$HANG_GUARD" $SHELL_UNDER_TEST "$REPO/crates/p-reserve/mac/hand-test/first-backup-run.sh" "$@" > "$T/out" 2>&1 )
 }
 of_mine() { script --any-os --team ABCDE12345 --identity 0000000000000000000000000000000000000000 --target-dir "$T/target" "$@"; }
 record() { ls "$RECORDS"/first-backup-*.log | tail -n 1; }
@@ -266,7 +280,7 @@ no_password_written() { [ ! -e "$T/leaked" ] && ! grep -rq "$SECRET" "$HOME" "$T
 no_app() {
   gone=0
   while pgrep -f "$SYS/Applications/preserve.app/Contents/MacOS/preserve-app" > /dev/null 2>&1; do
-    [ "$gone" -lt 600 ] || return 1
+    [ "$gone" -lt $((10 * HANG_GUARD)) ] || return 1
     sleep 0.1; gone=$((gone + 1))
   done
 }
@@ -300,7 +314,7 @@ of_mine --only app
 check "a file of that name that was there is refused and stays" \
   'grep -q "preserve-app-restored.txt is there" "$T/out" && [ "$(cat "$HOME/preserve-app-restored.txt")" = mine ]'
 rm "$HOME/preserve-app-restored.txt"
-# The signal comes while the script waits for what the person's press does, with the app open.
+# The signal comes with the app open.
 seed
 echo TERM > "$T/app-signal"
 of_mine --only app
