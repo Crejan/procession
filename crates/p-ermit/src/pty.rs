@@ -683,7 +683,6 @@ mod tests {
         status.code().or_else(|| status.signal().map(|s| 128 + s))
     }
 
-
     fn sh(script: &str) -> Options {
         Options::new("/bin/sh").arg("-c").arg(script)
     }
@@ -806,8 +805,7 @@ mod tests {
         }
         // The second process of the group never ends by itself, and ignores the SIGHUP of its terminal's end: only the
         // signal to the group ends it. Both hold the write end of the pipe.
-        let mut s =
-            Session::spawn(sh("trap '' HUP; tail -f /dev/null & echo ready; wait").stdout_pipe()).unwrap();
+        let mut s = Session::spawn(sh("trap '' HUP; tail -f /dev/null & echo ready; wait").stdout_pipe()).unwrap();
         let pid = libc::pid_t::try_from(s.pid()).unwrap();
         let mut out = BufReader::new(s.take_stdout().unwrap());
         let mut line = String::new();
