@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{Recorder, settings};
+use common::{HANG_GUARD, Recorder, settings, until};
 use p_roc::Root;
 use p_usher::accounts::SystemAccounts;
 use p_usher::decide::Exemptions;
@@ -58,20 +58,15 @@ fn fifo_thread_on_housekeeping_cpu_is_moved() {
     let housekeeping_cpu = online.first().unwrap();
     let allowed_cpu = online.iter().last().unwrap();
 
-    // A FIFO thread that sleeps in its loop, pinned to H.
-    let stop = Arc::new(AtomicBool::new(false));
+    // A FIFO thread that blocks, pinned to H, until the test lets it go.
+    let (stop, stopped) = mpsc::channel::<()>();
     let (tx, rx) = mpsc::channel();
-    let worker = {
-        let stop = Arc::clone(&stop);
-        thread::spawn(move || {
-            sys::set_affinity(0, &one(housekeeping_cpu)).unwrap();
-            sys::set_fifo(0, 1).unwrap();
-            tx.send(sys::gettid()).unwrap();
-            while !stop.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(5));
-            }
-        })
-    };
+    let worker = thread::spawn(move || {
+        sys::set_affinity(0, &one(housekeeping_cpu)).unwrap();
+        sys::set_fifo(0, 1).unwrap();
+        tx.send(sys::gettid()).unwrap();
+        let _ = stopped.recv();
+    });
     let tid = rx.recv().unwrap();
     let tgid = std::process::id() as i32;
     let t = procfs.read_thread(tgid, tid).unwrap().expect("thread is SCHED_FIFO");
@@ -97,8 +92,8 @@ fn fifo_thread_on_housekeeping_cpu_is_moved() {
     // Only our own thread: never touch other RT threads on the test host.
     let events = engine.process(vec![t]);
 
-    stop.store(true, Ordering::Relaxed);
     let after = sys::get_affinity(tid);
+    drop(stop);
     worker.join().unwrap();
 
     assert_eq!(events.len(), 1);
@@ -160,8 +155,8 @@ fn a_starved_canary_gets_its_fifo_hog_demoted() {
             sys::set_affinity(0, &one(starved)).unwrap();
             sys::set_fifo(0, 1).unwrap();
             tx.send(sys::gettid()).unwrap();
-            // Busy, and bounded: it ends after 15 s whatever happens.
-            let deadline = Instant::now() + Duration::from_secs(15);
+            // Busy, and bounded by the hang guard: a failed test must not leave a FIFO thread spinning.
+            let deadline = Instant::now() + HANG_GUARD;
             while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
                 std::hint::spin_loop();
             }
@@ -171,12 +166,9 @@ fn a_starved_canary_gets_its_fifo_hog_demoted() {
 
     let own = std::process::id() as i32;
     let (root, none, all) = (Root::system(), CpuSet::new(), online.clone());
-    let mut events = Vec::new();
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(10)
-        && !events.iter().any(|e: &WatchdogEvent| e.kind == WatchdogKind::Demoted)
-    {
-        thread::sleep(Duration::from_millis(100));
+    let mut events: Vec<WatchdogEvent> = Vec::new();
+    // The canary and the hog run on the kernel's own time, which no test can move: the demotion is waited for.
+    until("a demotion of the thread that starves the canary", || {
         let threads = sample(&root).into_iter().filter(|t| t.tgid == own).collect();
         events.extend(sentinel.check(Check {
             now: Instant::now(),
@@ -186,7 +178,8 @@ fn a_starved_canary_gets_its_fifo_hog_demoted() {
             stamps: &canaries.stamps(),
             threads,
         }));
-    }
+        events.iter().any(|e| e.kind == WatchdogKind::Demoted).then_some(())
+    });
     let policy = std::fs::read_to_string(format!("/proc/self/task/{hog_tid}/stat"))
         .ok()
         .and_then(|s| p_roc::task::parse_stat(&s).ok())
@@ -197,7 +190,7 @@ fn a_starved_canary_gets_its_fifo_hog_demoted() {
 
     // A starvation, then the demotion. Not necessarily the first two events: a kernel that gives the canary a slice
     // between the two thresholds ends one episode and begins another.
-    let demoted = events.iter().position(|e| e.kind == WatchdogKind::Demoted).expect("a demotion");
+    let demoted = events.iter().position(|e| e.kind == WatchdogKind::Demoted).unwrap();
     assert!(events[..demoted].iter().any(|e| e.kind == WatchdogKind::Starvation), "{events:#?}");
     assert_eq!(events[demoted].subject().map(|o| o.tid), Some(hog_tid), "{events:#?}");
     assert_eq!(policy, Some(Policy::Other));

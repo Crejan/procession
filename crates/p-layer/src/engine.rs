@@ -73,6 +73,9 @@ pub struct Engine<A> {
     root: Root,
     usher_config: PathBuf,
     record: Mutex<HashMap<u32, VecDeque<Act>>>,
+    /// Told when a caller finds the lock held, before it waits for it.
+    #[cfg(test)]
+    contended: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// How a request ended, before it is put into a reply and a line.
@@ -92,6 +95,8 @@ impl<A: Accounts> Engine<A> {
             root,
             usher_config: usher_config.into(),
             record: Mutex::default(),
+            #[cfg(test)]
+            contended: None,
         }
     }
 
@@ -133,6 +138,10 @@ impl<A: Accounts> Engine<A> {
 
     // A panic under the lock cannot leave the record half-written: a push is the only write.
     fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<u32, VecDeque<Act>>> {
+        #[cfg(test)]
+        if let (Err(std::sync::TryLockError::WouldBlock), Some(tell)) = (self.record.try_lock(), &self.contended) {
+            tell();
+        }
         self.record.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -262,8 +271,7 @@ fn fields(request: &Request, uid: Option<u32>, result: &str, effective: Option<&
 mod tests {
     use std::fs;
     use std::io;
-    use std::sync::{Arc, Barrier};
-    use std::time::Duration;
+    use std::sync::{Arc, mpsc};
 
     use axum::http::StatusCode;
     use p_ermit::peer::Account;
@@ -272,6 +280,7 @@ mod tests {
     use serde_json::{Value as Json, json};
 
     use super::*;
+    use crate::guard::HANG_GUARD;
     use crate::person::Unanswered;
 
     const ME: u32 = 1000;
@@ -554,14 +563,14 @@ mod tests {
         assert!(k.log.is_empty());
     }
 
-    /// [`FakeKnobs`] shared between threads, with a pause after each read of a value: the window between an act's
-    /// check of the live value and its write.
-    struct Slow(Arc<Mutex<FakeKnobs>>);
+    /// [`FakeKnobs`] shared between threads, with a step of the test's own after each read of a value: the window
+    /// between an act's check of the live value and its write.
+    struct Held<F>(Arc<Mutex<FakeKnobs>>, F);
 
-    impl Slow {
-        fn read<T>(&self, f: impl FnOnce(&mut FakeKnobs) -> io::Result<T>) -> io::Result<T> {
+    impl<F: FnMut()> Held<F> {
+        fn read<T>(&mut self, f: impl FnOnce(&mut FakeKnobs) -> io::Result<T>) -> io::Result<T> {
             let v = f(&mut self.0.lock().unwrap());
-            std::thread::sleep(Duration::from_millis(50));
+            (self.1)();
             v
         }
 
@@ -570,7 +579,7 @@ mod tests {
         }
     }
 
-    impl Knobs for Slow {
+    impl<F: FnMut()> Knobs for Held<F> {
         fn affinity(&mut self, tid: i32) -> io::Result<CpuSet> {
             self.read(|k| k.affinity(tid))
         }
@@ -607,21 +616,39 @@ mod tests {
     fn two_acts_on_the_same_thread_do_not_interleave() {
         let t = mine();
         let h = Host::with(&t);
-        let engine = h.engine();
+        let mut engine = h.engine();
         let shared = Arc::new(Mutex::new(knobs_of(&t)));
-        let start = Barrier::new(2);
+        // What the second act does while the first stands between its read and its write: it either waits for the
+        // lock or reads the value itself.
+        let (tell, heard) = mpsc::channel();
+        let blocked = tell.clone();
+        engine.contended = Some(Box::new(move || {
+            let _ = blocked.send("waits for the lock");
+        }));
+        let (go, went) = mpsc::channel();
         let mut statuses: Vec<StatusCode> = std::thread::scope(|s| {
-            let acts: Vec<_> = (0..2)
-                .map(|_| {
-                    let mut k = Slow(Arc::clone(&shared));
-                    let (engine, start) = (&engine, &start);
-                    s.spawn(move || {
-                        start.wait();
-                        engine.act(&nice(0, 5), &mut k, &mut |_: &str| {}).status
-                    })
-                })
-                .collect();
-            acts.into_iter().map(|a| a.join().unwrap()).collect()
+            let engine = &engine;
+            let first = {
+                let shared = Arc::clone(&shared);
+                let mut held = false;
+                let step = move || {
+                    if !std::mem::replace(&mut held, true) {
+                        go.send(()).unwrap();
+                        let second = heard.recv_timeout(HANG_GUARD).expect("the second act neither waits nor reads");
+                        assert_eq!(second, "waits for the lock");
+                    }
+                };
+                s.spawn(move || engine.act(&nice(0, 5), &mut Held(shared, step), &mut |_: &str| {}).status)
+            };
+            let shared = Arc::clone(&shared);
+            let second = s.spawn(move || {
+                went.recv().unwrap();
+                let read = move || {
+                    let _ = tell.send("reads");
+                };
+                engine.act(&nice(0, 5), &mut Held(shared, read), &mut |_: &str| {}).status
+            });
+            [first, second].into_iter().map(|a| a.join().unwrap()).collect()
         });
         statuses.sort();
         // Interleaved, both would read 0 before either wrote, and both would be done.

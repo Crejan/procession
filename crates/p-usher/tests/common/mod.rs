@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use p_usher::accounts::StaticAccounts;
 use p_usher::decide::Exemptions;
@@ -11,6 +11,24 @@ use p_usher::engine::{AffinitySetter, Env, NotifySwitches, SetError, Settings};
 use p_usher::procfs::ProcFs;
 use p_usher::throttle::FakeClock;
 use p_usher::{CpuSet, Event, Intervention, Mode, Notifier, WatchdogEvent};
+
+/// This crate's hang guard: the one ceiling on a wait for what must come. It only turns a wait that never ends into a
+/// failure that names what was waited for.
+pub const HANG_GUARD: Duration = Duration::from_secs(120);
+
+/// Looks until `ready` gives something. Where no event reaches the test (the kernel's own state, say), it looks again
+/// after a pause; the pause and the guard decide no verdict.
+#[track_caller]
+pub fn until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        assert!(started.elapsed() < HANG_GUARD, "never came, in {HANG_GUARD:?}: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
 pub fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")

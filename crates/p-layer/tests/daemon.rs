@@ -4,6 +4,10 @@
 
 mod socket_dir;
 
+#[path = "../src/guard.rs"]
+mod guard;
+
+use guard::HANG_GUARD;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -25,6 +29,7 @@ use p_layer::view::{Sampled, Sampler, ThreadFilter};
 use p_layer::ws::page_url;
 use p_roc::Root;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
@@ -205,7 +210,7 @@ impl World {
     async fn answer(&self, method: &str, path: &str, origin: Option<&str>) -> (StatusCode, HeaderMap, String) {
         let stream = UnixStream::connect(&self.sock).await.unwrap();
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
-        tokio::spawn(conn);
+        let conn = tokio::spawn(conn.without_shutdown());
         let mut req = Request::builder().method(method).uri(path).header("host", "localhost:8080");
         if let Some(origin) = origin {
             req = req.header("origin", origin);
@@ -213,6 +218,8 @@ impl World {
         let resp = sender.send_request(req.body(Empty::<Bytes>::new()).unwrap()).await.unwrap();
         let (status, headers) = (resp.status(), resp.headers().clone());
         let body = resp.into_body().collect().await.unwrap().to_bytes();
+        drop(sender);
+        gone(conn.await.unwrap().unwrap().io.into_inner()).await;
         (status, headers, String::from_utf8(body.to_vec()).unwrap())
     }
 
@@ -221,7 +228,7 @@ impl World {
     async fn send(&self, method: &str, path: &str, headers: &[(&str, &[u8])]) -> (StatusCode, HeaderMap, Value) {
         let stream = UnixStream::connect(&self.sock).await.unwrap();
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
-        tokio::spawn(conn);
+        let conn = tokio::spawn(conn.without_shutdown());
         let mut req = Request::builder().method(method).uri(path);
         for (name, value) in headers {
             req = req.header(*name, *value);
@@ -235,10 +242,12 @@ impl World {
         }
         let resp = sender.send_request(req.body(Empty::<Bytes>::new()).unwrap()).await.unwrap();
         let (status, headers) = (resp.status(), resp.headers().clone());
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        drop(sender);
+        gone(conn.await.unwrap().unwrap().io.into_inner()).await;
         if status.is_success() || status == StatusCode::SWITCHING_PROTOCOLS {
             return (status, headers, Value::Null);
         }
-        let body = resp.into_body().collect().await.unwrap().to_bytes();
         assert_clean_in(path, std::str::from_utf8(&body).unwrap());
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["schema_version"], 1, "{path}: {v}");
@@ -281,13 +290,28 @@ impl World {
         if let Some(origin) = origin {
             req.headers_mut().insert("origin", origin.parse().unwrap());
         }
-        let stream = UnixStream::connect(&self.sock).await.unwrap();
-        match tokio_tungstenite::client_async(req, stream).await {
+        let stream = std::os::unix::net::UnixStream::connect(&self.sock).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let kept = UnixStream::from_std(stream.try_clone().unwrap()).unwrap();
+        match tokio_tungstenite::client_async(req, UnixStream::from_std(stream).unwrap()).await {
             Ok((ws, _)) => Ok(ws),
-            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => Err(resp.status()),
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                gone(kept).await;
+                Err(resp.status())
+            }
             Err(e) => panic!("upgrade: {e}"),
         }
     }
+}
+
+/// Ends a connection and waits until the daemon has closed its end. The daemon serves one uid only so many at once,
+/// and a connection it has not let go yet counts against the next.
+async fn gone(mut stream: UnixStream) {
+    // The daemon may have closed first.
+    let _ = stream.shutdown().await;
+    let closed = async { stream.read_to_end(&mut Vec::new()).await };
+    // A reset is a close too.
+    let _ = tokio::time::timeout(HANG_GUARD, closed).await.expect("the daemon closes the connection");
 }
 
 impl Drop for World {
@@ -587,12 +611,15 @@ async fn a_subscription_gets_snapshots_and_only_its_view_is_sampled() {
     assert_eq!(w.state.sampler.samples_taken(Sampled::Host), 0);
     assert_eq!(w.state.sampler.samples_taken(Sampled::Kernel), 0);
 
-    // After the pong that follows an unsubscribe, the socket stays quiet until the next request.
+    // After the pong that follows an unsubscribe, nothing of those topics is sent: two ticks of another topic pass,
+    // and only that one is heard.
     say(&mut ws, json!({ "v": 1, "type": "unsubscribe", "data": { "topics": topics } })).await;
     say(&mut ws, json!({ "v": 1, "type": "ping", "id": "p2" })).await;
     while hear(&mut ws).await.1["type"] != "pong" {}
-    say(&mut ws, json!({ "v": 1, "type": "ping", "id": "p3" })).await;
-    assert_eq!(hear(&mut ws).await.1["id"], "p3");
+    say(&mut ws, json!({ "v": 1, "type": "subscribe", "data": { "topics": ["host"], "format": "json" } })).await;
+    for _tick in 0..2 {
+        assert_eq!(hear(&mut ws).await.1["topic"], "host");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -835,11 +862,12 @@ async fn a_part_that_cannot_be_read_says_so_in_its_place_until_it_can() {
     let mut ws = w.page("irqs").await;
     let part = hear_text(&mut ws).await;
     assert!(part.starts_with(&marked("irqs-live")) && part.contains("Not readable: "), "{part}");
-    put(&w.proc().join("interrupts"), &interrupts(5000));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !hear_text(&mut ws).await.contains("IR-PCI-MSIX") {
-        assert!(Instant::now() < deadline, "the part does not come back");
-    }
+    // Whole at once: the daemon, which reads at its own pace, never meets it half written.
+    let next = w.proc().join("interrupts.next");
+    put(&next, &interrupts(5000));
+    fs::rename(&next, w.proc().join("interrupts")).unwrap();
+    let back = async { while !hear_text(&mut ws).await.contains("IR-PCI-MSIX") {} };
+    tokio::time::timeout(HANG_GUARD, back).await.expect("the part comes back");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -914,14 +942,13 @@ async fn a_uid_over_its_connection_cap_is_dropped_until_one_of_its_connections_c
     }
     assert!(session().await.is_none(), "a session over the cap of its uid is dropped");
     held.pop().unwrap().close(None).await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Some(_ws) = session().await {
-            break;
+    // The daemon says nothing when it has let a connection go: the next one is tried until it is served.
+    let served = async {
+        while session().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(Instant::now() < deadline, "a session is served again after one of the uid's closed");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    };
+    tokio::time::timeout(HANG_GUARD, served).await.expect("a session is served again after one of the uid's closed");
 }
 
 #[tokio::test]

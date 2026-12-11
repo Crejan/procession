@@ -6,6 +6,10 @@
 
 mod socket_dir;
 
+#[path = "../src/guard.rs"]
+mod guard;
+
+use guard::HANG_GUARD;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -30,13 +34,15 @@ use serde_json::Value;
 
 const HOST: &str = "player.test";
 
+/// The link's cadence (how often it pings, looks and tries again) and its limits, none of which any test here is
+/// about: each limit is the hang guard.
 const TIMING: Timing = Timing {
     ping: Duration::from_millis(100),
-    silence: Duration::from_secs(60),
+    silence: HANG_GUARD,
     tick: Duration::from_millis(10),
-    io: Duration::from_secs(2),
+    io: HANG_GUARD,
     pause: Duration::from_millis(50),
-    window: Duration::from_millis(400),
+    window: HANG_GUARD,
 };
 
 fn skipped<T>(why: &str) -> Option<T> {
@@ -223,7 +229,9 @@ impl Rig {
         let params: Vec<String> = params.iter().map(ToString::to_string).collect();
         let call = Call::compose(&CallContent {
             id: CallId::parse(&id).unwrap(),
-            deadline: Timestamp::from_unix(self.site.now() + 30).unwrap(),
+            // As far ahead as a call may be: the service's clock stands still, and the daemon is given what is left of
+            // this by the machine's own, which is its full limit here however long the test has run.
+            deadline: Timestamp::from_unix(self.site.now() + p_act::limits::MAX_DEADLINE_AHEAD_SECONDS).unwrap(),
             service: ServiceId { host: HOST.into(), name: SERVICE_NAME.into() },
             action: action.into(),
             params: params.clone(),
@@ -520,15 +528,17 @@ fn a_service_whose_broker_takes_no_entry_serves_all_the_same() {
     let Some(rig) = Rig::new(approving) else { return };
     let Some(_daemon) = daemon(rig.dir.path(), &rig.sock) else { return };
     // A broker that cannot be reached, and one on which the attempt hangs, on the thread `serve` starts.
-    for hang in [Duration::ZERO, Duration::from_secs(600)] {
+    for hangs in [false, true] {
         let (tell, asked) = std::sync::mpsc::channel();
         let connect = move || {
             let _ = tell.send(());
-            std::thread::sleep(hang);
+            while hangs {
+                std::thread::park();
+            }
             Err(std::io::ErrorKind::ConnectionRefused.into())
         };
         sender(&rig.settings, connect).start().unwrap();
-        asked.recv_timeout(Duration::from_secs(30)).expect("the entry was tried");
+        asked.recv_timeout(HANG_GUARD).expect("the entry was tried");
         let (outcome, line) = rig.call("player host", &[]);
         assert_eq!(record(&outcome)["schema_version"], 1, "{line}");
     }

@@ -6,9 +6,11 @@ mod common;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{FakeSetter, Recorder, clock, cpus, env, fixture_procfs, settings};
+use p_usher::throttle::Clock;
 use p_roc::change::Change;
 use p_roc::task::{PF_KTHREAD, Sample, Stat};
 use p_usher::accounts::StaticAccounts;
@@ -126,7 +128,7 @@ struct Sim {
 
 impl Sim {
     fn new(s: WatchdogSettings, canaries: &str, threads: Vec<T>, actuator: &FakeActuator) -> Self {
-        let now = Instant::now();
+        let now = base();
         let sentinel = sentinel(s, &threads, actuator);
         Self {
             sentinel,
@@ -171,12 +173,18 @@ fn demote(tid: i32, prio: u8) -> Change {
     Change::SetPolicy { tid, from: (Policy::Fifo, prio), to: (Policy::Other, 0) }
 }
 
+/// One point for every test to count from. Time passes only where a test moves it.
+fn base() -> Instant {
+    static BASE: OnceLock<Instant> = OnceLock::new();
+    *BASE.get_or_init(|| clock().now())
+}
+
 #[derive(Clone, Default)]
 struct FakeCanaries(BTreeMap<u32, Instant>);
 
 impl Canaries for FakeCanaries {
     fn start(&mut self, cpu: u32) -> anyhow::Result<()> {
-        self.0.insert(cpu, Instant::now());
+        self.0.insert(cpu, base());
         Ok(())
     }
 
@@ -364,7 +372,7 @@ fn canary_start_and_stop_change_the_watched_set_and_a_restart_returns_to_canary_
     let cfg = Config::parse("[watchdog]\nenabled = true\n").unwrap();
     let c = host_cpus();
     let mut w = watchdog_from(&cfg);
-    w.check(Instant::now(), SystemTime::now(), &c, vec![]);
+    w.check(base(), SystemTime::UNIX_EPOCH, &c, vec![]);
     let r = w.command(&Request::Start { cpus: "3".into() }, 1000, &c);
     assert!(r.ok);
     assert_eq!((r.watched.as_str(), r.running.as_str()), ("0-1,3", "0-1,3"));

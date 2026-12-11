@@ -7,6 +7,8 @@ pub mod authz;
 pub mod client;
 pub mod config;
 pub mod engine;
+#[cfg(test)]
+mod guard;
 pub mod person;
 pub mod server;
 #[cfg(feature = "service")]

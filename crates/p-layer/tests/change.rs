@@ -4,6 +4,10 @@
 
 mod socket_dir;
 
+#[path = "../src/guard.rs"]
+mod guard;
+
+use guard::HANG_GUARD;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -126,7 +130,7 @@ async fn another_account_is_dropped_without_a_word() {
     let mut stream = UnixStream::connect(&path).await.unwrap();
     let _ = stream.write_all(b"GET /api/host HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await;
     let mut answer = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await;
+    let read = tokio::time::timeout(HANG_GUARD, stream.read_to_end(&mut answer)).await;
     assert!(read.is_ok(), "the connection was neither answered nor closed");
     assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
 }
@@ -136,7 +140,7 @@ async fn exchange(path: &Path, request: &[u8]) -> (u16, serde_json::Value) {
     let mut stream = UnixStream::connect(path).await.unwrap();
     stream.write_all(request).await.unwrap();
     let mut answer = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await.unwrap().unwrap();
+    tokio::time::timeout(HANG_GUARD, stream.read_to_end(&mut answer)).await.expect("the answer and the close").unwrap();
     let text = String::from_utf8(answer).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or_else(|| panic!("no head: {text}"));
     let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("no status: {head}"));
