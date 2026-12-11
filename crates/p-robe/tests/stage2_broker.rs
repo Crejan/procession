@@ -29,6 +29,7 @@ use p_act::pact::Settings;
 use p_act::pact::mcp::call_once;
 use p_act::sign::{PublicKey, Signer};
 use p_age::testing::{PersonSpec, SiteBuilder, TestPki, write_certificate};
+use p_ermit::testing::HeldPort;
 use p_robe::config::Form;
 use p_robe::pledge::PledgeLink;
 use p_robe::runner::InProcess;
@@ -108,6 +109,8 @@ struct Site {
     _page: Page,
     runtime: Option<tokio::runtime::Runtime>,
     dir: scratch::Scratch,
+    /// The broker's port and the service's: this run's until the programs are gone.
+    _ports: [HeldPort; 2],
     /// The broker's log.
     page_log: PathBuf,
     /// The service's log.
@@ -127,7 +130,8 @@ impl Drop for Site {
 /// `None`, with SKIPPED said, where no TCP port can be bound.
 fn site(name: &str) -> Option<Site> {
     check_build();
-    let [broker_port, probe_port] = free_ports()?;
+    let ports: [HeldPort; 2] = held_ports()?;
+    let (broker_port, probe_port) = (ports[0].port(), ports[1].port());
     let dir = dir_for(name);
     let path = |name: &str| dir.join(name);
     let quiet_keygen =
@@ -244,7 +248,7 @@ fn site(name: &str) -> Option<Site> {
         panic!("the service's listener did not start: {:?}", runtime.block_on(server));
     }
 
-    Some(Site { pledge, _page: page, runtime: Some(runtime), dir, page_log, log, audit })
+    Some(Site { pledge, _page: page, runtime: Some(runtime), dir, _ports: ports, page_log, log, audit })
 }
 
 #[test]

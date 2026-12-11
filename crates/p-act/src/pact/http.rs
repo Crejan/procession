@@ -353,6 +353,7 @@ impl Transport for HttpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p_ermit::testing::RefusingPort;
     use serde_json::json;
     use std::io::{Cursor, Write};
     use std::net::{TcpListener, TcpStream};
@@ -838,23 +839,19 @@ mod tests {
 
     #[test]
     fn nothing_listening_means_not_reached() {
-        let listener = match TcpListener::bind("127.0.0.1:0") {
-            Ok(l) => l,
+        // The port is the test's until it ends: nobody else can come to listen there.
+        let nobody = match RefusingPort::new() {
+            Ok(port) => port,
             Err(e) => {
                 cannot_bind(&e);
                 return;
             }
         };
-        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        drop(listener);
-        assert!(matches!(
-            quick().post(&service(&url), &request(), &CancelToken::default()),
-            Err(TransportError::NotReached(_))
-        ));
-        assert!(matches!(
-            quick().post(&service("ftp://127.0.0.1/"), &request(), &CancelToken::default()),
-            Err(TransportError::NotSent(_))
-        ));
+        let url = format!("http://127.0.0.1:{}/mcp", nobody.port());
+        let r = quick().post(&service(&url), &request(), &CancelToken::default());
+        assert!(matches!(r, Err(TransportError::NotReached(_))), "{r:?}");
+        let r = quick().post(&service("ftp://127.0.0.1/"), &request(), &CancelToken::default());
+        assert!(matches!(r, Err(TransportError::NotSent(_))), "{r:?}");
     }
 
     #[test]
@@ -1278,7 +1275,7 @@ mod tests {
             /// Nobody listens: the kernel refuses the connection.
             fn take_down(&self) {
                 let dir = socket_dir();
-                drop(std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap());
+                p_ermit::testing::dead_socket(&dir.path().join("s")).unwrap();
                 *self.0.lock().unwrap() =
                     Dial(Arc::new(move || std::os::unix::net::UnixStream::connect(dir.path().join("s"))));
             }

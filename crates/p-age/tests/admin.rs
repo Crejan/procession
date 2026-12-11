@@ -371,16 +371,8 @@ async fn a_stale_socket_is_replaced_and_one_that_answers_is_not() {
     let dir = w.keys.dir.path();
     let path = p_age::admin::socket_path(dir);
     // left behind by a broker that died: nothing answers, so it is removed
-    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    p_ermit::testing::dead_socket(&path).unwrap();
     assert!(path.exists());
-    // (A test that runs `page` in another thread can fork while the old listener is still open and leave a copy of
-    // it in the child until it runs its program, which makes the socket answer; that is the test's race, not the
-    // broker's: wait until the socket refuses. No later fork can have a copy.)
-    until("the dead socket to refuse a connection", async || {
-        let tried = std::os::unix::net::UnixStream::connect(&path);
-        tried.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
-    })
-    .await;
     let listener = p_age::admin::bind(dir).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     tokio::spawn(p_age::admin::serve(listener, std::sync::Arc::clone(&w.broker)));

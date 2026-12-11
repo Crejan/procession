@@ -294,11 +294,9 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let url = format!("rest:http://127.0.0.1:{port}/repo");
         assert_eq!(reachable(&url, None), Some(true));
-        // A port that takes no connection: the near end of one, which listens nowhere and is the test's while it lives.
-        // A listener that was just closed could still be held by a command another test is starting.
-        let near = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let closed = near.local_addr().unwrap().port();
-        assert_eq!(reachable(&format!("rest:http://127.0.0.1:{closed}/repo"), None), Some(false));
+        let nobody = p_ermit::testing::RefusingPort::new().unwrap();
+        let closed = format!("rest:http://127.0.0.1:{}/repo", nobody.port());
+        assert_eq!(reachable(&closed, None), Some(false));
     }
 
     #[test]

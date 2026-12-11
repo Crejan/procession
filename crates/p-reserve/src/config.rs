@@ -687,6 +687,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use p_ermit::settings::SettingsError;
+    use p_ermit::testing::RefusingPort;
 
     use super::*;
     use crate::site::model::{Model, answer};
@@ -939,7 +940,8 @@ mod tests {
             format!("[schedule]\nreachable = true\n[[pair]]\nsource = \"a\"\ntarget = \"t\"\n{target}{}", sftp(port));
         let config = load(&text).unwrap().unwrap();
         assert_eq!(config.target("t").unwrap().reachable(), Some(true));
-        let (closed, _held) = closed_port(&listener);
+        let nobody = RefusingPort::new().unwrap();
+        let closed = nobody.port();
         let config = load(&text.replace(&format!("port = {port}\n"), &format!("port = {closed}\n"))).unwrap().unwrap();
         assert_eq!(config.target("t").unwrap().reachable(), Some(false));
     }
@@ -1000,14 +1002,6 @@ mod tests {
         assert!(refused.contains("a source is a snapshot"), "{refused}");
     }
 
-    /// A port of this machine that takes no connection while the second value lives: the near end of a connection to
-    /// `listener`, which listens nowhere. A listener that was just closed could still be held by a command another test
-    /// is starting.
-    fn closed_port(listener: &std::net::TcpListener) -> (u16, std::net::TcpStream) {
-        let near = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        (near.local_addr().unwrap().port(), near)
-    }
-
     #[test]
     fn on_a_mac_the_target_gate_asks_the_server_that_pledge_names_now() {
         let dir = tempfile::tempdir().unwrap();
@@ -1017,7 +1011,8 @@ mod tests {
         let mac = pledge.mac(&dir.path().join("state"), Path::new("/run/agent.sock"));
         let config = Config::load(&write(dir.path(), "", 0o600), &mac).unwrap().unwrap();
         assert_eq!(config.reachable("site"), Some(true));
-        let (closed, _held) = closed_port(&listener);
+        let nobody = RefusingPort::new().unwrap();
+        let closed = nobody.port();
         pledge.says(Ok(Answer { port: closed, ..answer() }));
         assert_eq!(config.reachable("site"), Some(false));
         pledge.says(Err(Without::NoBackup));

@@ -586,7 +586,8 @@ fn a_client_that_sends_no_hello_or_no_request_is_closed_within_the_header_window
 
 #[test]
 fn over_real_tcp_a_listener_with_a_pair_serves_tls_to_an_ip_name_and_plain_http_is_not_served() {
-    let Some(port) = free_port() else { return };
+    let Some(held) = held_port() else { return };
+    let port = held.port();
     let authority = Authority::new();
     let files = Files::new(&authority.issue(false));
     let settings =

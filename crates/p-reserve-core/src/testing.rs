@@ -4,12 +4,12 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 
+use p_ermit::testing::HeldPort;
 use rustic_backend::BackendOptions;
 use rustic_core::{
     BackupOptions, ConfigOptions, Credentials, KeyOptions, PathList, Repository, RepositoryOptions, SnapshotOptions,
@@ -47,6 +47,8 @@ pub struct Sshd {
     /// The private key that is authorized.
     pub key: PathBuf,
     pub user: String,
+    /// Its port, which nobody else gets while the server lives.
+    _held: HeldPort,
 }
 
 impl Drop for Sshd {
@@ -85,43 +87,37 @@ impl Sshd {
         let login = login.map_or(String::new(), |d| format!(" -d {}", d.display()));
         let id = Command::new("id").arg("-un").output().expect("id");
         let user = String::from_utf8(id.stdout).expect("user").trim().to_owned();
-        // The port is free when it is chosen and may be taken by the time sshd binds it: sshd then says so and ends,
-        // and another is tried.
-        let mut said = String::new();
-        for _ in 0..5 {
-            let probe = TcpListener::bind("127.0.0.1:0")
-                .map_err(|_| "binding a local TCP port is not allowed here, so no sshd can run".to_owned())?;
-            let port = probe.local_addr().expect("addr").port();
-            drop(probe);
-            fs::write(at("known_hosts"), format!("[127.0.0.1]:{port} {}", host_pub.trim())).expect("known_hosts");
-            fs::write(
-                at("sshd_config"),
-                format!(
-                    "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nUsePAM no\n\
-                     PasswordAuthentication no\nStrictModes no\nSubsystem sftp internal-sftp{login}\nLogLevel INFO\n",
-                    at("host_key").display(),
-                    at("sshd.pid").display(),
-                    at("authorized_keys").display(),
-                ),
-            )
-            .expect("config");
-            let mut daemon = Command::new(sshd)
-                .args(["-D", "-e", "-f"])
-                .arg(at("sshd_config"))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("sshd");
-            let log = daemon.stderr.take().expect("piped");
-            let (known_hosts, key) = (at("known_hosts"), at("user_key"));
-            let server = Sshd { port, daemon, known_hosts, key, user: user.clone() };
-            match listening(log) {
-                Ok(()) => return Ok(server),
-                Err(why) => said = why,
-            }
+        // sshd takes no port 0 and says no port: it is given one that stays this server's while it lives.
+        let held = HeldPort::new()
+            .map_err(|_| "binding a local TCP port is not allowed here, so no sshd can run".to_owned())?;
+        let port = held.port();
+        fs::write(at("known_hosts"), format!("[127.0.0.1]:{port} {}", host_pub.trim())).expect("known_hosts");
+        fs::write(
+            at("sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nUsePAM no\n\
+                 PasswordAuthentication no\nStrictModes no\nSubsystem sftp internal-sftp{login}\nLogLevel INFO\n",
+                at("host_key").display(),
+                at("sshd.pid").display(),
+                at("authorized_keys").display(),
+            ),
+        )
+        .expect("config");
+        let mut daemon = Command::new(sshd)
+            .args(["-D", "-e", "-f"])
+            .arg(at("sshd_config"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("sshd");
+        let log = daemon.stderr.take().expect("piped");
+        let (known_hosts, key) = (at("known_hosts"), at("user_key"));
+        let server = Sshd { port, daemon, known_hosts, key, user, _held: held };
+        if let Err(why) = listening(log) {
+            panic!("sshd did not listen: {why}");
         }
-        panic!("sshd did not listen: {said}");
+        Ok(server)
     }
 }
 

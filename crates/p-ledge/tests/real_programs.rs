@@ -11,7 +11,6 @@ mod common;
 
 use std::fs;
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::net::TcpListener;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -20,6 +19,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use common::{Dir, HANG_GUARD, PLEDGE, Server, ServerOnTerminal, end, finish, guard, pty_usable, run, spawn, text};
+use p_ermit::testing::HeldPort;
 use p_ledge::holder::ChildHolder;
 
 /// A start that fails must show pledge's own words: here a settings file others can write.
@@ -373,12 +373,12 @@ fn skipped(why: &str) {
 /// port and an `sshd` binary; where it cannot, it says so and does nothing.
 #[test]
 fn ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped() {
-    let Ok(probe) = TcpListener::bind("127.0.0.1:0") else {
+    // sshd takes no port 0 and says no port: it is given one that stays this test's until it ends.
+    let Ok(held) = HeldPort::new() else {
         skipped("binding a local TCP port is not allowed here, so no sshd can run");
         return;
     };
-    let port = probe.local_addr().expect("addr").port();
-    drop(probe);
+    let port = held.port();
     let sshd = ["/usr/sbin/sshd", "/usr/bin/sshd"].into_iter().find(|p| Path::new(p).exists());
     let Some(sshd) = sshd else {
         skipped("no sshd found");

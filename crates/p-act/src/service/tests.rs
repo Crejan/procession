@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+#[cfg(feature = "service-http")]
+use p_ermit::testing::HeldPort;
 
 use crate::exchange::{
     Answer, By, ClearancePolicy, LineReader, Message, Outcome as Answered, PledgeReason, Refused, write_message,
@@ -667,21 +669,22 @@ fn hold_port() -> Option<std::net::TcpListener> {
     }
 }
 
-/// A free loopback port for a test that has to give a **port number** to code that binds it itself (the settings refuse port
-/// 0), found by binding and letting it go. Two tests of one process never get the same one: the system may hand a port that
-/// was just let go to the very next `bind(0)`, and two tests that then both bind it fail with "address in use".
+/// A loopback port for a test that has to give a **port number** to code that binds it itself (the settings refuse port
+/// 0): held by the test for as long as the value lives, so nobody else gets it. `None`, with SKIPPED said, where no port
+/// can be bound (strict under `PACT_REQUIRE_TCP=1`).
 #[cfg(feature = "service-http")]
-fn free_port() -> Option<u16> {
-    static HANDED_OUT: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-    for _ in 0..100 {
-        let port = hold_port()?.local_addr().unwrap().port();
-        let mut handed = HANDED_OUT.lock().unwrap();
-        if !handed.contains(&port) {
-            handed.push(port);
-            return Some(port);
+fn held_port() -> Option<HeldPort> {
+    match HeldPort::new() {
+        Ok(port) => Some(port),
+        Err(e) => {
+            assert!(
+                std::env::var_os("PACT_REQUIRE_TCP").is_none_or(|v| v.is_empty() || v == "0"),
+                "PACT_REQUIRE_TCP is set and this environment does not allow binding a TCP port: {e}"
+            );
+            eprintln!("SKIPPED: this environment does not allow binding a TCP port: {e}");
+            None
         }
     }
-    panic!("no free port that this process has not already handed out");
 }
 
 #[cfg(feature = "service-http")]
@@ -690,7 +693,8 @@ fn serve_async_runs_on_the_runtime_it_is_given_and_serves_the_mcp_layer() {
     use crate::service::http::{HttpSettings, serve_async};
     use std::io::{Read, Write};
 
-    let Some(port) = free_port() else { return };
+    let Some(held) = held_port() else { return };
+    let port = held.port();
     let rig = Rig::new(|_| Plan::Close);
     let service = Arc::new(rig.service);
     let settings = HttpSettings::new(&format!("127.0.0.1:{port}")).unwrap();
@@ -699,12 +703,13 @@ fn serve_async_runs_on_the_runtime_it_is_given_and_serves_the_mcp_layer() {
     runtime.block_on(async {
         let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
-            let _ = serve_async(&settings, service, move |address| {
+            serve_async(&settings, service, move |address| {
                 let _ = bound_tx.send(address.to_owned());
             })
-            .await;
+            .await
         });
-        assert_eq!(bound_rx.await.unwrap(), format!("127.0.0.1:{port}"), "announced once it is bound");
+        let Ok(announced) = bound_rx.await else { panic!("nothing was announced: {:?}", task.await) };
+        assert_eq!(announced, format!("127.0.0.1:{port}"), "announced once it is bound");
         let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
         let request = format!(
             "POST /mcp HTTP/1.1\r\nHost: x\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

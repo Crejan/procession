@@ -20,6 +20,7 @@ use p_act::pact::{Service as PactService, Settings};
 use p_act::rating::Rating;
 use p_act::sign::{PublicKey, Signer, sign_request, signature_from_base64};
 use p_act::{Call, Request, Timestamp};
+use p_ermit::testing::HeldPort;
 use p_robe::mcp::{HttpRequest, Mcp};
 use p_robe::runner::InProcess;
 use p_robe::service::{Service, Settings as ServiceSettings};
@@ -237,22 +238,22 @@ pub fn pact_call(bundle: &[u8], tool: &str, arguments: &Value) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&out.stdout)))
 }
 
-/// `N` different loopback ports nobody holds, for programs that bind them themselves (the settings refuse port 0): bound
-/// together and let go. `None`, with SKIPPED said, where no TCP port can be bound; under `PACT_REQUIRE_TCP=1` that fails
-/// instead.
-pub fn free_ports<const N: usize>() -> Option<[u16; N]> {
-    let held: Vec<std::net::TcpListener> = match (0..N).map(|_| std::net::TcpListener::bind("127.0.0.1:0")).collect() {
-        Ok(held) => held,
+/// `N` different loopback ports for programs that bind them themselves (the settings refuse port 0), the test's for as
+/// long as the values live, so nobody else gets one before the program is there. `None`, with SKIPPED said, where no TCP
+/// port can be bound; under `PACT_REQUIRE_TCP=1` that fails instead.
+pub fn held_ports<const N: usize>() -> Option<[HeldPort; N]> {
+    let held: Result<Vec<HeldPort>, _> = (0..N).map(|_| HeldPort::new()).collect();
+    match held {
+        Ok(held) => held.try_into().ok(),
         Err(e) => {
             assert!(
                 std::env::var_os("PACT_REQUIRE_TCP").is_none_or(|v| v.is_empty() || v == "0"),
                 "PACT_REQUIRE_TCP is set and this environment does not allow binding a TCP port: {e}"
             );
             eprintln!("SKIPPED: this environment does not allow binding a TCP port: {e}");
-            return None;
+            None
         }
-    };
-    Some(std::array::from_fn(|i| held[i].local_addr().unwrap().port()))
+    }
 }
 
 /// A child that is killed and reaped when dropped, so that a test that panics leaves none running.

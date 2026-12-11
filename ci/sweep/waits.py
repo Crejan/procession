@@ -42,7 +42,11 @@ WHAT THIS CANNOT SEE, and the list does not cover:
     length apart in a list (Python's subprocess) or on two lines;
   - a blocking call without a limit in test code (Command::output, status, wait, a helper that runs a program to its
     end): it has neither a length of time nor a clock read, and a hang there lasts until the sweep's own ceiling;
-  - a race with no wait at all: a reader that meets a half-written file;
+  - a race with no wait at all: a reader that meets a half-written file; a port or a name that a test finds by taking it
+    and letting it go (bind port 0, close, use the number; a Unix listener dropped to leave a dead socket) and that
+    anything else on the machine may have by then. Whether and where a value is dropped is not in the text a pattern
+    sees. A test holds what it relies on (`p_ermit::testing`: HeldPort, RefusingPort, dead_socket) or the program under
+    test binds port 0 and says its port;
   - a new wait in a file that a `hand` or `owed` line takes as a whole.
 A wait hidden in a test helper is seen where the helper is written, in whichever crate that is, and listed there once:
 the callers are not listed. Those are found by reading.

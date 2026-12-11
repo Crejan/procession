@@ -566,12 +566,11 @@ mod tests {
         assert_eq!(fs::metadata(&path).expect("meta").permissions().mode() & 0o777, 0o600);
         assert!(matches!(bind_socket(&path), Err(Error::Locked(_))));
         drop(listener);
-        // Closing a socket takes a moment on some systems: a stale one is replaced once it refuses.
-        crate::testing::guard::until("a stale socket is replaced", || match bind_socket(&path) {
-            Ok(listener) => Some(listener),
-            Err(Error::Locked(_)) => None,
-            Err(e) => panic!("{e}"),
-        });
+        // A stale one is replaced. Not the listener just closed, which a program another test is starting may still
+        // hold open.
+        fs::remove_file(&path).expect("removed");
+        p_ermit::testing::dead_socket(&path).expect("a dead socket");
+        bind_socket(&path).expect("a stale socket is replaced");
     }
 
     fn own_group_name() -> String {
