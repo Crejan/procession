@@ -749,7 +749,7 @@ fn both_ends_of_one_connection_export_the_same_32_bytes_and_two_connections_expo
     let (sink, exported) = std::sync::mpsc::channel();
     let broker = ScriptedBroker::start_with(tls.server(), tls.root_pem().to_owned(), move |conn: &mut Conn| {
         // Reading drives the handshake; the client sends a line once it is through.
-        if matches!(conn.read(HANG_GUARD), Got::Line(_)) {
+        if matches!(conn.read(), Got::Line(_)) {
             let _ = sink.send(conn.binding());
         }
     });

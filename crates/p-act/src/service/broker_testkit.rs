@@ -32,7 +32,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::pem::PemObject as _;
@@ -142,8 +141,9 @@ pub struct Conn {
 }
 
 impl Conn {
-    /// The next line from the service, waiting at most about `wait` (every line read is recorded for [`ScriptedBroker::lines`]).
-    pub fn read(&mut self, wait: Duration) -> Got {
+    /// The next line from the service, under the hang guard: [`Got::Quiet`] is a service that sent nothing and did not
+    /// close. Every line read is recorded for [`ScriptedBroker::lines`].
+    pub fn read(&mut self) -> Got {
         loop {
             if let Ok(Some(line)) = self.lines.next_line() {
                 let line = String::from_utf8_lossy(&line).into_owned();
@@ -151,7 +151,7 @@ impl Conn {
                 self.seen.more.notify_all();
                 return Got::Line(line);
             }
-            let _ = self.tls.sock.set_read_timeout(Some(wait));
+            let _ = self.tls.sock.set_read_timeout(Some(HANG_GUARD));
             let mut chunk = [0_u8; 4096];
             match self.tls.read(&mut chunk) {
                 Ok(0) => return Got::Closed,
@@ -169,7 +169,7 @@ impl Conn {
     /// # Panics
     /// If it is not one, or none comes.
     pub fn submit(&mut self) -> Submit {
-        let Got::Line(line) = self.read(HANG_GUARD) else { panic!("no submit") };
+        let Got::Line(line) = self.read() else { panic!("no submit") };
         match FromService::parse(line.as_bytes()) {
             Ok(FromService::Exchange(message)) => match *message {
                 Message::Submit(submit) => submit,
@@ -206,7 +206,7 @@ impl Conn {
     /// If the service neither sends nor closes (the hang guard).
     pub fn pong_until_closed(&mut self) {
         loop {
-            match self.read(HANG_GUARD) {
+            match self.read() {
                 Got::Line(line) if line.contains("\"type\":\"ping\"") => self.pong(),
                 Got::Line(_) => {}
                 Got::Quiet => panic!("the service said nothing and did not close"),
@@ -226,7 +226,7 @@ impl Conn {
     /// If neither happens (the hang guard).
     pub fn wait_for(&mut self, needle: &str) -> bool {
         loop {
-            match self.read(HANG_GUARD) {
+            match self.read() {
                 Got::Line(line) if line.contains(needle) => return true,
                 Got::Closed => return false,
                 Got::Line(_) => {}
@@ -242,7 +242,7 @@ impl Conn {
     /// If it does not close (the hang guard).
     pub fn until_closed(&mut self) {
         loop {
-            match self.read(HANG_GUARD) {
+            match self.read() {
                 Got::Closed => return,
                 Got::Line(_) => {}
                 Got::Quiet => panic!("the service did not close the connection"),
@@ -288,30 +288,24 @@ impl ScriptedBroker {
         let dir = new_dir("pb");
         let socket = dir.path().join("broker.sock");
         let listener = UnixListener::bind(&socket).expect("a socket can be bound here");
-        listener.set_nonblocking(true).expect("non-blocking");
         let (stop, seen, connections) =
             (Arc::new(AtomicBool::new(false)), Arc::new(Seen::default()), Arc::new(AtomicUsize::new(0)));
         let (st, sn, cn) = (Arc::clone(&stop), Arc::clone(&seen), Arc::clone(&connections));
         std::thread::spawn(move || {
-            while !st.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let index = cn.fetch_add(1, Ordering::SeqCst);
-                        let (server, script, seen) = (Arc::clone(&server), Arc::clone(&script), Arc::clone(&sn));
-                        std::thread::spawn(move || {
-                            let Ok(conn) = rustls::ServerConnection::new(server) else { return };
-                            let mut conn = Conn {
-                                tls: rustls::StreamOwned::new(conn, stream),
-                                lines: LineBuffer::new(),
-                                index,
-                                seen,
-                            };
-                            script(&mut conn);
-                        });
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            for stream in listener.incoming() {
+                // `Drop` sets the flag and connects once, to wake this accept.
+                let Ok(stream) = stream else { break };
+                if st.load(Ordering::SeqCst) {
+                    break;
                 }
+                let index = cn.fetch_add(1, Ordering::SeqCst);
+                let (server, script, seen) = (Arc::clone(&server), Arc::clone(&script), Arc::clone(&sn));
+                std::thread::spawn(move || {
+                    let Ok(conn) = rustls::ServerConnection::new(server) else { return };
+                    let mut conn =
+                        Conn { tls: rustls::StreamOwned::new(conn, stream), lines: LineBuffer::new(), index, seen };
+                    script(&mut conn);
+                });
             }
         });
         ScriptedBroker { dir, socket, root_pem, stop, seen, connections }
@@ -387,6 +381,7 @@ fn of_kind(lines: &[(usize, String)], kind: &str) -> usize {
 impl Drop for ScriptedBroker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.socket);
         let _ = &self.dir; // removed with the value
     }
 }

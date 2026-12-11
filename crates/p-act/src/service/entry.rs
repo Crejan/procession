@@ -442,7 +442,7 @@ mod tests {
 
     /// The entry a connection brought.
     fn entry_of(conn: &mut Conn) -> ServiceEntry {
-        let Got::Line(line) = conn.read(HANG_GUARD) else { panic!("no line") };
+        let Got::Line(line) = conn.read() else { panic!("no line") };
         EntryMessage::parse(line.as_bytes()).expect("a service's message").entry().expect("an entry")
     }
 
