@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
+use common::testguard::{self, HANG_GUARD};
 use common::*;
 use p_act::pact::Settings;
 use p_act::pact::mcp::call_once;
@@ -37,7 +37,6 @@ use p_robe::store::UsedStore;
 use serde_json::{Value, json};
 
 const BROKER_NAME: &str = "broker.test";
-const WAIT: Duration = Duration::from_secs(30);
 
 fn write_mode(path: &Path, text: &str, mode: u32) -> PathBuf {
     fs::write(path, text).unwrap();
@@ -77,17 +76,12 @@ fn field<'a>(line: &'a str, name: &str) -> &'a str {
 
 /// The broker's log entry for `hash`, waited for: it is written when the request ends at the broker.
 fn broker_entry(log: &Path, hash: &str) -> Value {
-    let deadline = Instant::now() + WAIT;
-    loop {
+    testguard::until(&format!("the broker's log entry for {hash} in {}", log.display()), || {
         let text = fs::read_to_string(log).unwrap_or_default();
-        if let Some(entry) =
-            text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|e| e["request"] == hash)
-        {
-            return entry;
-        }
-        assert!(Instant::now() < deadline, "the broker logged nothing for {hash}:\n{text}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        // Only lines that have their end: the last one may still be being written.
+        let whole = text.split_inclusive('\n').filter(|l| l.ends_with('\n'));
+        whole.filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|e| e["request"] == hash)
+    })
 }
 
 /// The service's log line that ends the call `id`.
@@ -102,15 +96,9 @@ fn ended(log: &Mutex<Vec<String>>, id: &str) -> String {
 
 /// pledge's record of the answer to the request `hash`, waited for.
 fn recorded(pledge: &Pledge, hash: &str) -> Value {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let history = pledge.history();
-        if let Some(entry) = history.iter().find(|e| e["type"] == "request" && e["request_hash"] == hash) {
-            return entry.clone();
-        }
-        assert!(Instant::now() < deadline, "pledge recorded no answer for {hash}: {history:#?}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    testguard::until(&format!("pledge's record of the answer to {hash}"), || {
+        pledge.history().into_iter().find(|e| e["type"] == "request" && e["request_hash"] == hash)
+    })
 }
 
 /// The site of one run: `page`, `pledge serve` signed in to it and the service listening with TLS.
@@ -131,7 +119,7 @@ struct Site {
 impl Drop for Site {
     fn drop(&mut self) {
         if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_timeout(Duration::from_secs(3));
+            runtime.shutdown_timeout(HANG_GUARD);
         }
     }
 }
@@ -218,7 +206,7 @@ fn site(name: &str) -> Option<Site> {
                    "tls_root": broker_tls.root_pem, "site_ca": site_ca_line},
     }));
     pledge.restart(&dir);
-    pledge.wait_for_event("standing-accepted", WAIT);
+    pledge.wait_for_event("standing-accepted");
 
     // The service, from its settings file in the broker form, listening with TLS.
     fs::create_dir(path("locks")).unwrap();
@@ -252,7 +240,7 @@ fn site(name: &str) -> Option<Site> {
         p_robe::http::serve_async(&listener, Arc::new(service), move |address| drop(bound_tx.send(address.to_owned())))
             .await
     });
-    if bound_rx.recv_timeout(WAIT).is_err() {
+    if bound_rx.recv_timeout(HANG_GUARD).is_err() {
         panic!("the service's listener did not start: {:?}", runtime.block_on(server));
     }
 
@@ -305,14 +293,17 @@ fn through_the_real_broker_an_approved_call_is_performed_once_as_approved_and_a_
     eprintln!("PASSED: pact, probe's service, page and pledge over TCP and TLS\n{}", log.lock().unwrap().join("\n"));
 }
 
-/// How many standings of the broker pledge has taken.
-fn standings(pledge: &Pledge) -> usize {
-    pledge.history().iter().filter(|e| e["event"] == "standing-accepted").count()
+/// Whether pledge holds the key with this fingerprint as blocked, by what it keeps of the broker's word
+/// (`broker-state.json`, replaced whole).
+fn holds_blocked(pledge: &Pledge, key: &str) -> bool {
+    let kept = fs::read(pledge.state.join("broker-state.json")).expect("pledge keeps the broker's word");
+    let kept: Value = serde_json::from_slice(&kept).expect("one document");
+    kept["blocked_keys"].as_array().is_some_and(|keys| keys.iter().any(|k| k == key))
 }
 
-/// `page block` or `page unblock` of one key, as an administrator types it, and pledge has taken the standing it sends.
+/// `page block` or `page unblock` of one key, as an administrator types it, and pledge has taken that change from the
+/// standing it is sent.
 fn administrator(pledge: &Pledge, config: &Path, verb: &str, key: &str) {
-    let before = standings(pledge);
     let out = Command::new(page_binary()).args([verb, "--key", key, "--config"]).arg(config).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -321,11 +312,8 @@ fn administrator(pledge: &Pledge, config: &Path, verb: &str, key: &str) {
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );
-    let deadline = Instant::now() + WAIT;
-    while standings(pledge) == before {
-        assert!(Instant::now() < deadline, "pledge took no standing after page {verb}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let blocked = verb == "block";
+    testguard::holds(&format!("pledge to take the change of page {verb}"), || holds_blocked(pledge, key) == blocked);
 }
 
 /// Makes a call, waits until its dialog is on screen, runs `restrict`, waits until pledge has closed the dialog without
@@ -337,6 +325,7 @@ fn restricted_while_it_waits(pledge: &Pledge, call: impl FnOnce() -> Told + Send
         pledge.wait_for("action:");
         restrict();
         pledge.wait_for("[closed]");
+        testguard::holds("the answer to the agent", || asking.is_finished());
         asking.join().unwrap()
     })
 }

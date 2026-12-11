@@ -20,8 +20,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
+use common::testguard;
 use common::*;
 use p_act::sign::{PublicKey, Signer};
 use p_robe::http::{Limits, accept_loop};
@@ -132,9 +132,7 @@ fn the_real_pact_calls_the_real_probe_over_http() {
         expected.iter().map(|(r, why)| ((*r).to_owned(), why.map(str::to_owned))).collect();
     assert_eq!(results, expected);
     let _ = stop.send(());
-    runtime.block_on(async {
-        let _ = tokio::time::timeout(Duration::from_secs(3), server).await;
-    });
+    runtime.block_on(testguard::within("the end of the accept loop", server)).unwrap();
     eprintln!("PASSED: the real pact called the real probe over HTTP\n{}", log.lock().unwrap().join("\n"));
     let _ = fs::remove_dir_all(&dir);
 }

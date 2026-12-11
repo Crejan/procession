@@ -633,7 +633,8 @@ fn the_renewal_unit_may_say_29_or_30_days_and_the_journal_wait_returns_at_once_w
         ));
         assert_eq!(out.trim() == "yes", matches, "{days}");
     }
-    // journal_has with a stand-in journalctl: found at once; found after a wait; never found, after the limit.
+    // journal_has with a stand-in journalctl: found at once; found after a wait; never found, after the limit. Its
+    // pauses are the shell's `sleep`, which a function of that name takes the place of: they are counted, not waited.
     let dir = scratch::new("jh");
     let fake = dir.join("journalctl");
     p_ermit::spawn::stand_in::write(
@@ -642,25 +643,23 @@ fn the_renewal_unit_may_say_29_or_30_days_and_the_journal_wait_returns_at_once_w
         0o755,
     );
     let flag = dir.join("flag");
-    let run = |setup: &str| {
-        let started = std::time::Instant::now();
+    let pauses = dir.join("pauses");
+    // What it found, and how often it paused; `in_a_pause` happens during each pause.
+    let run = |in_a_pause: &str| {
+        let _ = std::fs::remove_file(&pauses);
         let (_, out) = with_common(&format!(
-            "PATH='{}':$PATH; FLAG='{}'; export FLAG\n{setup}\njournal_has 'id=abc' 3 -t probe --since 'x' && echo found || echo missing",
+            "PATH='{}':$PATH; FLAG='{}'; export FLAG\nsleep() {{ echo \"$1\" >>'{}'; {in_a_pause}; }}\njournal_has 'id=abc' 3 -t probe --since 'x' && echo found || echo missing",
             dir.display(),
-            flag.display()
+            flag.display(),
+            pauses.display()
         ));
-        (out.trim().to_string(), started.elapsed())
+        (out.trim().to_string(), std::fs::read_to_string(&pauses).unwrap_or_default())
     };
     let _ = std::fs::remove_file(&flag);
-    let (out, took) = run("true");
-    assert_eq!(out, "missing");
-    assert!(took >= std::time::Duration::from_secs(3), "it waited the limit: {took:?}");
+    assert_eq!(run(":"), ("missing".to_string(), "1\n1\n1\n".to_string()), "it paused to the limit");
     std::fs::write(&flag, "").unwrap();
-    let (out, took) = run("true");
-    assert_eq!(out, "found");
-    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
-    // The line shows up one second in: found after a wait, within the limit.
+    assert_eq!(run(":"), ("found".to_string(), String::new()), "at once");
+    // The line shows up during the first pause: found after it, within the limit.
     let _ = std::fs::remove_file(&flag);
-    let (out, _) = run(&format!("( sleep 1; touch '{}' ) &", flag.display()));
-    assert_eq!(out, "found");
+    assert_eq!(run(&format!("touch '{}'", flag.display())), ("found".to_string(), "1\n".to_string()));
 }

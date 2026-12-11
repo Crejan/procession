@@ -25,7 +25,6 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -49,6 +48,7 @@ use p_robe::service::{Service, Settings as ServiceSettings};
 use p_robe::store::UsedStore;
 use p_robe::{pledge, rate, setup};
 
+use common::testguard::{self, HANG_GUARD};
 use common::*;
 
 // ---- the run ---------------------------------------------------------------------------------
@@ -221,7 +221,7 @@ fn the_real_parts_against_each_other() {
     let service_signer = Signer::certified(dir.join("probe/service-key")).unwrap();
     let submit_twice = |_: ()| {
         let mut stream = UnixStream::connect(pledge.sockets.join("service.sock")).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
         let sig = sign_request(&service_signer, &request).unwrap();
         write_message(
             &mut stream,
@@ -249,7 +249,7 @@ fn the_real_parts_against_each_other() {
     // 8. A delegation issued but never delivered: `agents.start` on the control socket, the bundle taken, no `agents.delivered`.
     pledge.answer("y\n");
     let mut control = UnixStream::connect(pledge.sockets.join("control.sock")).unwrap();
-    control.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    control.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let command = json!({"schema_version": 1, "type": "command", "ref": "1", "name": "agents.start", "args": {
         "groups": ["admins"], "services": [{"host": HOST, "name": "probe", "url": "http://127.0.0.1:8443/mcp"}]}});
     writeln!(control, "{command}").unwrap();
@@ -265,15 +265,14 @@ fn the_real_parts_against_each_other() {
     drop(control); // the connection ends: it never existed
 
     // 9. A deadline that passes with the dialog open (last: a dialog that is still reading stands in the way of the next answer).
+    //    The deadline is read by the real `pledge`, whose clock is the machine's: the one step here whose time cannot
+    //    be moved. It has three seconds to sign the call and to have the dialog on screen.
     let (short, _) = pact(&bundle, &transport, Settings::new(3, Some(1)));
-    let started = Instant::now();
+    pledge.drain();
     let expired = call(&short, "test_peak", &[]);
     assert!(is(&expired, "expired", None), "{expired:?}");
-    assert!(
-        started.elapsed() >= Duration::from_secs(1) && started.elapsed() < Duration::from_secs(60),
-        "{:?}",
-        started.elapsed()
-    );
+    // pledge has closed that dialog: nothing of it is left to be read below.
+    pledge.wait_for("[closed]");
     expected.push(("expired", None));
 
     let peak_rating =
@@ -302,13 +301,11 @@ fn the_real_parts_against_each_other() {
     };
     pledge.wait_for("action:");
     cancel.cancel();
-    let gone = worker.join().unwrap();
+    let gone = testguard::join("the end of the call the agent left", worker);
     assert!(gone.is_err(), "no answer is written to a client that went away: {gone:?}");
-    let waited = Instant::now();
-    while pledge.history().last().map(|e| e["result"].clone()) != Some(json!("cancelled")) {
-        assert!(waited.elapsed() < Duration::from_secs(5), "pledge did not record the cancel");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    testguard::holds("pledge's record of the cancel", || {
+        pledge.history().last().map(|e| e["result"].clone()) == Some(json!("cancelled"))
+    });
     assert_eq!(peak_starts(), starts, "the verb did not run");
     expected.push(("cancelled", None));
 
@@ -330,7 +327,8 @@ fn the_real_parts_against_each_other() {
     pledge.wait_for("action:");
     let entries = requests(&pledge);
     pledge.restart(&dir);
-    let after_kill = told(&worker.join().unwrap().expect("the service answered")["result"]);
+    let answered = testguard::join("the answer after pledge was killed", worker);
+    let after_kill = told(&answered.expect("the service answered")["result"]);
     assert!(is(&after_kill, "unavailable", None), "{after_kill:?}");
     assert_eq!(
         requests(&pledge),
@@ -375,12 +373,9 @@ fn the_real_parts_against_each_other() {
 
     // The record, against what the agent was told. `--verify` checks the chain (it fails the command if broken).
     // pledge may write an entry a moment after it has answered: wait until the record holds one for each.
-    let started = std::time::Instant::now();
-    while pledge.history().iter().filter(|e| e["type"] == "request").count() < expected.len()
-        && started.elapsed() < Duration::from_secs(60)
-    {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    testguard::holds("an entry of pledge's record for each request", || {
+        pledge.history().iter().filter(|e| e["type"] == "request").count() >= expected.len()
+    });
     let history = pledge.history();
     let results: Vec<(String, Option<String>)> = history
         .iter()

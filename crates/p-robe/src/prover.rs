@@ -528,6 +528,7 @@ pub fn irq(env: &Env, args: &[String], answer: &mut Answer<'_>) -> Result<u8, Fu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testguard::{self, HANG_GUARD};
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
@@ -863,7 +864,7 @@ mod tests {
     #[test]
     fn the_program_runs_with_a_cleared_environment_and_no_input_and_gives_its_code_and_output() {
         let program = script("env", "echo \"[$(env | wc -l)]\"; read line; echo \"got:$line\"; exit 2");
-        let ran = program.run(&argv(), Duration::from_secs(20)).unwrap();
+        let ran = program.run(&argv(), HANG_GUARD).unwrap();
         let text = String::from_utf8(ran.stdout).unwrap();
         // `sh` may add PWD and the like itself; what the caller had is not there, and the input is empty.
         assert!(text.contains("got:\n") && !text.contains("HOME") && ran.code == 2, "{text}");
@@ -871,14 +872,16 @@ mod tests {
 
     #[test]
     fn a_signal_a_timeout_and_a_flood_are_told_apart() {
-        assert_eq!(
-            script("signal", "kill -9 $$").run(&argv(), Duration::from_secs(20)).unwrap_err(),
-            Failure::Killed(9)
-        );
-        let started = Instant::now();
-        assert_eq!(script("slow", "sleep 30").run(&argv(), Duration::from_millis(500)).unwrap_err(), Failure::Timeout);
-        assert!(started.elapsed() < Duration::from_secs(25), "{:?}", started.elapsed());
-        let flood = script("flood", "head -c 6000000 /dev/zero | tr '\\0' x").run(&argv(), Duration::from_secs(20));
+        assert_eq!(script("signal", "kill -9 $$").run(&argv(), HANG_GUARD).unwrap_err(), Failure::Killed(9));
+        // A tool that never ends by itself and a limit that is up at the first look: killed, and that is what is said.
+        let dir = crate::testdir::new("never");
+        let held = crate::testdir::held_fifo(&dir.join("hold"));
+        let slow = script("slow", &format!("exec cat '{}'", dir.join("hold").display()));
+        let running = std::thread::spawn(move || slow.run(&argv(), Duration::ZERO));
+        let ended = testguard::join("the end of a tool past its limit", running);
+        assert_eq!(ended.unwrap_err(), Failure::Timeout);
+        drop(held);
+        let flood = script("flood", "head -c 6000000 /dev/zero | tr '\\0' x").run(&argv(), HANG_GUARD);
         let flood = flood.expect("it exited; the object is judged later");
         assert!(flood.stdout.len() as u64 > OBJECT_LIMIT);
         assert!(matches!(read_object(&IRQ, &flood.stdout), Err(Failure::ObjectTooLarge)));
@@ -887,10 +890,10 @@ mod tests {
     #[test]
     fn a_tool_that_is_missing_or_not_executable_or_unsafe_is_not_run() {
         let missing = Program { path: "/no/such/prover".into(), trusted: None };
-        assert!(matches!(missing.run(&argv(), Duration::from_secs(1)), Err(Failure::Tool(_))));
+        assert!(matches!(missing.run(&argv(), HANG_GUARD), Err(Failure::Tool(_))));
         let plain = script("plain", "exit 0");
         std::fs::set_permissions(&plain.path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(plain.run(&argv(), Duration::from_secs(1)), Err(Failure::Tool(_))));
+        assert!(matches!(plain.run(&argv(), HANG_GUARD), Err(Failure::Tool(_))));
         std::fs::set_permissions(&plain.path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -920,13 +923,11 @@ mod tests {
         // The program as a whole, with the check on and the root of the check being this machine's: the
         // chain above the test directory is not under test control, so only the verdict's kind is checked.
         let program = Program { path: tool.clone(), trusted: Some(me + 1) };
-        assert!(matches!(program.run(&argv(), Duration::from_secs(1)), Err(Failure::Tool(_))));
+        assert!(matches!(program.run(&argv(), HANG_GUARD), Err(Failure::Tool(_))));
         // A link is judged by where it leads.
         let link = dir.join("link-to-prover");
         std::os::unix::fs::symlink(&tool, &link).unwrap();
         let program = Program { path: link, trusted: Some(me + 1) };
-        assert!(
-            matches!(program.run(&argv(), Duration::from_secs(1)), Err(Failure::Tool(ref why)) if why.contains("not owned"))
-        );
+        assert!(matches!(program.run(&argv(), HANG_GUARD), Err(Failure::Tool(ref why)) if why.contains("not owned")));
     }
 }

@@ -83,18 +83,14 @@ rm -f "$STATEDIR/verify.out"
 systemctl daemon-reload
 systemctl enable --now probe-setup.timer >/dev/null 2>&1 && pass "probe-setup.timer enabled" || fail "probe-setup.timer did not enable"
 # A oneshot unit: `systemctl start` returns when it has FINISHED (success or failure), so the journal is read after it; journald may
-# still be a moment behind, hence the short wait.
+# still be a moment behind, hence the wait for its line.
 systemctl start probe-setup.service
 if systemctl is-failed --quiet probe-setup.service; then fail "the renewal unit failed (systemctl status probe-setup.service)"; show_output "-" "$(journalctl -u probe-setup.service --no-pager -n 20 2>&1)"
-elif journal_has "$NOT_DUE_PATTERN" 10 -u probe-setup.service; then pass "the renewal unit ran and said: not due (29 or 30 days left of the 30)"
+elif journal_has "$NOT_DUE_PATTERN" "$HANG_GUARD" -u probe-setup.service; then pass "the renewal unit ran and said: not due (29 or 30 days left of the 30)"
 else fail "the renewal unit did not say 'Not due: 29 or 30 days left'; what its journal says follows"; show_output "-" "$(journalctl -u probe-setup.service --no-pager -n 20 2>&1)"; fi
 systemctl enable --now probe-serve.service >/dev/null 2>&1
-# Wait up to 20 s for the service to listen.
-n=0
-while [ "$n" -lt 20 ]; do
-  journalctl -u probe-serve.service --no-pager -n 30 2>/dev/null | grep -q "listening on $LISTEN" && break
-  sleep 1; n=$((n + 1))
-done
+# Wait for the service to say that it listens; if it never does, the check below says what is wrong.
+journal_has "listening on $LISTEN" "$HANG_GUARD" -u probe-serve.service -n 30
 if systemctl is-active --quiet probe-serve.service && journalctl -u probe-serve.service --no-pager -n 30 | grep -q "listening on $LISTEN"; then
   pass "probe-serve is active and listening on $LISTEN"
   if journalctl -u probe-serve.service --no-pager -n 30 | grep -q "for $PERSON, pledge reachable"; then pass "the service reaches pledge"; else fail "the service does not say that pledge is reachable; its journal follows"; show_output "-" "$(journalctl -u probe-serve.service --no-pager -n 30 2>&1)"; fi

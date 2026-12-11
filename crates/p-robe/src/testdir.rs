@@ -55,6 +55,20 @@ fn in_base(base: &Path, name: &str) -> Dir {
     Dir(dir)
 }
 
+/// A pipe with a name at `path`, and the one end that keeps it open: it is never written to, so what reads it goes on
+/// until the end that is returned is dropped. For a stand-in program that must not end by itself.
+///
+/// # Panics
+/// The pipe cannot be made.
+#[must_use]
+pub fn held_fifo(path: &Path) -> std::fs::File {
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a path without a NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated name, which lives until it returns.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo {}", path.display());
+    // Both ends in one: opening does not wait for the other side, and a reader that opens later does not either.
+    std::fs::OpenOptions::new().read(true).write(true).open(path).expect("the pipe opens")
+}
+
 /// A value that uses files in a directory, with the directory's guard: the files are there as long as the value is.
 /// (A helper that returns a path into a directory it made would otherwise remove it as it returns.)
 #[derive(Debug)]

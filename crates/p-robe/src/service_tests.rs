@@ -10,24 +10,26 @@
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use base64::Engine as _;
 use p_act::exchange::{
-    Answer, Approved, By, ClearanceAnswer, ClearancePolicy, LineReader, Message, Outcome as Answered, PledgeReason,
-    Refused, write_message,
+    Answer, Approved, By, ClearanceAnswer, ClearancePolicy, ExchangeError, LineReader, Message, Outcome as Answered,
+    PledgeReason, Refused, write_message,
 };
 use p_act::rating::Rating;
 use p_act::sign::{PublicKey, Signer, sign_approval, sign_call, signature_to_base64, verify_request};
 use p_act::{Call, CallContent, CallId, Clearance, Document, ServiceId, Timestamp};
 
+use crate::lock::fake::Moved;
 use crate::outcome::{Outcome, Why};
 use crate::pledge::{POLICY, PledgeLink};
 use crate::runner::InProcess;
 use crate::service::{Handled, SERVICE_NAME, Service, Settings, ToolCall};
 use crate::store::UsedStore;
+use crate::testguard::{self, HANG_GUARD};
 
 mod broker;
 mod golden;
@@ -107,8 +109,30 @@ fn new_id() -> String {
     format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst))
 }
 
-fn after(secs: i64) -> Timestamp {
-    Timestamp::from_unix(Timestamp::now().unwrap().unix() + secs).unwrap()
+/// The instant at which the clocks of these tests stand: an hour ahead of the machine's when the first of them asks. A
+/// service's clock and its dispatcher's move only when a test moves them, so no call comes to its deadline because a
+/// step was slow. Ahead, because what reads the machine's clock (`p_act` purges old identifiers when a service is
+/// built) must not find a call's deadline past.
+fn frozen() -> i64 {
+    static AT: OnceLock<i64> = OnceLock::new();
+    *AT.get_or_init(|| Timestamp::now().unwrap().unix() + 3600)
+}
+
+/// The hand of one clock, in seconds since the epoch.
+fn clock_at(at: i64) -> Arc<AtomicI64> {
+    Arc::new(AtomicI64::new(at))
+}
+
+/// A service's clock on `hand`.
+fn service_clock(hand: &Arc<AtomicI64>) -> crate::service::Clock {
+    let hand = hand.clone();
+    Box::new(move || Timestamp::from_unix(hand.load(Ordering::SeqCst)).unwrap())
+}
+
+/// A dispatcher's time on `hand`.
+fn dispatcher_time(hand: &Arc<AtomicI64>) -> Arc<Moved> {
+    let hand = hand.clone();
+    Moved::reading(move || hand.load(Ordering::SeqCst))
 }
 
 /// A signed call, ready to be a tool call.
@@ -148,21 +172,22 @@ fn deadline_of(sent: &Sent) -> i64 {
     Call::parse(base64::engine::general_purpose::STANDARD.decode(&sent.call).unwrap()).unwrap().deadline().unix()
 }
 
-/// The clock as the service reads it.
-fn now_unix() -> i64 {
-    Timestamp::now().unwrap().unix()
-}
-
 fn spec<'a>(agent: &'a Signer, action: &'a str, params: &'a [&'a str]) -> CallSpec<'a> {
     CallSpec { agent, host: HOST, name: SERVICE_NAME, action, params, secs: 30, id: None }
 }
 
+/// A call whose deadline is `spec.secs` after [`frozen`].
 fn sign(spec: &CallSpec<'_>) -> Sent {
+    sign_at(spec, frozen())
+}
+
+/// As [`sign`], counted from `now`: for a test whose clock stands elsewhere.
+fn sign_at(spec: &CallSpec<'_>, now: i64) -> Sent {
     let id = spec.id.clone().unwrap_or_else(new_id);
     let params: Vec<String> = spec.params.iter().map(ToString::to_string).collect();
     let call = Call::compose(&CallContent {
         id: CallId::parse(&id).unwrap(),
-        deadline: after(spec.secs),
+        deadline: Timestamp::from_unix(now + spec.secs).unwrap(),
         service: ServiceId { host: spec.host.into(), name: spec.name.into() },
         action: spec.action.into(),
         params: params.clone(),
@@ -183,19 +208,22 @@ fn sign(spec: &CallSpec<'_>) -> Sent {
 /// A count of the keepalive comments a test's client has seen, shared with a fake pledge or a runner that
 /// holds back until enough have come.
 #[derive(Clone, Default)]
-struct Seen(Arc<std::sync::atomic::AtomicUsize>);
+struct Seen(Arc<AtomicUsize>);
 
 impl Seen {
     fn one_more(&self) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Waits for `n`; a minute at most, so that a stream that never sends one fails the test, not hangs it.
+    fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Waits for `n`. If they never come it panics: a fake pledge then drops its connection, and the test fails.
     fn wait_for(&self, n: usize) {
-        let until = Instant::now() + Duration::from_secs(60);
-        while self.0.load(std::sync::atomic::Ordering::SeqCst) < n && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        testguard::holds(&format!("{n} of what the test counts (keepalive comments, or its word)"), || {
+            self.count() >= n
+        });
     }
 }
 
@@ -204,12 +232,11 @@ impl Seen {
 #[derive(Clone)]
 enum Plan {
     Approve(PathBuf),
-    ApproveAfter(Duration, PathBuf),
     /// Runs this (the world changes while the person decides), then approves.
     #[cfg(feature = "test-verbs")]
     ApproveAfterDoing(Arc<dyn Fn() + Send + Sync>, PathBuf),
     /// Approves once `seen` has counted that many keepalive comments: what a test shows about the
-    /// stream is then not a matter of how fast the machine is (it waits at most a minute).
+    /// stream is then not a matter of how fast the machine is.
     ApproveWhen(Seen, usize, PathBuf),
     /// Signs an approval over a request that is not the one submitted.
     OverOther(PathBuf),
@@ -217,6 +244,8 @@ enum Plan {
     Refuse(PledgeReason),
     Expire,
     Silent,
+    /// Runs this once the request is logged (the test moves its clock), then answers nothing.
+    SilentAfterDoing(Arc<dyn Fn() + Send + Sync>),
     CloseAfterSubmit,
     /// The connection is dropped as soon as it is accepted, before anything is read (a peer whose credentials pledge
     /// cannot read): the service is told nothing.
@@ -246,19 +275,18 @@ impl FakePledge {
         let dir = crate::testdir::for_sockets("pr");
         let socket = dir.join("service.sock");
         let listener = UnixListener::bind(&socket).expect("a socket can be bound here");
-        listener.set_nonblocking(true).unwrap();
         let (plan, events, stop) =
             (Arc::new(Mutex::new(plan)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
         let (p, e, s, host_key) = (plan.clone(), events.clone(), stop.clone(), host_key.clone());
         std::thread::spawn(move || {
-            while !s.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let (plan, events, host_key) = (p.lock().unwrap().clone(), e.clone(), host_key.clone());
-                        std::thread::spawn(move || connection(stream, &plan, &events, &host_key));
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            for stream in listener.incoming() {
+                // The connection that `drop` makes only wakes this loop.
+                let Ok(stream) = stream else { break };
+                if s.load(Ordering::SeqCst) {
+                    break;
                 }
+                let (plan, events, host_key) = (p.lock().unwrap().clone(), e.clone(), host_key.clone());
+                std::thread::spawn(move || connection(stream, &plan, &events, &host_key));
             }
         });
         FakePledge { dir, socket, plan, events, stop }
@@ -288,17 +316,14 @@ impl FakePledge {
 
     /// Waits until an event with this prefix is there.
     fn wait_for(&self, prefix: &str) {
-        let started = Instant::now();
-        while self.count(prefix) == 0 {
-            assert!(started.elapsed() < Duration::from_secs(60), "no event {prefix}: {:?}", self.events());
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        testguard::holds(&format!("pledge's event {prefix}"), || self.count(prefix) > 0);
     }
 }
 
 impl Drop for FakePledge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.socket);
     }
 }
 
@@ -308,7 +333,9 @@ fn answer(stream: &UnixStream, request: p_act::DocumentHash, outcome: Answered, 
 
 fn connection(stream: UnixStream, plan: &Plan, events: &Mutex<Vec<String>>, host_key: &PublicKey) {
     let log = |text: String| events.lock().unwrap().push(text);
-    stream.set_nonblocking(false).unwrap();
+    // A service that neither says more nor closes must not keep this pledge, and with it the test, for ever: the
+    // connection is dropped at the guard, which the service takes as a broken exchange.
+    let _ = stream.set_read_timeout(Some(HANG_GUARD));
     if matches!(plan, Plan::DropAtOnce) {
         return log("dropped-at-once".to_string());
     }
@@ -330,10 +357,6 @@ fn connection(stream: UnixStream, plan: &Plan, events: &Mutex<Vec<String>>, host
     };
     match plan {
         Plan::Approve(path) => answer(&stream, hash, Answered::Approved(approve(path, submit.request())), POLICY),
-        Plan::ApproveAfter(wait, path) => {
-            std::thread::sleep(*wait);
-            answer(&stream, hash, Answered::Approved(approve(path, submit.request())), POLICY);
-        }
         #[cfg(feature = "test-verbs")]
         Plan::ApproveAfterDoing(change, path) => {
             change();
@@ -353,6 +376,7 @@ fn connection(stream: UnixStream, plan: &Plan, events: &Mutex<Vec<String>>, host
         Plan::Refuse(reason) => answer(&stream, hash, Answered::Refused(Refused::Pledge(*reason)), POLICY),
         Plan::Expire => answer(&stream, hash, Answered::Expired(By::Pledge), POLICY),
         Plan::Silent => {}
+        Plan::SilentAfterDoing(change) => change(),
         Plan::CloseAfterSubmit => return log(format!("closed-by-pledge {hash}")),
         Plan::DropAtOnce => unreachable!("dropped before anything was read"),
         Plan::UnknownThen(path) => {
@@ -369,7 +393,6 @@ fn connection(stream: UnixStream, plan: &Plan, events: &Mutex<Vec<String>>, host
                     .unwrap();
             answer(&stream, other.hash(), Answered::Approved(approve(key, &other)), POLICY);
             if *then_own {
-                std::thread::sleep(Duration::from_millis(200));
                 answer(&stream, hash, Answered::Approved(approve(key, submit.request())), POLICY);
             }
         }
@@ -386,9 +409,16 @@ fn connection(stream: UnixStream, plan: &Plan, events: &Mutex<Vec<String>>, host
         match reader.read_message(POLICY) {
             Ok(Some(Message::Cancel(c))) => log(format!("cancel {}", c.request)),
             Ok(Some(_)) => {}
+            // The guard's own end is not the service closing: a test that waits for `closed` must not take it for one.
+            Err(ExchangeError::Io(kind)) if timed_out(&kind) => return log(format!("left-open {hash}")),
             _ => return log(format!("closed {hash}")),
         }
     }
+}
+
+/// Whether `kind` (as `ExchangeError::Io` names it) is a read that ran into its timeout.
+fn timed_out(kind: &str) -> bool {
+    [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut].iter().any(|k| k.to_string() == kind)
 }
 
 trait WriteLine {
@@ -411,6 +441,10 @@ struct Rig {
     used: PathBuf,
     audit: PathBuf,
     dispatcher_dir: tempfile::TempDir,
+    /// The seconds the service and the dispatcher read: they move when a test moves them.
+    clock: Arc<AtomicI64>,
+    /// The dispatcher's time on that clock, with its waits for the lock.
+    time: Arc<Moved>,
 }
 
 #[cfg(feature = "test-verbs")]
@@ -458,6 +492,7 @@ fn make_service(
     used: &Path,
     runner: InProcess,
     max_waiting: usize,
+    clock: &Arc<AtomicI64>,
 ) -> (Service, Arc<Mutex<Vec<String>>>) {
     let log = Arc::new(Mutex::new(Vec::new()));
     let sink = log.clone();
@@ -474,7 +509,8 @@ fn make_service(
         link,
         crate::service::ProbeActions::new(Box::new(runner)),
         Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
-    );
+    )
+    .with_clock(service_clock(clock));
     (service, log)
 }
 
@@ -496,19 +532,38 @@ impl Rig {
         );
         std::fs::create_dir(&locks).unwrap();
         std::fs::create_dir(&used).unwrap();
-        let runner = InProcess { audit_file: audit.clone(), lock_dir: locks, user: "probe".into(), before };
-        let (service, log) = make_service(&pki, pledge.link(), &used, runner, max_waiting);
-        Rig { pki, pledge, service, log, used, audit, dispatcher_dir }
+        let clock = clock_at(frozen());
+        let time = dispatcher_time(&clock);
+        let runner = InProcess {
+            audit_file: audit.clone(),
+            lock_dir: locks,
+            user: "probe".into(),
+            before,
+            time: Some(time.clone()),
+        };
+        let (service, log) = make_service(&pki, pledge.link(), &used, runner, max_waiting, &clock);
+        Rig { pki, pledge, service, log, used, audit, dispatcher_dir, clock, time }
     }
 
-    /// The same rig, its service's clock `ahead` seconds ahead: a waiting call ends at its deadline when the test
-    /// moves the clock, not when the machine is slow.
-    fn with_clock_ahead(mut self, ahead: &Arc<AtomicI64>) -> Rig {
-        let ahead = ahead.clone();
-        self.service = self.service.with_clock(Box::new(move || {
-            Timestamp::from_unix(Timestamp::now().unwrap().unix() + ahead.load(Ordering::SeqCst)).unwrap()
-        }));
-        self
+    /// Another dispatcher of this rig, in process: its audit and its time, with `locks` as its lock directory.
+    fn runner(&self, locks: PathBuf) -> InProcess {
+        InProcess {
+            audit_file: self.audit.clone(),
+            lock_dir: locks,
+            user: "probe".into(),
+            before: None,
+            time: Some(self.time.clone()),
+        }
+    }
+
+    /// The dispatcher's own lock directory.
+    fn locks(&self) -> PathBuf {
+        self.dispatcher_dir.path().join("locks")
+    }
+
+    /// Another service on this rig's keys, identifiers and clock, reaching pledge by `link`.
+    fn service_with(&self, link: PledgeLink, runner: InProcess) -> (Service, Arc<Mutex<Vec<String>>>) {
+        make_service(&self.pki, link, &self.used, runner, 16, &self.clock)
     }
 
     fn handle(&self, sent: &Sent) -> Handled {
@@ -602,42 +657,37 @@ fn declined_refused_and_expired_by_pledge_reach_the_agent_as_the_coarse_list_and
 /// A call that nothing answers in time: it waits until `reached` holds, then the service's clock is moved past its
 /// deadline, so that no step of a test races a deadline in real seconds. The call is still unanswered at that moment: the
 /// service does not say `expired` before the deadline the call carries.
-fn expired_once(rig: &Arc<Rig>, ahead: &Arc<AtomicI64>, reached: impl Fn() -> bool) -> Sent {
+fn expired_once(rig: &Arc<Rig>, reached: impl Fn() -> bool) -> Sent {
     let sent = Arc::new(sign(&CallSpec { secs: 60, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
     let waiting = {
         let (rig, sent) = (rig.clone(), sent.clone());
         std::thread::spawn(move || rig.outcome(&sent))
     };
-    let started = Instant::now();
-    while !reached() {
-        assert!(started.elapsed() < Duration::from_secs(60), "not reached: {:?}", rig.log);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    testguard::holds("the state in which the test moves the clock", reached);
     assert!(!waiting.is_finished(), "answered before the deadline: {:?}", rig.log);
-    ahead.store(120, Ordering::SeqCst);
-    assert_eq!(waiting.join().unwrap(), Outcome::Expired);
-    ahead.store(0, Ordering::SeqCst);
+    rig.clock.store(frozen() + 120, Ordering::SeqCst);
+    assert_eq!(testguard::join("the call's end at its deadline", waiting), Outcome::Expired);
+    rig.clock.store(frozen(), Ordering::SeqCst);
     Arc::into_inner(sent).unwrap()
 }
 
 #[test]
 fn with_no_answer_the_call_expires_at_its_deadline_by_our_own_clock_and_nothing_runs() {
-    let ahead = Arc::new(AtomicI64::new(0));
-    let rig = Arc::new(Rig::new(Plan::Silent).with_clock_ahead(&ahead));
-    expired_once(&rig, &ahead, || rig.pledge.count("submit") == 1);
+    let rig = Arc::new(Rig::new(Plan::Silent));
+    expired_once(&rig, || rig.pledge.count("submit") == 1);
     assert!(rig.ran().is_empty());
     rig.pledge.wait_for("closed");
 }
 
 #[test]
 fn an_approval_that_arrives_after_the_deadline_is_worth_nothing() {
-    let ahead = Arc::new(AtomicI64::new(0));
-    let rig = Arc::new(Rig::new(Plan::Silent).with_clock_ahead(&ahead));
+    let rig = Arc::new(Rig::new(Plan::Silent));
     let late = Seen::default();
     rig.pledge.set(Plan::ApproveWhen(late.clone(), 1, rig.pki.confirmed.clone()));
-    expired_once(&rig, &ahead, || rig.pledge.count("submit") == 1);
+    expired_once(&rig, || rig.pledge.count("submit") == 1);
     late.one_more();
-    std::thread::sleep(Duration::from_millis(1500));
+    // Pledge writes its late approval and only then reads that the connection has ended: it has had its chance.
+    rig.pledge.wait_for("closed");
     assert!(rig.ran().is_empty(), "nothing started after the deadline");
 }
 
@@ -689,10 +739,11 @@ fn confirmed_placeholder() -> Plan {
 #[test]
 fn a_deadline_within_the_tolerance_of_ten_minutes_is_accepted_and_one_past_it_is_not() {
     let rig = Rig::new(Plan::Decline);
-    assert_eq!(
-        word(&rig.outcome(&sign(&CallSpec { secs: 650, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }))),
-        "declined"
-    );
+    let ahead = |secs| sign(&CallSpec { secs, ..spec(&rig.pki.jan_agent, "sys kit", &[]) });
+    assert_eq!(word(&rig.outcome(&ahead(660))), "declined");
+    assert_eq!(word(&rig.outcome(&ahead(661))), "refused/invalid");
+    assert!(rig.log_has("exact=deadline-too-far"), "{:?}", rig.log);
+    assert_eq!(rig.pledge.count("submit"), 1, "nobody was asked about the second");
 }
 
 #[test]
@@ -731,14 +782,17 @@ fn a_used_identifier_is_refused_by_the_service_and_never_reaches_pledge_twice() 
 #[test]
 fn a_second_arrival_while_the_first_waits_is_refused_and_the_first_is_not_disturbed() {
     let rig = Arc::new(Rig::new(Plan::Silent));
-    let sent = Arc::new(sign(&CallSpec { secs: 3, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
+    let sent = Arc::new(rig.jan("sys kit", &[]));
     let first = {
         let (rig, sent) = (rig.clone(), sent.clone());
         std::thread::spawn(move || rig.outcome(&sent))
     };
     rig.pledge.wait_for("submit");
     assert_eq!(word(&rig.outcome(&sent)), "refused/invalid");
-    assert_eq!(first.join().unwrap(), Outcome::Expired);
+    assert!(rig.log_has("exact=call-used"), "{:?}", rig.log);
+    assert!(!first.is_finished(), "the first still waits: {:?}", rig.log);
+    rig.clock.store(deadline_of(&sent), Ordering::SeqCst);
+    assert_eq!(testguard::join("the first call's end at its deadline", first), Outcome::Expired);
     assert_eq!(rig.pledge.count("submit"), 1);
 }
 
@@ -747,14 +801,9 @@ fn a_restart_with_identifiers_on_disk_does_not_forget_them() {
     let rig = Rig::new(Plan::Decline);
     let sent = rig.jan("sys kit", &[]);
     assert_eq!(rig.outcome(&sent), Outcome::Declined);
-    // A new service on the same directory: a restart.
-    let runner = InProcess {
-        audit_file: rig.audit.clone(),
-        lock_dir: rig.dispatcher_dir.path().join("locks"),
-        user: "probe".into(),
-        before: None,
-    };
-    let (restarted, log) = make_service(&rig.pki, rig.pledge.link(), &rig.used, runner, 16);
+    // A new service on the same directory: a restart. It purges, by the machine's clock, what is past: the call's
+    // deadline is an hour ahead of that (`frozen`).
+    let (restarted, log) = rig.service_with(rig.pledge.link(), rig.runner(rig.locks()));
     match restarted.handle(&sent.tool(), &AtomicBool::new(false)) {
         Handled::Outcome { outcome, .. } => assert_eq!(word(&outcome), "refused/invalid"),
         other => panic!("{other:?}"),
@@ -777,10 +826,11 @@ fn when_the_agent_goes_away_the_request_is_cancelled_and_an_approval_that_comes_
     };
     rig.pledge.wait_for("submit");
     cancel.store(true, Ordering::SeqCst);
-    assert_eq!(waiting.join().unwrap(), Handled::Cancelled);
+    assert_eq!(testguard::join("the end of the cancelled call", waiting), Handled::Cancelled);
     later.one_more();
     rig.pledge.wait_for("cancel");
-    std::thread::sleep(Duration::from_millis(1200));
+    // Pledge writes its late approval before it reads on, to the end of the connection: it has had its chance.
+    rig.pledge.wait_for("closed");
     assert!(rig.ran().is_empty(), "nothing ran");
     assert_eq!(rig.service.waiting(), 0);
     // The identifier stays spent.
@@ -789,8 +839,7 @@ fn when_the_agent_goes_away_the_request_is_cancelled_and_an_approval_that_comes_
 
 #[test]
 fn an_answer_with_an_unknown_result_is_no_answer_and_the_wait_goes_on() {
-    let ahead = Arc::new(AtomicI64::new(0));
-    let rig = Arc::new(Rig::new(Plan::UnknownThen(None)).with_clock_ahead(&ahead));
+    let rig = Arc::new(Rig::new(Plan::UnknownThen(None)));
     rig.pledge.set(Plan::UnknownThen(Some(rig.pki.confirmed.clone())));
     assert_eq!(word(&rig.outcome(&rig.jan("sys kit", &[]))), "done");
     assert!(rig.log_has("no answer"), "{:?}", rig.log);
@@ -798,17 +847,16 @@ fn an_answer_with_an_unknown_result_is_no_answer_and_the_wait_goes_on() {
     let unknown = || rig.log.lock().unwrap().iter().filter(|line| line.contains("no answer")).count();
     let before = unknown();
     // An unknown result alone does not end the wait: it ends at the deadline.
-    expired_once(&rig, &ahead, || unknown() > before);
+    expired_once(&rig, || unknown() > before);
 }
 
 #[test]
 fn an_answer_for_a_request_the_service_is_not_waiting_on_is_dropped_and_nothing_is_acted_on() {
-    let ahead = Arc::new(AtomicI64::new(0));
-    let rig = Arc::new(Rig::new(Plan::Silent).with_clock_ahead(&ahead));
+    let rig = Arc::new(Rig::new(Plan::Silent));
     // A valid approval, but of another request's bytes, arrives for another hash: dropped and logged.
     rig.pledge.set(Plan::Foreign { key: rig.pki.confirmed.clone(), then_own: false });
     // The foreign answer does not end the wait: it ends at the deadline.
-    expired_once(&rig, &ahead, || rig.log_has("a message for a request not held: ignored"));
+    expired_once(&rig, || rig.log_has("a message for a request not held: ignored"));
     assert!(rig.ran().is_empty(), "nothing ran on it");
     // The same, and then the real approval: only that one is acted on, once.
     rig.pledge.set(Plan::Foreign { key: rig.pki.confirmed.clone(), then_own: true });
@@ -856,13 +904,7 @@ fn the_door_is_checked_from_this_side() {
     // Not the person's uid.
     let mut link = rig.pledge.link();
     link.uid += 1;
-    let (service, log) = make_service(
-        &rig.pki,
-        link,
-        &rig.used,
-        InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
-        16,
-    );
+    let (service, log) = rig.service_with(link, rig.runner(rig.used.clone()));
     let sent = rig.jan("sys kit", &[]);
     assert!(matches!(
         service.handle(&sent.tool(), &AtomicBool::new(false)),
@@ -874,13 +916,7 @@ fn the_door_is_checked_from_this_side() {
     std::os::unix::fs::symlink(&rig.pledge.socket, &linked).unwrap();
     let mut link = rig.pledge.link();
     link.socket = linked;
-    let (service, log) = make_service(
-        &rig.pki,
-        link,
-        &rig.used,
-        InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
-        16,
-    );
+    let (service, log) = rig.service_with(link, rig.runner(rig.used.clone()));
     let sent = rig.jan("sys kit", &[]);
     assert!(matches!(
         service.handle(&sent.tool(), &AtomicBool::new(false)),
@@ -890,21 +926,14 @@ fn the_door_is_checked_from_this_side() {
     // Nothing there.
     let mut link = rig.pledge.link();
     link.socket = rig.pledge.dir.join("absent.sock");
-    let (service, _) = make_service(
-        &rig.pki,
-        link,
-        &rig.used,
-        InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
-        16,
-    );
+    let (service, _) = rig.service_with(link, rig.runner(rig.used.clone()));
     let sent = rig.jan("sys kit", &[]);
     assert!(matches!(
         service.handle(&sent.tool(), &AtomicBool::new(false)),
         Handled::Outcome { outcome: Outcome::Unavailable, .. }
     ));
+    // At once, not at the deadline: the clock has not moved, so no deadline could have come.
     assert_eq!(rig.pledge.count("submit"), 0, "nothing was sent to anything but the real door");
-    // At once, not at the deadline: the call (30 s) has most of its time left when the answer is there.
-    assert!(now_unix() < deadline_of(&sent), "not at the deadline");
 }
 
 #[test]
@@ -921,9 +950,8 @@ fn a_store_that_cannot_be_written_means_no_call() {
 fn a_call_with_parameters_that_rate_would_reject_is_answered_busy_by_a_full_service_unrated() {
     // Everything the service's own code does for a call happens inside a slot: a full service answers busy before it rates, so
     // a call that `rate` would have refused as invalid is told busy while the service is full (and the refusal when it is not).
-    let ahead = Arc::new(AtomicI64::new(0));
-    let rig = Arc::new(Rig::with(Plan::Silent, 1, None).with_clock_ahead(&ahead));
-    let first = Arc::new(sign(&CallSpec { secs: 60, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
+    let rig = Arc::new(Rig::with(Plan::Silent, 1, None));
+    let first = Arc::new(rig.jan("sys kit", &[]));
     let waiting = {
         let (rig, first) = (rig.clone(), first.clone());
         std::thread::spawn(move || rig.outcome(&first))
@@ -931,19 +959,17 @@ fn a_call_with_parameters_that_rate_would_reject_is_answered_busy_by_a_full_serv
     rig.pledge.wait_for("submit");
     let bad = rig.jan("test read", &["not-absolute"]);
     assert_eq!(rig.handle(&bad), Handled::Busy, "full: busy, not refused");
-    ahead.store(120, Ordering::SeqCst);
-    assert_eq!(waiting.join().unwrap(), Outcome::Expired);
-    ahead.store(0, Ordering::SeqCst);
+    rig.clock.store(deadline_of(&first), Ordering::SeqCst);
+    assert_eq!(testguard::join("the first call's end at its deadline", waiting), Outcome::Expired);
+    rig.clock.store(frozen(), Ordering::SeqCst);
     assert_eq!(word(&rig.outcome(&bad)), "refused/invalid", "not full: the refusal it always was");
 }
 
 #[test]
 fn only_so_many_calls_wait_and_the_next_is_busy_without_taking_its_identifier() {
-    // The first waits until the test moves the service's clock past its deadline: with a real 3 s deadline a loaded
-    // machine let it expire, freeing its place, before the second was handled.
-    let ahead = Arc::new(AtomicI64::new(0));
-    let rig = Arc::new(Rig::with(Plan::Silent, 1, None).with_clock_ahead(&ahead));
-    let first = Arc::new(sign(&CallSpec { secs: 60, ..spec(&rig.pki.jan_agent, "sys kit", &[]) }));
+    // The first waits, and holds its place, until the test moves the clock to its deadline.
+    let rig = Arc::new(Rig::with(Plan::Silent, 1, None));
+    let first = Arc::new(rig.jan("sys kit", &[]));
     let waiting = {
         let (rig, first) = (rig.clone(), first.clone());
         std::thread::spawn(move || rig.outcome(&first))
@@ -951,9 +977,9 @@ fn only_so_many_calls_wait_and_the_next_is_busy_without_taking_its_identifier() 
     rig.pledge.wait_for("submit");
     let second = rig.jan("sys kit", &[]);
     assert_eq!(rig.handle(&second), Handled::Busy);
-    ahead.store(120, Ordering::SeqCst);
-    assert_eq!(waiting.join().unwrap(), Outcome::Expired);
-    ahead.store(0, Ordering::SeqCst);
+    rig.clock.store(deadline_of(&first), Ordering::SeqCst);
+    assert_eq!(testguard::join("the first call's end at its deadline", waiting), Outcome::Expired);
+    rig.clock.store(frozen(), Ordering::SeqCst);
     // The refused one may be asked again.
     rig.pledge.set(Plan::Decline);
     assert_eq!(rig.outcome(&second), Outcome::Declined);
@@ -994,13 +1020,7 @@ fn the_dispatchers_exit_codes_reach_the_agent_as_the_documented_outcomes_and_the
         (1, "unavailable", "sudo-refused"),
     ] {
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let (mut service, log) = make_service(
-            &rig.pki,
-            rig.pledge.link(),
-            &rig.used,
-            InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
-            16,
-        );
+        let (mut service, log) = rig.service_with(rig.pledge.link(), rig.runner(rig.used.clone()));
         service.actions.runner = Box::new(Fixed { rc, asked: asked.clone() });
         let sent = rig.jan("sys kit", &[]);
         match service.handle(&sent.tool(), &AtomicBool::new(false)) {
@@ -1047,13 +1067,7 @@ fn a_run_that_may_have_started_is_failed_and_only_a_certain_not_started_is_unava
         (Ok(output(255, false, Some(11))), "failed", "dispatcher-signal:11"),
         (Ok(output(101, false, None)), "failed", "dispatcher-code:101"),
     ] {
-        let (mut service, log) = make_service(
-            &rig.pki,
-            rig.pledge.link(),
-            &rig.used,
-            InProcess { audit_file: rig.audit.clone(), lock_dir: rig.used.clone(), user: "probe".into(), before: None },
-            16,
-        );
+        let (mut service, log) = rig.service_with(rig.pledge.link(), rig.runner(rig.used.clone()));
         service.actions.runner = Box::new(Canned(Mutex::new(Some(given))));
         let sent = rig.jan("sys kit", &[]);
         match service.handle(&sent.tool(), &AtomicBool::new(false)) {
@@ -1069,15 +1083,16 @@ fn a_call_whose_dispatcher_waits_past_the_deadline_for_the_lock_is_expired_and_n
     let rig = Rig::new(Plan::Silent);
     rig.pledge.set(confirmed(&rig));
     // Something else holds the identity's lock for longer than the call has left.
-    let held = crate::lock::take(&rig.dispatcher_dir.path().join("locks"), "probe").unwrap();
-    // The dispatcher reads the real clock: no event can stand for this deadline. Far enough that signing, the approval and
-    // the dispatcher's start on a busy machine end before it, and nearer than the dispatcher's own wait for the lock (10 s).
-    let sent = sign(&CallSpec { secs: 9, ..spec(&rig.pki.jan_agent, "sys kit", &[]) });
+    let held = crate::lock::take(&rig.locks(), "probe").unwrap();
+    // The deadline comes while the dispatcher waits for the lock: the clock is moved at its first pause.
+    let sent = rig.jan("sys kit", &[]);
+    let (clock, until) = (rig.clock.clone(), deadline_of(&sent));
+    rig.time.at_pause(move |_| clock.store(until, Ordering::SeqCst));
     assert_eq!(rig.outcome(&sent), Outcome::Expired);
-    // Expired at the deadline (the wait for the lock was cut there), not before it.
-    assert!(now_unix() >= deadline_of(&sent), "expired before the deadline");
+    // It is the dispatcher that says so, after waiting for the lock.
+    assert!(rig.time.pauses() > 0 && rig.log_has("dispatcher-deadline"), "{:?}", rig.log);
+    // The dispatcher has returned: freeing the lock now starts nothing.
     drop(held);
-    std::thread::sleep(Duration::from_millis(300));
     assert!(!rig.ran().iter().any(|l| l.starts_with("event=start")), "the verb did not start: {:?}", rig.ran());
     assert!(
         rig.ran().iter().any(|l| l.starts_with("event=expired ") && l.contains(&format!(" call={}", sent.id))),
@@ -1433,36 +1448,39 @@ mod streaming {
     use crate::mcp::{HttpRequest, Mcp, ResponseWriter};
     use serde_json::{Value, json};
 
-    type Head = (Duration, u16, Vec<(String, String)>);
+    type Head = (u16, Vec<(String, String)>);
 
-    /// Records what is written, and when. `fail_after_head` makes a body write fail: the client is gone.
+    /// Records what is written, in order. `fail_after_head` makes a body write fail: the client is gone.
     struct Recorder {
-        started: Instant,
         head: Option<Head>,
-        chunks: Vec<(Duration, String)>,
+        chunks: Vec<String>,
         fail_after_head: bool,
         seen: Seen,
+        /// A dispatcher's audit file, and what it held when the head was written.
+        audit: Option<PathBuf>,
+        ran_at_head: String,
     }
 
     impl Recorder {
         fn new() -> Recorder {
             Recorder {
-                started: Instant::now(),
                 head: None,
                 chunks: Vec::new(),
                 fail_after_head: false,
                 seen: Seen::default(),
+                audit: None,
+                ran_at_head: String::new(),
             }
         }
 
         fn comments(&self) -> usize {
-            self.chunks.iter().filter(|(_, c)| c.starts_with(": keepalive")).count()
+            self.chunks.iter().filter(|c| c.starts_with(": keepalive")).count()
         }
 
         fn messages(&self) -> Vec<Value> {
             self.chunks
                 .iter()
-                .filter_map(|(_, c)| c.strip_prefix("event: message\ndata: "))
+                .filter_map(|c| c.strip_prefix("event: message\ndata: "))
                 .map(|data| serde_json::from_str(data.trim_end()).unwrap())
                 .collect()
         }
@@ -1471,7 +1489,10 @@ mod streaming {
     impl ResponseWriter for Recorder {
         fn head(&mut self, status: u16, headers: &[(String, String)]) -> std::io::Result<()> {
             assert!(self.head.is_none(), "one head");
-            self.head = Some((self.started.elapsed(), status, headers.to_vec()));
+            if let Some(audit) = &self.audit {
+                self.ran_at_head = std::fs::read_to_string(audit).unwrap_or_default();
+            }
+            self.head = Some((status, headers.to_vec()));
             Ok(())
         }
 
@@ -1483,7 +1504,7 @@ mod streaming {
             if bytes.starts_with(b": keepalive") {
                 self.seen.one_more();
             }
-            self.chunks.push((self.started.elapsed(), String::from_utf8(bytes.to_vec()).unwrap()));
+            self.chunks.push(String::from_utf8(bytes.to_vec()).unwrap());
             Ok(())
         }
     }
@@ -1504,7 +1525,7 @@ mod streaming {
     }
 
     fn content_type(r: &Recorder) -> String {
-        r.head.as_ref().unwrap().2.iter().find(|(k, _)| k == "Content-Type").unwrap().1.clone()
+        r.head.as_ref().unwrap().1.iter().find(|(k, _)| k == "Content-Type").unwrap().1.clone()
     }
 
     #[test]
@@ -1514,10 +1535,11 @@ mod streaming {
         // The person answers only after five comments have been seen: the order is what is shown, not
         // how many fit in a stretch of wall time.
         rig.pledge.set(Plan::ApproveWhen(out.seen.clone(), 5, rig.pki.confirmed.clone()));
-        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(100));
+        // A comment at every tick of the stream: how far apart they are is the transport's matter, not shown here.
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::ZERO);
         mcp.serve(&request(&rig.jan("sys kit", &[]), Some(json!("tok"))), &AtomicBool::new(false), &mut out);
 
-        let (_, status, _) = out.head.clone().unwrap();
+        let (status, _) = out.head.clone().unwrap();
         assert_eq!(status, 200);
         assert_eq!(content_type(&out), "text/event-stream");
         // The head came first, then at least five comments, then the answer, which is the last thing.
@@ -1527,30 +1549,22 @@ mod streaming {
         let last = messages.last().unwrap();
         assert_eq!(last["id"], 9);
         assert!(last["result"]["content"][0]["text"].as_str().unwrap().contains("\"outcome\":\"done\""));
-        assert!(out.chunks.last().unwrap().1.starts_with("event: message"), "{:?}", out.chunks.last());
-        assert!(out.chunks[..out.chunks.len() - 1].iter().all(|(_, c)| c.starts_with(": keepalive")));
-        // Comments are not spammed: the keepalive interval (100 ms) is a lower bound on the spacing. (A slow
-        // machine only widens the gaps, so this holds under load.)
-        let times: Vec<_> = out.chunks.iter().map(|(t, _)| *t).collect();
-        assert!(times.windows(2).take(4).all(|w| w[1] - w[0] >= Duration::from_millis(80)), "{times:?}");
+        assert!(out.chunks.last().unwrap().starts_with("event: message"), "{:?}", out.chunks.last());
+        assert!(out.chunks[..out.chunks.len() - 1].iter().all(|c| c.starts_with(": keepalive")));
     }
 
     #[test]
     fn something_is_written_while_a_verb_runs_too() {
         let rig = Rig::new(Plan::Silent);
         rig.pledge.set(confirmed(&rig));
-        // The dispatcher is held up for a while just before it runs the verb.
+        // The dispatcher is held up just before it runs the verb.
         let mut out = Recorder::new();
         let seen = out.seen.clone();
-        let runner = InProcess {
-            audit_file: rig.audit.clone(),
-            lock_dir: rig.dispatcher_dir.path().join("locks"),
-            user: "probe".into(),
-            // Held until five comments have been seen while it is held (not for a stretch of wall time).
-            before: Some(Box::new(move || seen.wait_for(5))),
-        };
-        let (service, _) = make_service(&rig.pki, rig.pledge.link(), &rig.used, runner, 16);
-        let mcp = Mcp::new(&service).with_keepalive(Duration::from_millis(100));
+        let mut runner = rig.runner(rig.locks());
+        // Held until five more comments have been seen than there were when it was held.
+        runner.before = Some(Box::new(move || seen.wait_for(seen.count() + 5)));
+        let (service, _) = rig.service_with(rig.pledge.link(), runner);
+        let mcp = Mcp::new(&service).with_keepalive(Duration::ZERO);
         mcp.serve(&request(&rig.jan("sys kit", &[]), Some(json!(1))), &AtomicBool::new(false), &mut out);
         let after_running = out.comments();
         assert!(after_running >= 5, "{after_running} comments while the person was asked and the verb ran");
@@ -1571,7 +1585,7 @@ mod streaming {
         mcp.serve(&request(&wrong, Some(json!("t"))), &AtomicBool::new(false), &mut out);
         assert_eq!(content_type(&out), "application/json");
         assert_eq!(out.comments(), 0);
-        assert!(out.chunks[0].1.contains("invalid"), "{:?}", out.chunks);
+        assert!(out.chunks[0].contains("invalid"), "{:?}", out.chunks);
         // Busy is a plain 503 as well.
         let busy = Rig::with(Plan::Silent, 0, None);
         let mut out = Recorder::new();
@@ -1580,18 +1594,19 @@ mod streaming {
             &AtomicBool::new(false),
             &mut out,
         );
-        assert_eq!(out.head.unwrap().1, 503);
+        assert_eq!(out.head.unwrap().0, 503);
     }
 
     #[test]
     fn without_a_progress_token_the_answer_is_plain_json_when_it_is_decided() {
         let rig = Rig::new(Plan::Silent);
-        rig.pledge.set(Plan::ApproveAfter(Duration::from_millis(400), rig.pki.confirmed.clone()));
-        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(50));
+        rig.pledge.set(confirmed(&rig));
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::ZERO);
         let mut out = Recorder::new();
+        out.audit = Some(rig.audit.clone());
         mcp.serve(&request(&rig.jan("sys kit", &[]), None), &AtomicBool::new(false), &mut out);
         assert_eq!(content_type(&out), "application/json");
-        assert!(out.head.as_ref().unwrap().0 >= Duration::from_millis(300), "the head waits for the answer");
+        assert!(out.ran_at_head.contains("event=done "), "the head waits for the answer: {:?}", out.ran_at_head);
         assert_eq!(out.comments(), 0);
         assert_eq!(out.chunks.len(), 1);
     }
@@ -1599,7 +1614,7 @@ mod streaming {
     #[test]
     fn a_client_that_is_gone_when_a_write_fails_cancels_the_call_and_nothing_runs() {
         let rig = Rig::new(Plan::Silent);
-        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::from_millis(50));
+        let mcp = Mcp::new(&rig.service).with_keepalive(Duration::ZERO);
         let mut out = Recorder::new();
         out.fail_after_head = true;
         let sent = rig.jan("sys kit", &[]);
@@ -1625,7 +1640,7 @@ mod streaming {
         };
         rig.pledge.wait_for("submit");
         cancel.store(true, Ordering::SeqCst);
-        worker.join().unwrap();
+        testguard::join("the end of the cancelled stream", worker);
         rig.pledge.wait_for("cancel");
         assert!(rig.ran().is_empty());
     }
@@ -1643,15 +1658,15 @@ mod http_tests {
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()
     }
 
+    /// The limits of a connection, for the tests that are not about them: the machine's pace does not run into the
+    /// time for a request's head.
+    fn limits() -> Limits {
+        Limits { header_timeout: HANG_GUARD, ..Limits::default() }
+    }
+
     /// A service on the rig's pledge, with its own dispatcher state.
     fn service_of(rig: &Rig) -> Arc<Service> {
-        let runner = InProcess {
-            audit_file: rig.audit.clone(),
-            lock_dir: rig.dispatcher_dir.path().join("locks"),
-            user: "probe".into(),
-            before: None,
-        };
-        Arc::new(make_service(&rig.pki, rig.pledge.link(), &rig.used, runner, 16).0)
+        Arc::new(rig.service_with(rig.pledge.link(), rig.runner(rig.locks())).0)
     }
 
     fn request(body: &Value, extra_headers: &str) -> Vec<u8> {
@@ -1671,23 +1686,22 @@ mod http_tests {
         json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": sent.name, "arguments": {"params": sent.params}, "_meta": meta}})
     }
 
-    /// What arrived, and when: the status, the headers and the pieces of the chunked body.
+    /// What arrived: the status, the headers and the pieces of the chunked body, in order.
     struct Reply {
         status: u16,
         headers: Vec<(String, String)>,
-        head_at: Duration,
-        chunks: Vec<(Duration, String)>,
+        chunks: Vec<String>,
     }
 
     impl Reply {
         fn comments(&self) -> usize {
-            self.chunks.iter().filter(|(_, c)| c.starts_with(": keepalive")).count()
+            self.chunks.iter().filter(|c| c.starts_with(": keepalive")).count()
         }
 
         fn messages(&self) -> Vec<Value> {
             self.chunks
                 .iter()
-                .filter_map(|(_, c)| c.strip_prefix("event: message\ndata: "))
+                .filter_map(|c| c.strip_prefix("event: message\ndata: "))
                 .map(|d| serde_json::from_str(d.trim_end()).unwrap())
                 .collect()
         }
@@ -1705,7 +1719,6 @@ mod http_tests {
 
     /// As [`read_reply`], counting each keepalive comment in `seen` as it arrives.
     async fn read_reply_counting<S: AsyncReadExt + Unpin>(stream: &mut S, seen: Option<&Seen>) -> Reply {
-        let started = Instant::now();
         let mut buffer = Vec::new();
         let mut byte = [0u8; 4096];
         let end = loop {
@@ -1716,7 +1729,6 @@ mod http_tests {
             assert!(n > 0, "closed before a head: {:?}", String::from_utf8_lossy(&buffer));
             buffer.extend_from_slice(&byte[..n]);
         };
-        let head_at = started.elapsed();
         let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
         let mut lines = head.split("\r\n");
         let status: u16 = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
@@ -1734,7 +1746,7 @@ mod http_tests {
                     let size =
                         usize::from_str_radix(std::str::from_utf8(&rest[..line_end]).unwrap().trim(), 16).unwrap();
                     if size == 0 {
-                        return Reply { status, headers, head_at, chunks };
+                        return Reply { status, headers, chunks };
                     }
                     if rest.len() < line_end + 2 + size + 2 {
                         break;
@@ -1743,19 +1755,19 @@ mod http_tests {
                     if data.starts_with(": keepalive") {
                         seen.iter().for_each(|seen| seen.one_more());
                     }
-                    chunks.push((started.elapsed(), data));
+                    chunks.push(data);
                     rest.drain(..line_end + 2 + size + 2);
                 }
             } else if length.is_some_and(|l| rest.len() >= l) {
-                chunks.push((started.elapsed(), String::from_utf8(rest).unwrap()));
-                return Reply { status, headers, head_at, chunks };
+                chunks.push(String::from_utf8(rest).unwrap());
+                return Reply { status, headers, chunks };
             }
             let n = stream.read(&mut byte).await.unwrap();
             if n == 0 {
                 if !chunked && length.is_none() && !rest.is_empty() {
-                    chunks.push((started.elapsed(), String::from_utf8(rest).unwrap()));
+                    chunks.push(String::from_utf8(rest).unwrap());
                 }
-                return Reply { status, headers, head_at, chunks };
+                return Reply { status, headers, chunks };
             }
             rest.extend_from_slice(&byte[..n]);
         }
@@ -1770,7 +1782,7 @@ mod http_tests {
         let (mut client, server) = tokio::io::duplex(1 << 16);
         tokio::spawn(serve_connection(server, service.clone(), limits));
         client.write_all(bytes).await.unwrap();
-        read_reply_counting(&mut client, seen).await
+        testguard::within("the whole response", read_reply_counting(&mut client, seen)).await
     }
 
     #[test]
@@ -1778,34 +1790,30 @@ mod http_tests {
         let rig = Rig::new(Plan::Decline);
         let service = service_of(&rig);
         runtime().block_on(async {
-            let ping = exchange(
-                &service,
-                Limits::default(),
-                &request(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}), ""),
-            )
-            .await;
+            let ping =
+                exchange(&service, limits(), &request(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}), "")).await;
             assert_eq!(ping.status, 200);
             assert_eq!(ping.header("content-type"), Some("application/json"));
             assert_eq!(ping.chunks.len(), 1);
-            assert_eq!(serde_json::from_str::<Value>(&ping.chunks[0].1).unwrap()["id"], 1);
+            assert_eq!(serde_json::from_str::<Value>(&ping.chunks[0]).unwrap()["id"], 1);
             let origin = exchange(
                 &service,
-                Limits::default(),
+                limits(),
                 &request(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}), "Origin: http://evil\r\n"),
             )
             .await;
             assert_eq!(origin.status, 403);
-            let get = exchange(&service, Limits::default(), b"GET /mcp HTTP/1.1\r\nHost: probe\r\n\r\n").await;
+            let get = exchange(&service, limits(), b"GET /mcp HTTP/1.1\r\nHost: probe\r\n\r\n").await;
             assert_eq!(get.status, 405);
             // More than the layer's 64 KiB: refused, whatever the client does next.
             let big = json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "pad": "x".repeat(70_000)});
-            assert_eq!(exchange(&service, Limits::default(), &request(&big, "")).await.status, 413);
+            assert_eq!(exchange(&service, limits(), &request(&big, "")).await.status, 413);
             // Not HTTP at all: hyper's own refusal, and the connection closes.
             let (mut client, server) = tokio::io::duplex(4096);
-            tokio::spawn(serve_connection(server, service.clone(), Limits::default()));
+            tokio::spawn(serve_connection(server, service.clone(), limits()));
             client.write_all(b"\x16\x03\x01 not http\r\n\r\n").await.unwrap();
             let mut rest = Vec::new();
-            let _ = tokio::time::timeout(Duration::from_secs(3), client.read_to_end(&mut rest)).await;
+            let _ = testguard::within("the server's close", client.read_to_end(&mut rest)).await;
             assert!(
                 String::from_utf8_lossy(&rest).starts_with("HTTP/1.1 400") || rest.is_empty(),
                 "{:?}",
@@ -1818,13 +1826,17 @@ mod http_tests {
     fn a_client_that_sends_no_head_is_dropped_at_the_header_timeout() {
         let rig = Rig::new(Plan::Decline);
         let service = service_of(&rig);
-        runtime().block_on(async {
+        // A runtime whose clock is its own: it goes on to the next timer when nothing else is left to do.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+        runtime.block_on(async {
             let (mut client, server) = tokio::io::duplex(4096);
-            let limits = Limits { header_timeout: Duration::from_millis(300), ..Limits::default() };
+            let limits = Limits::default();
             let handler = tokio::spawn(serve_connection(server, service.clone(), limits));
             client.write_all(b"POST /mcp HTTP/1.1\r\nHost: pro").await.unwrap(); // and nothing more
-            let ended = tokio::time::timeout(Duration::from_secs(3), handler).await;
-            assert!(ended.is_ok(), "the connection was not dropped");
+            // Twice the header's time on that clock: a connection held for any longer time is still open then.
+            let ended = tokio::time::timeout(limits.header_timeout * 2, handler).await;
+            let ended = ended.expect("the connection was not dropped").unwrap();
+            assert!(ended.as_ref().is_err_and(|e| e.is_timeout()), "dropped for the head's time: {ended:?}");
         });
     }
 
@@ -1837,7 +1849,7 @@ mod http_tests {
         let service = service_of(&rig);
         let sent = rig.jan("sys kit", &[]);
         runtime().block_on(async {
-            let limits = Limits { keepalive: Duration::from_millis(100), ..Limits::default() };
+            let limits = Limits { keepalive: Duration::ZERO, ..limits() };
             let reply =
                 exchange_counting(&service, limits, &request(&call_body(&sent, Some("tok")), ""), Some(&seen)).await;
             assert_eq!(reply.status, 200);
@@ -1847,11 +1859,10 @@ mod http_tests {
             let messages = reply.messages();
             assert_eq!(messages.len(), 1, "no notice of progress");
             assert!(messages[0]["result"]["content"][0]["text"].as_str().unwrap().contains("\"outcome\":\"done\""));
-            // The head came before any comment and the answer after all of them.
+            // The answer came after every comment, and last.
             let last = reply.chunks.last().unwrap();
-            assert!(last.1.starts_with("event: message"), "{last:?}");
-            assert!(reply.chunks[..reply.chunks.len() - 1].iter().all(|(_, c)| c.starts_with(": keepalive")));
-            assert!(reply.chunks.iter().all(|(t, _)| *t >= reply.head_at));
+            assert!(last.starts_with("event: message"), "{last:?}");
+            assert!(reply.chunks[..reply.chunks.len() - 1].iter().all(|c| c.starts_with(": keepalive")));
         });
     }
 
@@ -1860,21 +1871,22 @@ mod http_tests {
         let rig = Rig::new(Plan::Silent);
         let service = service_of(&rig);
         let sent = rig.jan("sys kit", &[]);
-        runtime().block_on(async {
-            // The default keepalive is 15 seconds: noticing the client at the next comment would take that long.
+        // The runtime lives until the end of the test: one that ends drops the response, which cancels the call too.
+        let runtime = runtime();
+        runtime.block_on(async {
+            // No comment is ever due: the client's going is the one thing that can be noticed.
+            let limits = Limits { keepalive: Duration::MAX, ..limits() };
             let (mut client, server) = tokio::io::duplex(1 << 16);
-            tokio::spawn(serve_connection(server, service.clone(), Limits::default()));
+            tokio::spawn(serve_connection(server, service.clone(), limits));
             client.write_all(&request(&call_body(&sent, Some("tok")), "")).await.unwrap();
             let mut head = [0u8; 256];
-            let n = client.read(&mut head).await.unwrap();
+            let n = testguard::within("the stream's head", client.read(&mut head)).await.unwrap();
             assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 200"));
             drop(client); // the agent is gone
         });
-        let started = Instant::now();
         rig.pledge.wait_for("cancel");
-        assert!(started.elapsed() < Duration::from_secs(60), "{:?}", started.elapsed());
+        testguard::holds("the cancelled call's place to be free", || service.waiting() == 0);
         assert!(rig.ran().is_empty(), "nothing ran");
-        assert_eq!(service.waiting(), 0);
     }
 
     #[test]
@@ -1887,7 +1899,7 @@ mod http_tests {
         runtime().block_on(async {
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
             let (stop, shutdown) = tokio::sync::oneshot::channel();
-            let server = tokio::spawn(accept_loop(listener, service.clone(), Limits::default(), shutdown));
+            let server = tokio::spawn(accept_loop(listener, service.clone(), limits(), shutdown));
             let (a, b) = (rig.jan("sys kit", &[]), rig.jan("sys kit", &[]));
             let ask = |sent: Sent| {
                 let socket = socket.clone();
@@ -1897,17 +1909,17 @@ mod http_tests {
                     read_reply(&mut stream).await
                 }
             };
-            let (first, second) = tokio::join!(ask(a), ask(b));
+            let (first, second) = testguard::within("both responses", async { tokio::join!(ask(a), ask(b)) }).await;
             for reply in [first, second] {
                 assert_eq!(reply.status, 200);
-                let body: Value = serde_json::from_str(&reply.chunks[0].1).unwrap();
+                let body: Value = serde_json::from_str(&reply.chunks[0]).unwrap();
                 assert!(
                     body["result"]["content"][0]["text"].as_str().unwrap().contains("\"outcome\":\"done\""),
                     "{body}"
                 );
             }
             stop.send(()).unwrap();
-            tokio::time::timeout(Duration::from_secs(3), server).await.expect("the loop ended").unwrap();
+            testguard::within("the end of the accept loop", server).await.unwrap();
         });
         assert_eq!(rig.pledge.count("submit"), 2);
     }
@@ -1917,16 +1929,21 @@ mod http_tests {
     /// under the known limits.
     mod stuck_in_rate {
         use super::*;
+        use crate::http::{Incoming, MAX_CONNECTIONS};
         use p_act::rating::Rating;
         use p_act::service::outcome::Outcome as Told;
         use p_act::service::{Actions, Approved, Caller, Rejected, ToolSpec};
-        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        use tokio::net::{UnixListener, UnixStream};
+        use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
         /// Probe's actions, but `rate` does not return until released: a stat that waits on a mount that hangs.
         struct Stuck {
             inner: crate::service::ProbeActions,
-            entered: Arc<AtomicUsize>,
-            release: Arc<AtomicBool>,
+            /// Told of every call that gets into `rate`.
+            entered: UnboundedSender<()>,
+            /// Nothing is ever sent: `rate` hangs until the sender is dropped.
+            released: Mutex<mpsc::Receiver<()>>,
         }
 
         impl Actions for Stuck {
@@ -1947,10 +1964,8 @@ mod http_tests {
             }
 
             fn rate(&self, _: &Caller, _: &str, _: &[String]) -> Result<Rating, Rejected> {
-                self.entered.fetch_add(1, Ordering::SeqCst);
-                while !self.release.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                let _ = self.entered.send(());
+                let _ = self.released.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
                 Err(Rejected::Invalid("released".into()))
             }
 
@@ -1967,29 +1982,26 @@ mod http_tests {
             }
         }
 
-        /// How many calls get into `rate` when `clients` connect, each with its own call, and stay (or go at once).
-        /// `expect` calls must get into `rate`; the next must not (and, when the service is full, is answered busy).
-        fn reached(
-            clients: usize,
-            stay: bool,
-            max_waiting: usize,
-            expect: usize,
-        ) -> (usize, Option<(u16, Option<String>)>) {
-            let runtime = runtime();
+        /// A service of `max_waiting` places whose `rate` hangs. The test drops `release` to let it return, and an
+        /// assertion that fails drops it too, so that a failure is a failure and not a runtime that never ends:
+        /// declare the runtime before this, so that `release` goes first.
+        struct Hung {
+            rig: Rig,
+            service: Arc<p_act::service::Service<Stuck>>,
+            entered: UnboundedReceiver<()>,
+            release: mpsc::Sender<()>,
+        }
+
+        fn hung(max_waiting: usize) -> Hung {
             let rig = Rig::new(Plan::Silent);
-            let (entered, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
-            let runner = InProcess {
-                audit_file: rig.audit.clone(),
-                lock_dir: rig.dispatcher_dir.path().join("locks"),
-                user: "probe".into(),
-                before: None,
-            };
+            let (told, entered) = unbounded_channel();
+            let (release, released) = mpsc::channel();
             let actions = Stuck {
-                inner: crate::service::ProbeActions::new(Box::new(runner)),
-                entered: entered.clone(),
-                release: release.clone(),
+                inner: crate::service::ProbeActions::new(Box::new(rig.runner(rig.locks()))),
+                entered: told,
+                released: Mutex::new(released),
             };
-            let service = Arc::new(p_act::service::Service::new(
+            let service = p_act::service::Service::new(
                 Settings {
                     host: HOST.into(),
                     person: "jan".into(),
@@ -2002,89 +2014,104 @@ mod http_tests {
                 rig.pledge.link(),
                 actions,
                 Box::new(|_| {}),
-            ));
-            let socket_dir = crate::testdir::for_sockets("pr");
-            let socket = socket_dir.join("probe.sock");
-            // Whatever happens below (an assertion that fails included) the stuck `rate`s are released, so that a failure is a
-            // failure and not a runtime that never ends.
-            struct Release(Arc<AtomicBool>);
-            impl Drop for Release {
-                fn drop(&mut self) {
-                    self.0.store(true, Ordering::SeqCst);
-                }
+            )
+            .with_clock(service_clock(&rig.clock));
+            Hung { rig, service: Arc::new(service), entered, release }
+        }
+
+        /// One thread for the accept loop, the connections and the test: what one has done before it gives up the
+        /// thread, the next one sees.
+        fn one_thread() -> tokio::runtime::Runtime {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+        }
+
+        /// A listener that counts how often it is asked for a connection.
+        struct Counting {
+            listener: UnixListener,
+            asked: Arc<AtomicUsize>,
+        }
+
+        impl Incoming for Counting {
+            type Io = UnixStream;
+
+            fn accept(&self) -> impl std::future::Future<Output = std::io::Result<UnixStream>> + Send {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                async move { self.listener.accept().await.map(|(stream, _)| stream) }
             }
-            // Declared after the runtime, so that it is dropped before it: the runtime waits for its blocking threads.
-            let _release = Release(release.clone());
-            let calls: Vec<Sent> = (0..clients).map(|_| rig.jan("sys kit", &[])).collect();
-            runtime.block_on(async {
-                let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-                let (stop, shutdown) = tokio::sync::oneshot::channel();
-                let server = tokio::spawn(accept_loop(listener, service.clone(), Limits::default(), shutdown));
-                let mut kept = Vec::new();
-                let mut refused = None;
-                for (index, sent) in calls.iter().enumerate() {
-                    let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
-                    // What the count must reach for this call, read **before** it is sent: read after, a call that is quick
-                    // has been counted already and the test would wait for one more, which never comes.
-                    let want = entered.load(Ordering::SeqCst) + 1;
-                    stream.write_all(&request(&call_body(sent, None), "")).await.unwrap();
-                    // The call is in `rate` (stuck) before the next client comes; then this one stays or goes.
-                    if index < expect {
-                        // One that must get in: it is waited for for as long as a loaded machine needs (a minute), never taken
-                        // for a refusal because it is slow.
-                        let until = Instant::now() + Duration::from_secs(60);
-                        while entered.load(Ordering::SeqCst) < want {
-                            assert!(
-                                Instant::now() < until,
-                                "call {index} of {expect} that must get in did not, in a minute"
-                            );
-                            tokio::time::sleep(Duration::from_millis(5)).await;
-                        }
-                    } else {
-                        // One that must not: it is given a good while to show it does (and, where it is answered, the answer is read).
-                        let until = Instant::now() + Duration::from_millis(1500);
-                        while entered.load(Ordering::SeqCst) < want && Instant::now() < until {
-                            tokio::time::sleep(Duration::from_millis(5)).await;
-                        }
-                        assert!(
-                            entered.load(Ordering::SeqCst) < want,
-                            "call {index} got into rate: past the bound of {expect}"
-                        );
-                        let reply = tokio::time::timeout(
-                            Duration::from_secs(if stay { 2 } else { 30 }),
-                            read_reply(&mut stream),
-                        )
-                        .await;
-                        refused = reply.ok().map(|r| (r.status, r.header("retry-after").map(str::to_string)));
-                        break;
-                    }
-                    if stay {
-                        kept.push(stream);
-                    }
-                }
-                let count = entered.load(Ordering::SeqCst);
-                release.store(true, Ordering::SeqCst);
-                drop(kept);
-                let _ = stop.send(());
-                let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
-                (count, refused)
-            })
+        }
+
+        /// A client that has sent `sent`.
+        async fn client(socket: &Path, sent: &Sent) -> UnixStream {
+            let mut stream = UnixStream::connect(socket).await.unwrap();
+            stream.write_all(&request(&call_body(sent, None), "")).await.unwrap();
+            stream
         }
 
         #[test]
         fn while_the_clients_stay_and_the_service_allows_more_the_connection_limit_bounds_the_calls_in_rate() {
-            let (count, _) = reached(crate::http::MAX_CONNECTIONS + 6, true, 1000, crate::http::MAX_CONNECTIONS);
-            assert_eq!(count, crate::http::MAX_CONNECTIONS, "the 65th connection is not accepted while 64 are held");
+            let runtime = one_thread();
+            let Hung { rig, service, mut entered, release } = hung(1000);
+            let calls: Vec<Sent> = (0..=MAX_CONNECTIONS).map(|_| rig.jan("sys kit", &[])).collect();
+            let socket_dir = crate::testdir::for_sockets("pr");
+            let socket = socket_dir.join("probe.sock");
+            runtime.block_on(async {
+                let asked = Arc::new(AtomicUsize::new(0));
+                let listener = Counting { listener: UnixListener::bind(&socket).unwrap(), asked: asked.clone() };
+                let (stop, shutdown) = tokio::sync::oneshot::channel();
+                let server = tokio::spawn(accept_loop(listener, service.clone(), limits(), shutdown));
+                let mut kept = Vec::new();
+                for (index, sent) in calls[..MAX_CONNECTIONS].iter().enumerate() {
+                    kept.push(client(&socket, sent).await);
+                    testguard::within(&format!("call {index} to get into rate"), entered.recv()).await;
+                }
+                let mut next = client(&socket, &calls[MAX_CONNECTIONS]).await;
+                // The loop takes a place before it asks for a connection, and it has run since it accepted the last one
+                // (that one's call is in `rate`): with every place held it has not asked for another.
+                assert_eq!(asked.load(Ordering::SeqCst), MAX_CONNECTIONS, "the next connection is not accepted");
+                assert!(entered.try_recv().is_err());
+                // It was waiting: with the places free again it is accepted and answered.
+                drop(release);
+                let reply = testguard::within("the answer to the connection that waited", read_reply(&mut next)).await;
+                assert_eq!(reply.status, 200);
+                drop(kept);
+                let _ = stop.send(());
+                testguard::within("the end of the accept loop", server).await.unwrap();
+            });
         }
 
         #[test]
         fn clients_that_have_gone_cannot_add_calls_in_rate_beyond_max_waiting_and_the_next_is_answered_busy_unrated() {
             let max_waiting = 16;
-            let (count, refused) = reached(max_waiting + 20, false, max_waiting, max_waiting);
-            // Every call that is rated holds a slot while it is in `rate`: the clients go, the threads stay stuck, and the slots
-            // with them. Before the slot moved ahead of `rate`, 100 calls got in here (more than the 64 connections).
-            assert_eq!(count, max_waiting, "calls in rate at once");
-            assert_eq!(refused, Some((503, Some("5".to_string()))), "the next one: busy, Retry-After, never rated");
+            let runtime = one_thread();
+            let Hung { rig, service, mut entered, release } = hung(max_waiting);
+            let calls: Vec<Sent> = (0..=max_waiting).map(|_| rig.jan("sys kit", &[])).collect();
+            let socket_dir = crate::testdir::for_sockets("pr");
+            let socket = socket_dir.join("probe.sock");
+            runtime.block_on(async {
+                let listener = UnixListener::bind(&socket).unwrap();
+                let (stop, shutdown) = tokio::sync::oneshot::channel();
+                let server = tokio::spawn(accept_loop(listener, service.clone(), limits(), shutdown));
+                for (index, sent) in calls[..max_waiting].iter().enumerate() {
+                    // The client goes once its call is in `rate`; the call stays there, and holds its place. Before the
+                    // place was taken ahead of `rate`, 100 calls got in here (more than the 64 connections).
+                    let _gone = client(&socket, sent).await;
+                    testguard::within(&format!("call {index} to get into rate"), entered.recv()).await;
+                }
+                // The next one's answer is the later event: it is not in `rate` before it.
+                let mut next = client(&socket, &calls[max_waiting]).await;
+                let reply = testguard::within("the answer to the call past the bound", async {
+                    tokio::select! {
+                        reply = read_reply(&mut next) => reply,
+                        _ = entered.recv() => panic!("a call got into rate past the bound of {max_waiting}"),
+                    }
+                })
+                .await;
+                assert_eq!((reply.status, reply.header("retry-after")), (503, Some("5")), "busy, never rated");
+                assert!(entered.try_recv().is_err());
+                drop(release);
+                let _ = stop.send(());
+                testguard::within("the end of the accept loop", server).await.unwrap();
+            });
         }
     }
 }

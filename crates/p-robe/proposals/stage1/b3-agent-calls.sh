@@ -99,9 +99,9 @@ for pair in $IDS; do
 done
 
 # -- the service's log and the dispatcher's, by call identifier ---------------------------------------------------
-# journald may be a moment behind the calls: wait (up to 15 s) for the last call's lines before reading them.
+# journald may be a moment behind the calls: wait for the last call's lines before reading them.
 LASTID=${IDS##* }; LASTID=${LASTID%%:*}
-[ -z "$LASTID" ] || journal_has "id=$LASTID" 15 -t probe --since "$STARTED"
+[ -z "$LASTID" ] || journal_has "id=$LASTID" "$HANG_GUARD" -t probe --since "$STARTED"
 JOURNAL=$(journalctl -t probe --since "$STARTED" --no-pager 2>/dev/null)
 for pair in $IDS; do
   id=${pair%%:*}; want=${pair#*:}

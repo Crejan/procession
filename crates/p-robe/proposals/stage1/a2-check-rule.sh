@@ -12,6 +12,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 root_only "$STATEDIR" d || { echo "STOP: $STATEDIR is missing or is not root's alone: a1-prepare.sh has not passed (or something else made that name); nothing was checked."; exit 1; }
 LOG=$STATEDIR/check.log
 : > "$LOG"
+# The journal is read from here on: a line of an earlier run is not taken for one of this one.
+STARTED=$(date '+%Y-%m-%d %H:%M:%S')
 
 U1=3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11
 U2=3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a12
@@ -78,25 +80,32 @@ run "a --within of three tokens is refused by the dispatcher (64): one form, no 
 run "a verb that can carry text from the host, approved as plain: refused like one above the rating (64)" 64 \
   "sudo -n $PROBE --within secret,lasting,outage,plain --call $U9 --until $(( $(date +%s) + 300 )) sys kit"
 
-# The lock: held by someone else (flock, as root) for 3 seconds. A call with --call waits for it and runs.
-flock "$LOCK" sleep 3 &
-sleep 1
+# The lock: taken by this script (flock, as root) before the call is made, so that the call meets it held.
+hold_lock() {
+  exec 9>>"$LOCK"
+  flock -w "$HANG_GUARD" 9 || stop "the identity's lock $LOCK was not free to take within $HANG_GUARD s: who holds it?"
+}
+# A call with --call waits for it and runs. Nothing says that the dispatcher has begun to wait, so the lock is let go after
+# 3 seconds: the check below wants a wait of half a second or more.
+hold_lock
+( sleep 3; flock -u 9 ) &
 run "a call waits for the identity's lock and then runs (0)" 0 \
   "sudo -n $PROBE --within open,none,none,text --call $U6 --until $(( $(date +%s) + 300 )) sys kit"
 wait
-# Held for 6 seconds, the deadline 2 seconds away: the wait is cut at the deadline and the verb is not started.
-flock "$LOCK" sleep 6 &
-sleep 1
+exec 9>&-
+# Held until the call has returned, the deadline 2 seconds away: the wait is cut at the deadline and the verb is not started.
+hold_lock
 DEADLINE=$(( $(date +%s) + 2 ))
 run "the deadline passes while waiting for the lock: expired, not started (76)" 76 \
   "sudo -n $PROBE --within open,none,none,text --call $U7 --until $DEADLINE sys kit"
-wait
+exec 9>&-
 run "another program is not in the rule (sudo refuses, 1)" 1 \
   "sudo -n /bin/true"
 
 # The audit lines: tag probe, joined by the call's identifier.
-sleep 1
 if command -v journalctl >/dev/null 2>&1; then
+  # journald may be a moment behind: wait for the line of the last call that writes one.
+  journal_has "call=$U7" "$HANG_GUARD" -t probe --since "$STARTED"
   journalctl -t probe --no-pager -n 200 > "$LOG.syslog" 2>/dev/null
 else
   : > "$LOG.syslog"

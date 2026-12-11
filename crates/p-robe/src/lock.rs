@@ -5,6 +5,95 @@ use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// What the dispatcher reads the time from: the clock a call's deadline is judged by, and the one a wait for the
+/// lock is measured and slept by. The machine's ([`System`]) in every build; only a unit test of this crate has
+/// another to put in its place.
+pub(crate) trait Time: Send + Sync {
+    /// Seconds since the epoch.
+    fn unix(&self) -> i64;
+    /// A reading that only goes forward, from some fixed instant.
+    fn monotonic(&self) -> Duration;
+    /// Lets `how_long` pass.
+    fn pause(&self, how_long: Duration);
+}
+
+/// The machine's time.
+pub(crate) struct System;
+
+impl Time for System {
+    fn unix(&self) -> i64 {
+        p_act::Timestamp::now().map_or(0, p_act::Timestamp::unix)
+    }
+
+    fn monotonic(&self) -> Duration {
+        static FROM: OnceLock<Instant> = OnceLock::new();
+        FROM.get_or_init(Instant::now).elapsed()
+    }
+
+    fn pause(&self, how_long: Duration) {
+        std::thread::sleep(how_long);
+    }
+}
+
+/// A time that only the test moves: a pause takes none of the machine's.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    type AtPause = Box<dyn FnMut(usize) + Send>;
+
+    pub(crate) struct Moved {
+        unix: Box<dyn Fn() -> i64 + Send + Sync>,
+        passed: Mutex<Duration>,
+        pauses: AtomicUsize,
+        at_pause: Mutex<Option<AtPause>>,
+    }
+
+    impl Moved {
+        /// The seconds since the epoch are what `unix` says; the other clock stands until something pauses.
+        pub(crate) fn reading(unix: impl Fn() -> i64 + Send + Sync + 'static) -> Arc<Moved> {
+            Arc::new(Moved {
+                unix: Box::new(unix),
+                passed: Mutex::default(),
+                pauses: AtomicUsize::new(0),
+                at_pause: Mutex::new(None),
+            })
+        }
+
+        /// Runs `run` at every pause, with its number from 1: where a test makes the world change during a wait.
+        pub(crate) fn at_pause(&self, run: impl FnMut(usize) + Send + 'static) {
+            *self.at_pause.lock().unwrap() = Some(Box::new(run));
+        }
+
+        pub(crate) fn pauses(&self) -> usize {
+            self.pauses.load(Ordering::SeqCst)
+        }
+    }
+
+    impl super::Time for Moved {
+        fn unix(&self) -> i64 {
+            (self.unix)()
+        }
+
+        fn monotonic(&self) -> Duration {
+            *self.passed.lock().unwrap()
+        }
+
+        fn pause(&self, how_long: Duration) {
+            *self.passed.lock().unwrap() += how_long;
+            let number = self.pauses.fetch_add(1, Ordering::SeqCst) + 1;
+            assert!(number < 100_000, "a wait that its own clock never ends");
+            if let Some(run) = self.at_pause.lock().unwrap().as_mut() {
+                run(number);
+            }
+        }
+    }
+}
 
 /// Why no lock was taken.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,17 +153,20 @@ pub fn take(dir: &Path, identity: &str) -> Result<Taken, Fault> {
     }
 }
 
-/// As [`take`], but a lock that is held is waited for, up to `max`, asking again every 20 ms (a `flock`
-/// that blocks cannot be given up on without a thread). `max` of zero is [`take`].
+/// How often a held lock is asked for again.
+const STEP: Duration = Duration::from_millis(20);
+
+/// As [`take`], but a lock that is held is waited for, up to `max` by `time`, asking again every [`STEP`] (a
+/// `flock` that blocks cannot be given up on without a thread). `max` of zero is [`take`].
 ///
 /// # Errors
 /// As [`take`]; [`Fault::Busy`] only after `max` has passed.
-pub fn take_waiting(dir: &Path, identity: &str, max: std::time::Duration) -> Result<Taken, Fault> {
-    let started = std::time::Instant::now();
+pub(crate) fn take_waiting(dir: &Path, identity: &str, max: Duration, time: &dyn Time) -> Result<Taken, Fault> {
+    let started = time.monotonic();
     loop {
         match take(dir, identity) {
-            Err(Fault::Busy) => match pause(max, started.elapsed()) {
-                Some(pause) => std::thread::sleep(pause),
+            Err(Fault::Busy) => match pause(max, time.monotonic().saturating_sub(started)) {
+                Some(pause) => time.pause(pause),
                 None => return Err(Fault::Busy),
             },
             other => return other,
@@ -84,9 +176,9 @@ pub fn take_waiting(dir: &Path, identity: &str, max: std::time::Duration) -> Res
 
 /// How long to sleep before asking again, `elapsed` into a wait of `max`: `None` once the time is up.
 /// One clock reading decides both whether and how long.
-fn pause(max: std::time::Duration, elapsed: std::time::Duration) -> Option<std::time::Duration> {
+fn pause(max: Duration, elapsed: Duration) -> Option<Duration> {
     let left = max.saturating_sub(elapsed);
-    (!left.is_zero()).then(|| left.min(std::time::Duration::from_millis(20)))
+    (!left.is_zero()).then(|| left.min(STEP))
 }
 
 /// Why a directory or file that root executes from is not safe, or `None`:
@@ -139,41 +231,45 @@ mod tests {
 
     #[test]
     fn a_lock_that_is_held_is_waited_for_until_it_is_free_or_the_time_is_up() {
-        use std::time::{Duration, Instant};
         let dir = crate::testdir::new("lock");
         let held = take(&dir, "jan").unwrap();
-        // Time up: busy, after about the time asked.
-        let started = Instant::now();
-        assert_eq!(take_waiting(&dir, "jan", Duration::from_millis(300)).unwrap_err(), Fault::Busy);
-        assert!(started.elapsed() >= Duration::from_millis(300));
+        let clock = || fake::Moved::reading(|| 0);
+        let max = STEP * 15;
+        // Time up: busy, after the time asked.
+        let time = clock();
+        assert_eq!(take_waiting(&dir, "jan", max, &*time).unwrap_err(), Fault::Busy);
+        assert_eq!((time.monotonic(), time.pauses()), (max, 15));
         // Zero is no wait.
-        assert_eq!(take_waiting(&dir, "jan", Duration::ZERO).unwrap_err(), Fault::Busy);
-        // Freed during the wait: taken. The clock starts before the releaser does: the bound holds however late either runs.
-        let started = Instant::now();
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            drop(held);
+        let time = clock();
+        assert_eq!(take_waiting(&dir, "jan", Duration::ZERO, &*time).unwrap_err(), Fault::Busy);
+        assert_eq!(time.pauses(), 0);
+        // Freed during the wait, at its third pause: taken then.
+        let time = clock();
+        let mut held = Some(held);
+        time.at_pause(move |number| {
+            if number == 3 {
+                drop(held.take());
+            }
         });
-        assert!(matches!(take_waiting(&dir, "jan", Duration::from_secs(60)).unwrap(), Taken::Held(_)));
-        assert!(started.elapsed() >= Duration::from_millis(200));
-        releaser.join().unwrap();
-        // What is not a wait's business is refused at once: a symlink, no directory.
+        assert!(matches!(take_waiting(&dir, "jan", max, &*time).unwrap(), Taken::Held(_)));
+        assert_eq!(time.pauses(), 3);
+        // What is not a wait's business is refused at once, without a pause: a symlink, no directory.
+        let time = clock();
         std::os::unix::fs::symlink(dir.join("x"), dir.join("eva.lock")).unwrap();
-        // (Refused at once: with a wait of 60 s the test would not end otherwise.)
-        assert!(matches!(take_waiting(&dir, "eva", Duration::from_secs(60)), Err(Fault::Refused(_))));
-        assert!(matches!(take_waiting(&dir.join("absent"), "jan", Duration::from_secs(5)), Ok(Taken::NoDirectory)));
+        assert!(matches!(take_waiting(&dir, "eva", max, &*time), Err(Fault::Refused(_))));
+        assert!(matches!(take_waiting(&dir.join("absent"), "jan", max, &*time), Ok(Taken::NoDirectory)));
+        assert_eq!(time.pauses(), 0);
     }
 
     #[test]
     fn a_wait_whose_time_is_up_ends_wherever_the_clock_stands() {
-        use std::time::Duration;
-        let max = Duration::from_millis(300);
-        assert_eq!(pause(max, Duration::ZERO), Some(Duration::from_millis(20)));
-        assert_eq!(pause(max, Duration::from_millis(295)), Some(Duration::from_millis(5)));
+        let max = STEP * 15;
+        assert_eq!(pause(max, Duration::ZERO), Some(STEP));
+        assert_eq!(pause(max, max - STEP / 4), Some(STEP / 4));
         // At the limit and past it (the clock moved on since the lock was asked for): no pause, no underflow.
         assert_eq!(pause(max, max), None);
-        assert_eq!(pause(max, max + Duration::from_nanos(1)), None);
-        assert_eq!(pause(Duration::ZERO, Duration::from_secs(1)), None);
+        assert_eq!(pause(max, Duration::MAX), None);
+        assert_eq!(pause(Duration::ZERO, STEP), None);
     }
 
     #[test]

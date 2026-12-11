@@ -6,7 +6,7 @@
 //! `GOLDEN_UPDATE=1 cargo test ... golden` rewrites the files (and, once, the fixed calls in `tests/golden/fixtures/`): the
 //! diff is then the review of a change to a form. Without it a difference fails the test, with both texts.
 //!
-//! Fixed: the clock (`FIXED_NOW`, advancing in real time from there, because a wait for a deadline needs one that moves),
+//! Fixed: the clock (it stands at `FIXED_NOW`; the case of a deadline that passes moves it, once pledge has the request),
 //! the calls and their signatures (committed fixtures: the service does not verify the agent's signature in stage 1, pledge
 //! does; it composes the request around the bytes it is given), the identifiers, the answer a verb gives (a stand-in runner).
 //! What cannot be fixed is said at the place.
@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use crate::mcp::{HttpRequest, Mcp, ResponseWriter};
 use crate::runner::{RunError, RunOutput};
 
-/// 2026-11-10 (UTC), the second the clock of these tests starts at.
+/// 2026-11-10 (UTC), the second the clock of these tests stands at.
 const FIXED_NOW: i64 = 1_794_400_000;
 
 fn golden_dir() -> PathBuf {
@@ -164,11 +164,6 @@ fn case(name: &'static str, fixture: &'static str, plan: Plan, plan_label: &'sta
     Case { name, fixture, tool: None, call: None, plan, plan_label, runner: None, twice: false }
 }
 
-fn clock_from_fixed() -> crate::service::Clock {
-    let started = Instant::now();
-    Box::new(move || Timestamp::from_unix(FIXED_NOW + i64::try_from(started.elapsed().as_secs()).unwrap()).unwrap())
-}
-
 fn post(body: &str) -> HttpRequest {
     HttpRequest {
         method: "POST".into(),
@@ -203,7 +198,7 @@ fn show_response(response: &crate::mcp::HttpResponse) -> String {
 }
 
 /// One call of the stage-1 flow, end to end: what pledge was sent, what the service logged, what the agent was told.
-fn run_case(pki: &Pki, pledge: &FakePledge, fixtures: &[Fixture], case: Case) -> String {
+fn run_case(pki: &Pki, pledge: &FakePledge, fixtures: &[Fixture], clock: &Arc<AtomicI64>, case: Case) -> String {
     let fixture = fixtures.iter().find(|f| f.spec.name == case.fixture).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let used = dir.path().join("used");
@@ -213,12 +208,13 @@ fn run_case(pki: &Pki, pledge: &FakePledge, fixtures: &[Fixture], case: Case) ->
         lock_dir: dir.path().join("locks"),
         user: "probe".into(),
         before: None,
+        time: None,
     };
     pledge.set(case.plan.clone());
     pledge.events.lock().unwrap().clear();
-    let (mut service, log) = make_service(pki, pledge.link(), &used, dummy, 16);
+    clock.store(FIXED_NOW, Ordering::SeqCst);
+    let (mut service, log) = make_service(pki, pledge.link(), &used, dummy, 16, clock);
     service.actions.runner = Box::new(Canned(Mutex::new(case.runner)));
-    let service = service.with_clock(clock_from_fixed());
     let mcp = Mcp::new(&service);
     let tool = case.tool.map_or_else(|| fixture.spec.action.replace(' ', "_"), String::from);
     let call = case.call.unwrap_or(&fixture.call);
@@ -244,7 +240,10 @@ fn run_case(pki: &Pki, pledge: &FakePledge, fixtures: &[Fixture], case: Case) ->
     text
 }
 
-fn the_cases(pki: &Pki) -> Vec<Case> {
+fn the_cases(pki: &Pki, clock: &Arc<AtomicI64>) -> Vec<Case> {
+    // The deadline of `kit-short`, which comes once pledge has the request.
+    let hand = clock.clone();
+    let comes = Plan::SilentAfterDoing(Arc::new(move || hand.store(FIXED_NOW + 2, Ordering::SeqCst)));
     let automatic = Plan::Approve(pki.automatic.clone());
     let sys = |name, plan: &Plan, label, runner| Case { runner, ..case(name, "kit", plan.clone(), label) };
     let mut cases = vec![
@@ -252,7 +251,7 @@ fn the_cases(pki: &Pki) -> Vec<Case> {
         Case { runner: ok(0), ..case("done-internal-rating", "procs", automatic.clone(), "approve (automatic key)") },
         case("declined", "kit", Plan::Decline, "decline"),
         case("expired-by-pledge", "kit", Plan::Expire, "expired by pledge"),
-        case("expired-at-the-deadline", "kit-short", Plan::Silent, "no answer, the call has 2 s"),
+        case("expired-at-the-deadline", "kit-short", comes, "no answer, the call has 2 s"),
         case("refused-not-allowed", "kit", Plan::Refuse(PledgeReason::Ceiling), "refuse: ceiling"),
         case("refused-invalid", "kit", Plan::Refuse(PledgeReason::Malformed), "refuse: malformed"),
         case("refused-try-later", "kit", Plan::Refuse(PledgeReason::Limit), "refuse: limit"),
@@ -328,8 +327,9 @@ fn golden_the_stage_1_cases_request_log_and_mcp_answer() {
     let pledge = FakePledge::start(&pki.host_pub, Plan::Silent);
     let fixtures = fixtures();
     let mut text = String::new();
-    for case in the_cases(&pki) {
-        text.push_str(&run_case(&pki, &pledge, &fixtures, case));
+    let clock = clock_at(FIXED_NOW);
+    for case in the_cases(&pki, &clock) {
+        text.push_str(&run_case(&pki, &pledge, &fixtures, &clock, case));
     }
     let name = if cfg!(feature = "test-verbs") { "service-cases.test-verbs.txt" } else { "service-cases.txt" };
     check(name, &text);
@@ -356,8 +356,9 @@ fn golden_the_mcp_protocol_answers_and_refusals() {
         lock_dir: dir.path().join("l"),
         user: "probe".into(),
         before: None,
+        time: None,
     };
-    let (service, _) = make_service(&pki, pledge.link(), dir.path(), dummy, 16);
+    let (service, _) = make_service(&pki, pledge.link(), dir.path(), dummy, 16, &clock_at(frozen()));
     let mcp = Mcp::new(&service);
     let json_headers = [("Accept", "application/json, text/event-stream"), ("Content-Type", "application/json")];
     let big = "x".repeat(crate::mcp::BODY_MAX + 1);
@@ -533,8 +534,9 @@ fn golden_the_tools_listing_with_the_mark_in_meta() {
         lock_dir: dir.path().join("l"),
         user: "probe".into(),
         before: None,
+        time: None,
     };
-    let (service, _) = make_service(&pki, pledge.link(), dir.path(), dummy, 16);
+    let (service, _) = make_service(&pki, pledge.link(), dir.path(), dummy, 16, &clock_at(frozen()));
     let response =
         Mcp::new(&service).handle(&post(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#), &AtomicBool::new(false));
     let value: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
@@ -587,11 +589,12 @@ fn golden_the_stream_of_a_call_that_waits() {
         lock_dir: dir.path().join("l"),
         user: "probe".into(),
         before: None,
+        time: None,
     };
-    let (mut service, _) = make_service(&pki, pledge.link(), &used, dummy, 16);
+    let (mut service, _) = make_service(&pki, pledge.link(), &used, dummy, 16, &clock_at(FIXED_NOW));
     service.actions.runner = Box::new(Canned(Mutex::new(ok(0))));
-    let service = service.with_clock(clock_from_fixed());
-    let mcp = Mcp::new(&service).with_keepalive(Duration::from_millis(100));
+    // A comment at every tick of the stream, until pledge has been shown three.
+    let mcp = Mcp::new(&service).with_keepalive(Duration::ZERO);
     let mut out = Stream { parts: Vec::new(), seen };
     mcp.serve(
         &post(&tool_call_body("sys_kit", &[], &fixture.call, &fixture.sig, Some("tok"))),

@@ -32,6 +32,8 @@ pub use p_act::service::store;
 pub mod table;
 #[cfg(test)]
 mod testdir;
+#[cfg(test)]
+mod testguard;
 #[cfg(feature = "test-verbs")]
 pub mod testverbs;
 pub use p_act::service::text_rule;

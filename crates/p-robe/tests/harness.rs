@@ -35,7 +35,7 @@ fn the_message_says_how_the_process_ended_and_what_it_wrote() {
     let text = panic.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(text.contains("the process: exited:"), "{text}");
     assert!(text.contains("what it wrote (") && text.contains("err: pledge:"), "{text}");
-    assert!(text.contains("agent.sock does not answer"), "{text}");
+    assert!(text.contains("pledge serve did not start"), "{text}");
 }
 
 // ---- the umask ---------------------------------------------------------------------------------------------

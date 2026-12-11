@@ -13,20 +13,18 @@ use p_act::service::broker_testkit::{Conn, DECLINED, Offer, ScriptedBroker, Site
 use p_act::service::{Approver, BrokerLink, Timing};
 use std::os::unix::fs::PermissionsExt as _;
 
-/// The times, scaled so that a test does not wait ninety seconds (as `p_act`'s own broker tests).
-const TIMING: Timing = Timing {
-    ping: Duration::from_millis(100),
-    silence: Duration::from_secs(60),
-    tick: Duration::from_millis(10),
-    io: Duration::from_secs(2),
-    pause: Duration::from_millis(50),
-    window: Duration::from_millis(400),
-};
+/// The product's times, but for the limits a slow step could run into (a handshake, a write, the first attempts, a
+/// silence): none of them is what these tests are about, so none is up before the hang guard's time.
+fn timing() -> Timing {
+    Timing { silence: HANG_GUARD, io: HANG_GUARD, window: HANG_GUARD, ..Timing::default() }
+}
 
 /// The service as `probe serve` builds it for a file with a `broker` block, against a scripted broker.
 struct BrokerRig {
     pki: Pki,
     broker: ScriptedBroker,
+    /// The site, whose one clock the broker, the service and the dispatcher read.
+    site: Site,
     service: Service,
     log: Arc<Mutex<Vec<String>>>,
     audit: PathBuf,
@@ -35,6 +33,10 @@ struct BrokerRig {
 
 impl BrokerRig {
     fn new<S: Fn(&mut Conn) + Send + Sync + 'static>(script: impl FnOnce(&Site) -> S) -> BrokerRig {
+        BrokerRig::with(timing(), script)
+    }
+
+    fn with<S: Fn(&mut Conn) + Send + Sync + 'static>(times: Timing, script: impl FnOnce(&Site) -> S) -> BrokerRig {
         let tls = TestTls::new("broker.test");
         let pki = Pki::new();
         let site = Site::new("jan");
@@ -68,10 +70,17 @@ impl BrokerRig {
         let socket = broker.socket().to_path_buf();
         let connector =
             Box::new(move || UnixStream::connect(&socket).map(|s| Box::new(s) as Box<dyn p_act::broker_tls::Wire>));
-        let link = BrokerLink::with_connector(settled, connector, TIMING).unwrap();
+        let link = BrokerLink::with_connector(settled, connector, times).unwrap();
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = log.clone();
-        let runner = InProcess { audit_file: audit.clone(), lock_dir: locks, user: "probe".into(), before: None };
+        let of_site = site.clone();
+        let runner = InProcess {
+            audit_file: audit.clone(),
+            lock_dir: locks,
+            user: "probe".into(),
+            before: None,
+            time: Some(Moved::reading(move || of_site.now())),
+        };
         let service = Service::open(
             &settings,
             crate::service::ProbeActions::new(Box::new(runner)),
@@ -80,12 +89,12 @@ impl BrokerRig {
         .unwrap()
         .with_broker_link(link)
         .with_clock(site.service_clock());
-        BrokerRig { pki, broker, service, log, audit, _dir: dir }
+        BrokerRig { pki, broker, site, service, log, audit, _dir: dir }
     }
 
     /// One call of jan's agent with `seconds` to its deadline: what the agent is told, and the service's log line.
     fn call(&self, action: &str, params: &[&str], seconds: i64) -> (Outcome, String) {
-        let sent = sign(&CallSpec { secs: seconds, ..spec(&self.pki.jan_agent, action, params) });
+        let sent = sign_at(&CallSpec { secs: seconds, ..spec(&self.pki.jan_agent, action, params) }, self.site.now());
         match self.service.handle(&sent.tool(), &AtomicBool::new(false)) {
             Handled::Outcome { outcome, id } => {
                 assert_eq!(id, sent.id);
@@ -112,7 +121,7 @@ fn approving(keys: &Site, automatic: bool, at: i64) -> impl Fn(&mut Conn) + Send
         let mut offer = if automatic { Offer::automatic(&keys, &submit) } else { Offer::new(&keys, &submit) };
         offer.at = at;
         conn.send(&offer.line(&submit));
-        conn.wait_for("\"type\":\"ack\"", Duration::from_secs(30));
+        conn.wait_for("\"type\":\"ack\"");
     }
 }
 
@@ -120,7 +129,7 @@ fn says(tail: &'static str) -> impl Fn(&mut Conn) + Send + Sync + 'static {
     move |conn: &mut Conn| {
         let submit = conn.submit();
         conn.send(&raw_answer(&submit, tail));
-        conn.wait_for("\"type\":\"ack\"", Duration::from_secs(5));
+        conn.wait_for("\"type\":\"ack\"");
     }
 }
 
@@ -168,14 +177,13 @@ fn a_broker_that_is_not_ready_is_unavailable_with_its_reason_and_is_not_asked_ag
 }
 
 #[test]
-fn a_broker_that_cannot_be_reached_is_unavailable_after_the_window_and_nothing_runs() {
-    let rig = BrokerRig::new(|_| |_: &mut Conn| {});
+fn a_broker_that_cannot_be_reached_is_unavailable_and_nothing_runs() {
+    // A window that is up after the first attempt: how long a service goes on trying is `p_act`'s, and its tests'.
+    let rig = BrokerRig::with(Timing { window: Duration::ZERO, ..timing() }, |_| |_: &mut Conn| {});
     std::fs::remove_file(rig.broker.socket()).unwrap();
-    let started = Instant::now();
     let (outcome, line) = rig.call("sys kit", &[], 30);
     assert_eq!(outcome, Outcome::Unavailable, "{line}");
     assert!(exact_has(&line, "no-route:broker-connect:connect:"), "{line}");
-    assert!(started.elapsed() >= TIMING.window, "tried for the whole window");
     assert!(rig.ran().is_empty());
 }
 
@@ -198,11 +206,13 @@ fn a_clearance_outside_its_time_is_refused_exactly_at_the_edges_and_nothing_runs
 #[test]
 fn a_call_that_probe_would_refuse_is_refused_before_the_broker_is_asked() {
     // Parameters the table does not accept: refused as invalid (as in the local form), and nobody is asked.
-    let rig = BrokerRig::new(|_| |_: &mut Conn| {});
+    let rig = BrokerRig::new(|site| approving(site, false, 0));
     let (outcome, line) = rig.call("sys kit", &["extra"], 30);
     assert_eq!(word(&outcome), "refused/invalid", "{line}");
-    assert_eq!(rig.broker.connections(), 0, "the broker was not asked");
     let (outcome, _) = rig.call("sys nothing", &[], 30);
     assert_eq!(word(&outcome), "refused/invalid");
-    assert_eq!(rig.broker.connections(), 0);
+    // A good call after them: its connection is the first the broker has seen.
+    let (outcome, line) = rig.call("sys kit", &[], 30);
+    assert!(matches!(outcome, Outcome::Done { rc: 0, .. }), "{outcome:?}: {line}");
+    assert_eq!((rig.broker.connections(), rig.broker.count("submit")), (1, 1), "the broker was asked once");
 }

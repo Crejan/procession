@@ -2,6 +2,10 @@
 //! this crate's MCP layer in process, and what the model is told.
 #![allow(dead_code, unused_imports)]
 
+/// The crate's one hang guard (`src/testguard.rs`, which its unit tests use too).
+#[path = "../../src/testguard.rs"]
+pub mod testguard;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p_act::exchange::{
@@ -30,9 +34,9 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use testguard::HANG_GUARD;
 
 pub const HOST: &str = "a.example";
 
@@ -295,41 +299,43 @@ pub fn spawn_reading(command: &mut Command, program: &Path) -> (Reaped, Receiver
     (child, lines)
 }
 
-/// Waits (up to 30 seconds) for a line of the program's output that contains `needle` (its readiness line); if it exits
-/// or the time passes first, panics with everything it wrote.
+/// Waits for a line of the program's output that contains `needle` (its readiness line); if its output ends first, as
+/// it does when the program exits, panics with everything it wrote.
 pub fn wait_for_line(child: &mut Child, lines: &Receiver<String>, needle: &str, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
     let mut seen = Vec::new();
-    loop {
-        if let Ok(line) = lines.recv_timeout(Duration::from_millis(100)) {
-            if line.contains(needle) {
-                return;
-            }
-            seen.push(line);
-        }
-        if child.try_wait().ok().flatten().is_some() || Instant::now() > deadline {
-            start_failed_after(child, lines, seen, what);
-        }
+    match testguard::recv_where(lines, &mut seen, |line| line.contains(needle)) {
+        Ok(_) => {}
+        Err(why) => start_failed(child, lines, seen, why, what),
     }
 }
 
 /// Panics with everything a program that did not start said: its exit status (or that it is still running)
-/// and every line it wrote to standard output and standard error. A start failure always comes with the
-/// program's own words.
-pub fn start_failed(child: &mut Child, lines: &Receiver<String>, what: &str) -> ! {
-    start_failed_after(child, lines, Vec::new(), what)
-}
-
-/// As [`start_failed`], with the lines already read from `lines` (`seen`) put first.
-fn start_failed_after(child: &mut Child, lines: &Receiver<String>, seen: Vec<String>, what: &str) -> ! {
-    std::thread::sleep(Duration::from_millis(300)); // what it wrote last, and its readers, get a moment
-    let status = match child.try_wait() {
-        Ok(Some(status)) => format!("exited: {status}"),
-        Ok(None) => "still running".to_string(),
-        Err(e) => format!("status unknown: {e}"),
+/// and every line it wrote to standard output and standard error (`seen`, and what is still to come). A start
+/// failure always comes with the program's own words.
+fn start_failed(
+    child: &mut Child,
+    lines: &Receiver<String>,
+    seen: Vec<String>,
+    why: RecvTimeoutError,
+    what: &str,
+) -> ! {
+    let status = match why {
+        // Its output has ended, so it is ending: its status is the next thing it gives.
+        RecvTimeoutError::Disconnected => {
+            let status = testguard::until("the exit status of the program that did not start", || {
+                child.try_wait().expect("its status")
+            });
+            format!("exited: {status}")
+        }
+        RecvTimeoutError::Timeout => "still running".to_string(),
     };
+    let _ = child.kill();
+    let _ = child.wait();
     let mut written = seen;
-    written.extend(std::iter::from_fn(|| lines.try_recv().ok()));
+    // To the end of both readers: nothing it said is left behind.
+    while let Ok(line) = lines.recv_timeout(HANG_GUARD) {
+        written.push(line);
+    }
     panic!(
         "{what}\n  the process: {status}\n  what it wrote ({} lines):\n{}",
         written.len(),
@@ -393,26 +399,8 @@ impl Pledge {
         );
         let stdin = child.stdin.take().unwrap();
         // `pledge serve` binds agent.sock, control.sock and service.sock one after another and prints
-        // "pledge: serving." only after all three: ready means all three answer (the CLI talks to control.sock,
-        // the service to service.sock), not the first one that does.
-        let started = Instant::now();
-        for socket in ["agent.sock", "control.sock", "service.sock"] {
-            while UnixStream::connect(sockets.join(socket)).is_err() {
-                // If it has already gone, say so at once, with what it wrote; else after 60 seconds.
-                let exited = child.try_wait().ok().flatten();
-                if exited.is_some() || started.elapsed() > Duration::from_secs(60) {
-                    start_failed(
-                        &mut child,
-                        &lines,
-                        &format!(
-                            "pledge serve did not start: {socket} does not answer ({})",
-                            sockets.join(socket).display()
-                        ),
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
+        // "pledge: serving." only after all three: that line is its word that it is ready.
+        wait_for_line(&mut child, &lines, "pledge: serving.", "pledge serve did not start");
         (child, stdin, lines)
     }
 
@@ -431,22 +419,13 @@ impl Pledge {
 
     /// Waits for a line of pledge's output that starts with `prefix` (a dialog is on screen).
     pub fn wait_for(&self, prefix: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(line)
-                    if line
-                        .trim_start_matches("out: ")
-                        .trim_start_matches("err: ")
-                        .trim_start()
-                        .starts_with(prefix) =>
-                {
-                    return line;
-                }
-                Ok(_) => {}
-                Err(_) => panic!("pledge serve did not print a line starting {prefix:?}"),
-            }
-        }
+        let starts = |line: &String| {
+            line.trim_start_matches("out: ").trim_start_matches("err: ").trim_start().starts_with(prefix)
+        };
+        let mut passed = Vec::new();
+        testguard::recv_where(&self.lines, &mut passed, starts).unwrap_or_else(|why| {
+            panic!("pledge serve did not print a line starting {prefix:?} ({why}); it wrote:\n{}", passed.join("\n"))
+        })
     }
 
     /// The answers the dialogs will read, in order.
@@ -493,16 +472,9 @@ impl Pledge {
             .collect()
     }
 
-    /// Waits (up to `within`) until the record has an event named `event`; else panics with what pledge wrote.
-    pub fn wait_for_event(&self, event: &str, within: Duration) {
-        let deadline = Instant::now() + within;
-        while !self.history().iter().any(|e| e["event"] == event) {
-            if Instant::now() > deadline {
-                let written: Vec<String> = std::iter::from_fn(|| self.lines.try_recv().ok()).collect();
-                panic!("pledge recorded no {event} in {within:?}; it wrote:\n{}", written.join("\n"));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+    /// Waits until the record has an event named `event`.
+    pub fn wait_for_event(&self, event: &str) {
+        testguard::holds(&format!("{event} in pledge's record"), || self.history().iter().any(|e| e["event"] == event));
     }
 
     /// `pledge agents start` into a file: the bundle's bytes and the delegation's identifier.
@@ -545,21 +517,10 @@ impl Transport for InProcessMcp {
             body: request.to_string().into_bytes(),
         };
         // The model's cancel closes the connection: here, it sets the flag the layer watches.
-        let (gone, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let watcher = {
-            let (cancel, gone, done) = (cancel.clone(), gone.clone(), done.clone());
-            std::thread::spawn(move || {
-                while !done.load(Ordering::SeqCst) {
-                    if cancel.is_cancelled() {
-                        gone.store(true, Ordering::SeqCst);
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            })
-        };
+        let gone = Arc::new(AtomicBool::new(false));
+        let flag = gone.clone();
+        cancel.on_cancel(move || flag.store(true, Ordering::SeqCst));
         let response = Mcp::new(&self.service).handle(&http, &gone);
-        done.store(true, Ordering::SeqCst);
-        let _ = watcher.join();
         let content_type = response
             .headers
             .iter()
@@ -656,7 +617,7 @@ pub fn request_of(sent: &Value, rating: Rating) -> Request {
 /// Submits `request` on `service.sock` as the service would, and returns pledge's answer.
 pub fn submit(pledge: &Pledge, signer: &Signer, request: &Request) -> Answered {
     let mut stream = UnixStream::connect(pledge.sockets.join("service.sock")).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let sig = sign_request(signer, request).unwrap();
     write_message(&mut stream, &Message::Submit(Submit::new(request.clone(), &sig).unwrap()), ClearancePolicy::Refused)
         .unwrap();

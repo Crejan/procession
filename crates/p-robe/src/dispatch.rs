@@ -19,7 +19,7 @@ use std::time::Instant;
 use crate::answer::{ANSWER_CAP, Answer, Full};
 use crate::audit::{self, Audit, CLIP};
 use crate::json::Record;
-use crate::lock::{self, Fault, Taken};
+use crate::lock::{self, Fault, Taken, Time};
 use crate::rate::{self, Mode};
 use crate::rules::{ARG_MAX, IDENTITY_LEN_MAX, check_argument, is_token};
 use crate::table::{self, Availability, Env, Verb};
@@ -232,6 +232,10 @@ pub struct Dispatcher<'a> {
     pub cap: usize,
     /// A `prover` other than the system's: only a test build sets it, and not for root (`main.rs`).
     pub prover: Option<PathBuf>,
+    /// A time other than the machine's: it decides whether a verb starts, so only this crate's unit tests have the
+    /// member, and a build without them reads the machine's and nothing else.
+    #[cfg(test)]
+    pub(crate) time: Option<std::sync::Arc<dyn Time>>,
 }
 
 /// Why a call stopped before or after it ran.
@@ -250,7 +254,24 @@ impl<'a> Dispatcher<'a> {
     /// A dispatcher writing audit lines to `audit`, with the usual cap.
     #[must_use]
     pub fn new(audit: &'a dyn Audit, lock_dir: PathBuf) -> Self {
-        Self { audit, lock_dir, cap: ANSWER_CAP, lock_wait: LOCK_WAIT, prover: None }
+        Self {
+            audit,
+            lock_dir,
+            cap: ANSWER_CAP,
+            lock_wait: LOCK_WAIT,
+            prover: None,
+            #[cfg(test)]
+            time: None,
+        }
+    }
+
+    /// The machine's time; in a unit test, the one it put in.
+    fn time(&self) -> &dyn Time {
+        #[cfg(test)]
+        if let Some(time) = &self.time {
+            return time.as_ref();
+        }
+        &lock::System
     }
 
     fn log(&self, event: &str, fields: &[(&str, &str)]) -> Result<(), Stop> {
@@ -359,7 +380,8 @@ impl<'a> Dispatcher<'a> {
         // the verb is not started at or after it, whatever the wait did: the decision is made here, after
         // the lock is held, by this process's clock.
         let waits = call_id.is_some();
-        let now = || p_act::Timestamp::now().map_or(0, p_act::Timestamp::unix);
+        let time = self.time();
+        let now = || time.unix();
         if call.until.is_some_and(|until| until_too_far(until, now())) {
             return Err(Stop::Refused(refuse("--until is more than ten minutes ahead", Some(&call.identity))));
         }
@@ -373,9 +395,9 @@ impl<'a> Dispatcher<'a> {
                 self.lock_wait.min(std::time::Duration::from_secs(u64::try_from(until - now()).unwrap_or(0)))
             }
         };
-        let waiting_since = Instant::now();
-        let taken = lock::take_waiting(&self.lock_dir, identity, wait);
-        let waited = format!("{:.2}s", waiting_since.elapsed().as_secs_f64());
+        let waiting_since = time.monotonic();
+        let taken = lock::take_waiting(&self.lock_dir, identity, wait, time);
+        let waited = format!("{:.2}s", time.monotonic().saturating_sub(waiting_since).as_secs_f64());
         if waits {
             fields.push(("waited", waited.as_str()));
         }
@@ -441,6 +463,9 @@ impl<'a> Dispatcher<'a> {
 mod tests {
     use super::*;
     use crate::audit::fake::Memory;
+    use crate::lock::fake::Moved;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     fn sudo(user: &str) -> Caller {
         Caller { euid: 0, sudo_user: Some(user.into()), from: None }
@@ -468,17 +493,29 @@ mod tests {
         }
     }
 
-    /// As `call_with`, with a lock wait of `wait` for a call that has `--call`.
+    /// The instant the dispatcher's clock stands at in the tests of a deadline.
+    const NOW: i64 = 1_800_000_000;
+
+    /// A dispatcher's time at [`NOW`], and the hand that moves its seconds since the epoch.
+    fn moved() -> (Arc<Moved>, Arc<AtomicI64>) {
+        let unix = Arc::new(AtomicI64::new(NOW));
+        let hand = unix.clone();
+        (Moved::reading(move || hand.load(Ordering::SeqCst)), unix)
+    }
+
+    /// As `call_with`, with a lock wait of `wait` for a call that has `--call`, by `time`.
     fn call_waiting(
         sink: &Memory,
         lock_dir: &std::path::Path,
         caller: &Caller,
         argv: &[&str],
         wait: std::time::Duration,
+        time: &Arc<Moved>,
     ) -> Outcome {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut dispatcher = Dispatcher::new(sink, lock_dir.to_path_buf());
         dispatcher.lock_wait = wait;
+        dispatcher.time = Some(time.clone());
         let rc = dispatcher.run(caller, &words(argv), &mut out, &mut err);
         Outcome {
             rc,
@@ -904,36 +941,23 @@ mod tests {
 
     // -- waiting for the lock, and the deadline -----------------------------------------------
 
-    fn secs(n: u64) -> std::time::Duration {
-        std::time::Duration::from_secs(n)
-    }
-
-    fn millis(n: u64) -> std::time::Duration {
-        std::time::Duration::from_millis(n)
-    }
-
-    fn unix_now() -> i64 {
-        p_act::Timestamp::now().unwrap().unix()
-    }
-
     #[test]
     fn a_call_with_call_waits_for_the_lock_and_says_how_long() {
         let dir = crate::testdir::new("locks");
         let held = lock::take(&dir, "jan").unwrap();
-        // Held much longer than the bound below, so that a late start of the wait still meets it.
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(millis(2000));
-            drop(held);
+        // Freed at the fifteenth pause of the dispatcher's wait, 20 ms each by its own clock.
+        let (time, _) = moved();
+        let mut held = Some(held);
+        time.at_pause(move |number| {
+            if number == 15 {
+                drop(held.take());
+            }
         });
-        let started = Instant::now();
-        let outcome = call_waiting(&Memory::default(), &dir, &sudo("jan"), &["--call", CALL, "sys", "kit"], secs(60));
-        releaser.join().unwrap();
+        let outcome =
+            call_waiting(&Memory::default(), &dir, &sudo("jan"), &["--call", CALL, "sys", "kit"], LOCK_WAIT, &time);
         assert_eq!(outcome.rc, 0, "{:?}", outcome.lines);
-        assert!(started.elapsed() >= millis(250));
-        let waited: f64 =
-            outcome.lines[0].split(" waited=").nth(1).unwrap().split('s').next().unwrap().parse().unwrap();
-        assert!(waited >= 0.25, "{:?}", outcome.lines);
-        assert!(outcome.lines.iter().all(|l| l.contains(" waited=")), "{:?}", outcome.lines);
+        assert_eq!(time.pauses(), 15);
+        assert!(outcome.lines.iter().all(|l| l.contains(" waited=0.30s")), "{:?}", outcome.lines);
     }
 
     #[test]
@@ -941,8 +965,10 @@ mod tests {
         let dir = crate::testdir::new("locks");
         let _held = lock::take(&dir, "jan").unwrap();
         // However long the wait is set: the form without --call is the immediate one.
-        let outcome = call_waiting(&Memory::default(), &dir, &sudo("jan"), &["sys", "kit"], secs(5));
+        let (time, _) = moved();
+        let outcome = call_waiting(&Memory::default(), &dir, &sudo("jan"), &["sys", "kit"], LOCK_WAIT, &time);
         assert_eq!(outcome.rc, RC_BUSY);
+        assert_eq!(time.pauses(), 0);
         assert!(!outcome.lines[0].contains("waited"), "{:?}", outcome.lines);
     }
 
@@ -950,77 +976,70 @@ mod tests {
     fn still_held_after_the_wait_is_busy_and_the_line_says_it_waited() {
         let dir = crate::testdir::new("locks");
         let _held = lock::take(&dir, "jan").unwrap();
-        let started = Instant::now();
+        let (time, _) = moved();
+        // Twenty steps of 20 ms.
+        let wait = LOCK_WAIT / 25;
         let outcome =
-            call_waiting(&Memory::default(), &dir, &sudo("jan"), &["--call", CALL, "sys", "kit"], millis(400));
+            call_waiting(&Memory::default(), &dir, &sudo("jan"), &["--call", CALL, "sys", "kit"], wait, &time);
         assert_eq!(outcome.rc, RC_BUSY);
-        assert!(started.elapsed() >= millis(380));
+        assert_eq!(time.pauses(), 20);
         assert!(outcome.out.is_empty() && outcome.lines.len() == 1);
         assert!(outcome.lines[0].starts_with("event=busy "), "{:?}", outcome.lines);
-        // At least the time asked; how much more it was is the machine's.
-        let waited = outcome.lines[0].split("identity-busy: waited ").nth(1).and_then(|rest| rest.split('s').next());
-        let waited: f64 = waited.expect("it says how long").parse().expect("seconds");
-        assert!(waited >= 0.4, "{:?}", outcome.lines);
+        assert!(outcome.lines[0].contains("identity-busy: waited 0.40s"), "{:?}", outcome.lines);
         assert!(outcome.lines[0].contains(&format!(" call={CALL}")));
     }
 
     #[test]
     fn the_verb_is_not_started_at_or_after_the_deadline() {
-        let until = |n: i64| n.to_string();
+        let call_until = |dir: &std::path::Path, until: i64, time: &Arc<Moved>| {
+            let until = until.to_string();
+            let argv = ["--call", CALL, "--until", &until, "sys", "kit"];
+            call_waiting(&Memory::default(), dir, &sudo("jan"), &argv, LOCK_WAIT * 6, time)
+        };
         // Already past, before anything: expired, no lock taken, no verb.
-        let past = until(unix_now() - 1);
-        let outcome = call(&sudo("jan"), &["--call", CALL, "--until", &past, "sys", "kit"]);
+        let (time, _) = moved();
+        let outcome = call_until(&crate::testdir::new("locks"), NOW - 1, &time);
         assert_eq!(outcome.rc, RC_EXPIRED);
         assert!(
             outcome.out.is_empty() && outcome.lines.len() == 1 && outcome.lines[0].starts_with("event=expired "),
             "{:?}",
             outcome.lines
         );
-        // The deadline passes while the dispatcher waits for the lock: expired, not busy, and the verb does not start
-        // even though the lock is freed a moment later.
+        // The deadline passes while the dispatcher waits for the lock, three seconds ahead of a wait of sixty: the wait
+        // is cut there, and it is expired, not busy.
         let dir = crate::testdir::new("locks");
-        let held = lock::take(&dir, "jan").unwrap();
-        // Two to three seconds ahead (whole seconds): the dispatcher is at the lock before it, on a busy machine too.
-        let soon = until(unix_now() + 3);
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(millis(4500));
-            drop(held);
-        });
-        let started = Instant::now();
-        let outcome = call_waiting(
-            &Memory::default(),
-            &dir,
-            &sudo("jan"),
-            &["--call", CALL, "--until", &soon, "sys", "kit"],
-            secs(60),
-        );
-        releaser.join().unwrap();
+        let _held = lock::take(&dir, "jan").unwrap();
+        let (time, unix) = moved();
+        time.at_pause(move |_| unix.store(NOW + 4, Ordering::SeqCst));
+        let outcome = call_until(&dir, NOW + 3, &time);
         assert_eq!(outcome.rc, RC_EXPIRED, "{:?}", outcome.lines);
-        assert!(started.elapsed() < secs(40), "the wait was cut at the deadline, not at 60 seconds");
         assert!(outcome.out.is_empty(), "nothing ran");
         assert!(!outcome.lines.iter().any(|l| l.starts_with("event=start")), "{:?}", outcome.lines);
-        assert!(outcome.lines[0].contains("the deadline passed while waiting for the lock"), "{:?}", outcome.lines);
-        // The lock is taken just before the deadline's second ends: the decision is made after it is held.
+        assert!(
+            outcome.lines[0].contains("the deadline passed while waiting for the lock (waited 3.00s)"),
+            "{:?}",
+            outcome.lines
+        );
+        // The lock is freed at the very second of the deadline: it is taken, and the decision is made after it is held.
         let dir = crate::testdir::new("locks");
         let held = lock::take(&dir, "jan").unwrap();
-        let tight = until(unix_now() + 2);
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(millis(2300));
-            drop(held);
+        let (time, unix) = moved();
+        let mut held = Some(held);
+        time.at_pause(move |_| {
+            unix.store(NOW + 2, Ordering::SeqCst);
+            drop(held.take());
         });
-        let outcome = call_waiting(
-            &Memory::default(),
-            &dir,
-            &sudo("jan"),
-            &["--call", CALL, "--until", &tight, "sys", "kit"],
-            secs(10),
-        );
-        releaser.join().unwrap();
+        let outcome = call_until(&dir, NOW + 2, &time);
         assert_eq!(outcome.rc, RC_EXPIRED, "{:?}", outcome.lines);
         assert!(!outcome.lines.iter().any(|l| l.starts_with("event=start")));
+        assert!(
+            outcome.lines[0].contains("the deadline passed before the verb could start (waited 0.02s)"),
+            "{:?}",
+            outcome.lines
+        );
         // A deadline well ahead is no hindrance.
-        let far = until(unix_now() + 600);
-        let outcome = call(&sudo("jan"), &["--call", CALL, "--until", &far, "sys", "kit"]);
+        let (time, _) = moved();
+        let outcome = call_until(&crate::testdir::new("locks"), NOW + 600, &time);
         assert_eq!(outcome.rc, 0, "{:?}", outcome.lines);
     }
 
@@ -1031,10 +1050,15 @@ mod tests {
         for (ahead, too_far) in [(-5, false), (0, false), (600, false), (660, false), (661, true), (3600, true)] {
             assert_eq!(until_too_far(1_800_000_000 + ahead, 1_800_000_000), too_far, "{ahead}");
         }
+        let call_ahead = |ahead: i64| {
+            let (time, _) = moved();
+            let until = (NOW + ahead).to_string();
+            let argv = ["--call", CALL, "--until", &until, "sys", "kit"];
+            call_waiting(&Memory::default(), &crate::testdir::new("locks"), &sudo("jan"), &argv, LOCK_WAIT, &time)
+        };
         // Through the dispatcher: refused, not waited for, no lock, no verb.
         for ahead in [700, 3600, 86_400] {
-            let until = (unix_now() + ahead).to_string();
-            let outcome = call(&sudo("jan"), &["--call", CALL, "--until", &until, "sys", "kit"]);
+            let outcome = call_ahead(ahead);
             assert_eq!(outcome.rc, RC_REFUSED, "{ahead}");
             assert!(outcome.out.is_empty() && outcome.lines.len() == 1, "{:?}", outcome.lines);
             assert!(
@@ -1045,13 +1069,12 @@ mod tests {
             );
         }
         // Within the bound, a held lock is waited for only until then: a parked process cannot outlast it.
-        let ok = (unix_now() + 600).to_string();
-        assert_eq!(call(&sudo("jan"), &["--call", CALL, "--until", &ok, "sys", "kit"]).rc, 0);
+        assert_eq!(call_ahead(600).rc, 0);
     }
 
     #[test]
     fn until_is_reachable_only_with_call_and_only_as_a_plain_number() {
-        let future = (unix_now() + 600).to_string();
+        let future = (NOW + 600).to_string();
         for bad in [
             vec!["--until", future.as_str(), "sys", "kit"],
             vec!["--call", CALL, "--until", "soon", "sys", "kit"],
@@ -1109,7 +1132,7 @@ mod tests {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             // Only the code: tests' own uses, and comments, are not the program's.
-            let code = text.split("#[cfg(test)]").next().unwrap();
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
             for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
                 for pattern in ["env::var(\"", "env::var_os(\"", "env!(\"", "option_env!(\""] {
                     if let Some(at) = line.find(pattern) {
@@ -1246,13 +1269,9 @@ mod tests {
         }
         let dir = crate::testdir::new("locks");
         let _held = lock::take(&dir, "jan").unwrap();
-        let busy = call_waiting(
-            &Memory::default(),
-            &dir,
-            &sudo("jan"),
-            &["--call", CALL, "sys", "kit"],
-            std::time::Duration::from_millis(100),
-        );
+        let (time, _) = moved();
+        let busy =
+            call_waiting(&Memory::default(), &dir, &sudo("jan"), &["--call", CALL, "sys", "kit"], LOCK_WAIT, &time);
         assert_eq!(busy.rc, RC_BUSY);
         assert!(busy.lines[0].contains(&format!(" call={CALL}")), "{:?}", busy.lines);
         // A call without the flag has no such field.

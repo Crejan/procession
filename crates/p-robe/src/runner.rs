@@ -100,9 +100,24 @@ impl Runner for SudoRunner {
         action: &str,
         params: &[String],
     ) -> Result<RunOutput, RunError> {
+        // The limit by the machine's clock, from when the watchdog first looks.
+        let (limit, mut started) = (self.limit, None);
+        let past_limit = move || started.get_or_insert_with(std::time::Instant::now).elapsed() >= limit;
+        self.run_until(argv(&self.probe, within, call_id, until, action, params), past_limit)
+    }
+}
+
+impl SudoRunner {
+    /// Runs `sudo -n -- words` and kills it once `past_limit` says so. Private: what is installed has one caller,
+    /// [`Runner::run`] with the machine's clock; the other is this module's test of the kill, which says when itself.
+    fn run_until(
+        &self,
+        words: Vec<String>,
+        mut past_limit: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<RunOutput, RunError> {
         let mut child = Command::new(&self.sudo)
             .args(["-n", "--"])
-            .args(argv(&self.probe, within, call_id, until, action, params))
+            .args(words)
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -113,11 +128,10 @@ impl Runner for SudoRunner {
         let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let timed_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watchdog = {
-            let (finished, timed_out, pid, limit) = (finished.clone(), timed_out.clone(), child.id(), self.limit);
+            let (finished, timed_out, pid) = (finished.clone(), timed_out.clone(), child.id());
             std::thread::spawn(move || {
-                let started = std::time::Instant::now();
                 while !finished.load(std::sync::atomic::Ordering::SeqCst) {
-                    if started.elapsed() >= limit {
+                    if past_limit() {
                         timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
                         // SAFETY: a signal to a child this function started and has not yet waited for.
                         unsafe { libc::kill(i32::try_from(pid).unwrap_or(0), libc::SIGKILL) };
@@ -183,6 +197,9 @@ pub struct InProcess {
     pub user: String,
     /// Called just before the dispatcher runs: where a test plants a link.
     pub before: Option<Box<dyn Fn() + Send + Sync>>,
+    /// The dispatcher's time, if not the machine's: this crate's unit tests only (not a test build's).
+    #[cfg(test)]
+    pub(crate) time: Option<std::sync::Arc<dyn crate::lock::Time>>,
 }
 
 #[cfg(any(test, feature = "test-verbs"))]
@@ -212,8 +229,13 @@ impl Runner for InProcess {
         let audit = crate::audit::FileAudit(self.audit_file.clone());
         let caller = crate::dispatch::Caller { euid: 0, sudo_user: Some(self.user.clone()), from: None };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let rc =
-            crate::dispatch::Dispatcher::new(&audit, self.lock_dir.clone()).run(&caller, &words, &mut out, &mut err);
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut dispatcher = crate::dispatch::Dispatcher::new(&audit, self.lock_dir.clone());
+        #[cfg(test)]
+        {
+            dispatcher.time.clone_from(&self.time);
+        }
+        let rc = dispatcher.run(&caller, &words, &mut out, &mut err);
         Ok(RunOutput { rc, timed_out: false, signal: None, stdout: String::from_utf8_lossy(&out).into_owned() })
     }
 }
@@ -221,6 +243,7 @@ impl Runner for InProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testguard::{self, HANG_GUARD};
     use p_act::rating::{Damage, Disruption, Exposure, Rating};
 
     /// A `sudo` that is the shell script `body` (it is given the whole argument vector, as sudo is).
@@ -228,14 +251,16 @@ mod tests {
         let dir = crate::testdir::new(name);
         let path = dir.join("sudo");
         p_ermit::spawn::stand_in::write(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
-        let runner =
-            SudoRunner { sudo: path, probe: "/usr/local/bin/probe".into(), limit: std::time::Duration::from_secs(20) };
+        let runner = SudoRunner { sudo: path, probe: "/usr/local/bin/probe".into(), limit: HANG_GUARD };
         crate::testdir::Kept(runner, dir)
     }
 
+    fn within() -> Within {
+        Within { rating: Rating::new(Exposure::Open, Damage::None, Disruption::None), host_text: false }
+    }
+
     fn run(runner: &SudoRunner) -> Result<RunOutput, RunError> {
-        let within = Within { rating: Rating::new(Exposure::Open, Damage::None, Disruption::None), host_text: false };
-        runner.run(within, ID, 1_794_409_565, "sys kit", &[])
+        runner.run(within(), ID, 1_794_409_565, "sys kit", &[])
     }
 
     #[test]
@@ -253,12 +278,23 @@ mod tests {
 
     #[test]
     fn a_run_past_the_limit_is_killed_and_says_so() {
-        let started = std::time::Instant::now();
-        let mut runner = fake_sudo("slow", "sleep 30");
-        runner.limit = std::time::Duration::from_millis(600);
-        let out = run(&runner).unwrap();
+        // The stand-in starts a child that keeps the answer's pipe and never ends, as a verb under a killed sudo would;
+        // the child says when it is there, and that is when the limit is reached.
+        let dir = crate::testdir::new("past");
+        let (hold, ready) = (dir.join("hold"), dir.join("ready"));
+        let held = crate::testdir::held_fifo(&hold);
+        let body = format!(
+            "sh -c 'exec 3<\"$1\"; : >\"$2\"; exec cat <&3' stay '{}' '{}' &\nwait",
+            hold.display(),
+            ready.display()
+        );
+        let runner = fake_sudo("slow", &body);
+        let words = argv(&runner.probe, within(), ID, 1_794_409_565, "sys kit", &[]);
+        let running = std::thread::spawn(move || runner.run_until(words, move || ready.exists()));
+        // It returns although the child still holds the pipe.
+        let out = testguard::join("the end of a run past its limit", running).unwrap();
         assert!(out.timed_out && out.signal == Some(9), "{out:?}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(25), "{:?}", started.elapsed());
+        drop(held);
     }
 
     #[test]

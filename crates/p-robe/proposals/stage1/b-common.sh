@@ -14,6 +14,9 @@ MARKER=$STATEDIR/b-state
 KEYDIR=/etc/probe
 SETTINGS=/etc/probe.json
 LISTEN=127.0.0.1:8765
+# The one ceiling on a wait of these scripts, in seconds: it turns a wait that never ends into a failure. No check passes or
+# fails by how long it is.
+HANG_GUARD=120
 
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILED=1; }

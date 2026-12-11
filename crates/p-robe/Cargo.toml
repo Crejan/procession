@@ -35,8 +35,8 @@ tempfile = "3"
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["json", "test-support"] }
 # A certificate for the tests of the broker form's files (the same crate and features as p-act's tests).
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-# In-memory streams for the HTTP tests.
-tokio = { version = "1", features = ["io-util", "rt-multi-thread", "net", "time", "macros"] }
+# In-memory streams for the HTTP tests, and a clock they move themselves (`test-util`: test builds only).
+tokio = { version = "1", features = ["io-util", "rt-multi-thread", "net", "time", "macros", "test-util"] }
 # `pact`'s own parser, composer and in-process signer, for the stage-1 cross run.
 p-act = { path = "../p-act", version = "0.0.0", features = ["pact", "broker-test-support"] }
 # The site file, the TLS root and server certificates, the certificates directory, for the stage-2 run against `page`.
