@@ -6,7 +6,6 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -15,7 +14,6 @@ use p_act::broker::EntryMessage;
 use p_act::sign::{Signer, signature_from_base64};
 use p_act::{HostTrust, ServiceEntry, ServiceId, Timestamp};
 use p_age::core::{Settings, StateError};
-use p_age::net::Timeouts;
 use p_age::services::{FILE_NAME, MAX_PER_HOST, Services};
 use p_age::testing::{BrokerSetup, PersonSpec, SiteBuilder};
 use serde_json::{Value, json};
@@ -83,7 +81,7 @@ async fn send(w: &World, entry: &ServiceEntry) -> String {
 }
 
 async fn send_to(broker: &Arc<p_age::net::Broker>, message: &EntryMessage) -> String {
-    let mut c = open_service_on(broker, Timeouts::default());
+    let mut c = open_service_on(broker);
     c.send(&message.encode().unwrap()).await;
     let answer = c.recv().await;
     assert_eq!(answer["entry"], message.hash().to_string(), "{answer}");
@@ -103,12 +101,6 @@ fn carried(message: &Value) -> ServiceEntry {
     ServiceEntry::from_parts(STANDARD.decode(text("doc")).unwrap(), sig, text("host_cert")).unwrap()
 }
 
-/// The next thing the pledge hears is the answer to this `ping`: nothing was sent to it before.
-async fn expect_nothing(pledge: &mut Client) {
-    pledge.send_json(json!({"schema_version":1,"type":"ping"})).await;
-    assert_eq!(pledge.recv_type().await, "pong");
-}
-
 /// The results the log has for services' entries, and that each line has the hash and nothing else of the entry.
 fn results(w: &World) -> Vec<String> {
     let entries = w.log.entries();
@@ -120,11 +112,12 @@ fn restarted(w: &World, site: p_age::site::Site) -> p_age::testing::TestBroker {
     BrokerSetup::new(site, &w.broker_key, w.keys.dir.path())
         .certificates(w.ca(), &w.certs_dir)
         .clock(w.clock.clone())
+        .timeouts(patient())
         .start()
 }
 
 async fn sign_in_on(w: &World, broker: &Arc<p_age::net::Broker>) -> (Client, Value) {
-    let mut pledge = open_pledge_on(broker, BINDING, Timeouts::default()).await;
+    let mut pledge = open_pledge_on(broker, BINDING).await;
     let standing = pledge.connect_as("jan", &w.jan_connection).await;
     (pledge, standing)
 }
@@ -246,11 +239,12 @@ async fn an_older_entry_never_replaces_a_newer_one_and_one_ahead_of_the_clock_is
 
 async fn carried_at_sign_in(w: &World) -> Vec<ServiceEntry> {
     let (mut pledge, _) = sign_in_on(w, &w.broker).await;
-    pledge.send_json(json!({"schema_version":1,"type":"ping"})).await;
+    // What a sign-in is sent is queued before anything the pledge says is read: the answer to a withdrawal ends it.
+    pledge.send_json(nobodys_withdrawal()).await;
     let mut entries = Vec::new();
     loop {
         let message = pledge.recv().await;
-        if message["type"] == "pong" {
+        if message["type"] == "withdrawn" {
             return entries;
         }
         entries.push(carried(&message));
@@ -366,18 +360,21 @@ async fn one_host_has_a_bounded_part_of_the_list_and_signature_work_for_entries_
     w.clock.advance(61);
     assert_eq!(send(&w, &e.of(&w, &name(0), &keys[0], 0)).await, "kept", "one that is in it is renewed");
 
-    let slow = World::with_crypto(Settings::default(), Timeouts::default(), |inner| {
-        Arc::new(SlowCrypto { inner, delay: Duration::from_millis(1500), gate: None })
-    });
-    let e = Entries::new(&slow);
-    let message = EntryMessage::of(&e.probe(&slow, 0));
+    // Eight checks stand at the gate, so the ninth finds no place and is the one answered while they stand.
+    let (checks, gate) = gated();
+    let held = World::with_crypto(Settings::default(), patient(), checks);
+    let e = Entries::new(&held);
+    let message = EntryMessage::of(&e.probe(&held, 0));
     let mut answers = tokio::task::JoinSet::new();
     for _ in 0..9 {
-        let (broker, message) = (Arc::clone(&slow.broker), message.clone());
+        let (broker, message) = (Arc::clone(&held.broker), message.clone());
         answers.spawn(async move { send_to(&broker, &message).await });
     }
-    let answers = answers.join_all().await;
-    assert_eq!(answers.iter().filter(|a| *a == "busy").count(), 1, "{answers:?}");
+    let first = guarded("an answer while eight checks stand", answers.join_next()).await;
+    assert_eq!(first.unwrap().unwrap(), "busy");
+    gate.open();
+    let others = guarded("the eight answers", answers.join_all()).await;
+    assert!(others.len() == 8 && others.iter().all(|a| a != "busy"), "{others:?}");
 }
 
 #[tokio::test]
@@ -418,6 +415,7 @@ async fn the_standing_names_the_pinned_client_release() {
     let started = BrokerSetup::new(w.site.clone(), &w.broker_key, w.keys.dir.path())
         .certificates(w.ca(), &w.certs_dir)
         .client_release(p_act::broker::ClientRelease::new("release-1.2.0", &sha).unwrap())
+        .timeouts(patient())
         .start();
     let (_, standing) = sign_in_on(&w, &started.broker).await;
     assert_eq!(standing["client_release"], json!({"tag": "release-1.2.0", "sha256": sha}));

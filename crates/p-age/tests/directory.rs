@@ -1,6 +1,7 @@
 //! `directory.json` under a running broker: a changed file is taken without a restart, and a file past
 //! `directory_max_age_seconds` vouches for nobody. The broker here is built from files by its configuration, as
-//! `page serve` builds it, on a clock the test moves.
+//! `page serve` builds it, on a clock the test moves. That broker has the connections' own limits, so the tests run on a
+//! paused tokio clock: no limit runs out while anything is at work.
 
 mod common;
 
@@ -15,7 +16,7 @@ use p_act::sign::{Signer, sign_approval};
 use p_age::admin::{Command, EXIT_DEGRADED, EXIT_DONE, Reply, execute, render};
 use p_age::config::Config;
 use p_age::core::Core;
-use p_age::net::{Broker, Timeouts};
+use p_age::net::Broker;
 use p_age::testing::{PersonSpec, SiteBuilder};
 
 struct Live {
@@ -98,7 +99,7 @@ impl Live {
     }
 
     async fn pledge(&self, person: &str, key: &std::path::Path) -> Client {
-        let mut c = open_pledge_on(&self.broker, BINDING, Timeouts::default()).await;
+        let mut c = open_pledge_on(&self.broker, BINDING).await;
         c.connect_as(person, key).await;
         c
     }
@@ -110,7 +111,7 @@ impl Live {
     }
 
     fn service(&self) -> Client {
-        open_service_on(&self.broker, Timeouts::default())
+        open_service_on(&self.broker)
     }
 }
 
@@ -127,7 +128,7 @@ async fn outcome(service: &mut Client) -> Outcome {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_running_broker_takes_a_changed_directory_within_a_minute_and_keeps_what_waits() {
     let live = start(None);
     let w = &live.w;
@@ -147,7 +148,7 @@ async fn a_running_broker_takes_a_changed_directory_within_a_minute_and_keeps_wh
     assert_eq!(standing(&jan.recv().await)["groups"], serde_json::json!([]));
     assert_eq!(eva.recv().await["error"], "signin");
     eva.expect_closed().await;
-    let mut again = open_pledge_on(&live.broker, BINDING, Timeouts::default()).await;
+    let mut again = open_pledge_on(&live.broker, BINDING).await;
     again.sign_in("eva", &w.eva_connection).await;
     assert_eq!(again.recv().await["error"], "signin");
     let (text, code) = live.status().await;
@@ -163,7 +164,7 @@ async fn a_running_broker_takes_a_changed_directory_within_a_minute_and_keeps_wh
     assert!(matches!(outcome(&mut service).await, Outcome::Approved(_)));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_or_missing_directory_leaves_the_held_one_standing() {
     let live = start(None);
     let as_of = now_text(&live.w);
@@ -182,7 +183,7 @@ async fn a_refused_or_missing_directory_leaves_the_held_one_standing() {
     live.pledge("jan", &live.w.jan_connection).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_directory_past_its_age_vouches_for_nobody_until_a_newer_one_is_taken() {
     let live = start(Some(120));
     let w = &live.w;
@@ -203,7 +204,7 @@ async fn a_directory_past_its_age_vouches_for_nobody_until_a_newer_one_is_taken(
     live.broker.sweep().await;
     let told = jan.recv().await;
     assert_eq!((told["type"].as_str(), told["reason"].as_str()), (Some("not-ready"), Some("directory")), "{told}");
-    let mut eva = open_pledge_on(&live.broker, BINDING, Timeouts::default()).await;
+    let mut eva = open_pledge_on(&live.broker, BINDING).await;
     eva.sign_in("eva", &w.eva_connection).await;
     assert_eq!(eva.recv_type().await, "ready");
     assert_eq!(eva.recv_type().await, "not-ready");

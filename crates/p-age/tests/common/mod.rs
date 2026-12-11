@@ -5,9 +5,9 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
@@ -26,6 +26,81 @@ use tempfile::TempDir;
 use tokio::io::{AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf, duplex};
 
 pub const VALID: &str = "20200101Z:20990101Z";
+
+/// The one ceiling on a wait in this crate's tests. It judges nothing: it only turns a wait that would never end into a
+/// failure that names what was waited for.
+pub const HANG_GUARD: Duration = Duration::from_secs(120);
+
+/// `wait`, under the hang guard. The guard runs on a thread of its own: not on tokio's clock, which some tests pause, and
+/// not as blocking work of the runtime, which would hold a paused clock still.
+pub async fn guarded<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    let (done, finished) = mpsc::channel::<()>();
+    let (hung, ceiling) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        if finished.recv_timeout(HANG_GUARD) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let _ = hung.send(());
+        }
+    });
+    let value = tokio::select! {
+        biased;
+        value = wait => value,
+        _ = ceiling => panic!("waited {HANG_GUARD:?} for {what}"),
+    };
+    drop(done);
+    value
+}
+
+/// Look until `holds`: for a state that no message announces and that its writer makes visible in one step. The pause
+/// between two looks is real and the task only yields, so a paused clock does not move meanwhile.
+pub async fn until(what: &str, mut holds: impl AsyncFnMut() -> bool) {
+    guarded(what, async {
+        while !holds().await {
+            std::thread::sleep(Duration::from_millis(1));
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// Run `work`, which blocks, on a thread of its own and wait for its end.
+pub async fn on_thread<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || tx.send(work()).ok());
+    guarded(what, rx).await.unwrap_or_else(|_| panic!("{what}: the thread failed"))
+}
+
+/// Run a program to its end: its exit status and what it said. One that does not end under the hang guard is killed.
+pub fn output(command: &mut Command) -> Output {
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let child = child.unwrap_or_else(|e| panic!("{command:?}: {e}"));
+    let pid = child.id().to_string();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || tx.send(child.wait_with_output()));
+    match rx.recv_timeout(HANG_GUARD) {
+        Ok(out) => out.unwrap(),
+        Err(_) => {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            panic!("waited {HANG_GUARD:?} for the exit of {command:?}");
+        }
+    }
+}
+
+/// The connections' limits for a test whose subject is none of them: the broker waits as long as the test does.
+pub fn patient() -> Timeouts {
+    Timeouts {
+        line: HANG_GUARD,
+        first_line: HANG_GUARD,
+        signin: HANG_GUARD,
+        silence: HANG_GUARD,
+        handshake: HANG_GUARD,
+    }
+}
+
+/// `ssh-keygen -V` from `from` to `to` seconds around `now`.
+fn span(now: i64, from: i64, to: i64) -> String {
+    let at = |t: i64| Timestamp::from_unix(t).unwrap().to_string().replace(['-', ':', 'T'], "");
+    format!("{}:{}", at(now + from), at(now + to))
+}
 
 /// Where the tests make their directories (a Unix socket is bound in one of them).
 pub fn socket_base() -> PathBuf {
@@ -48,8 +123,8 @@ impl Keys {
     }
 
     pub fn keygen(&self, args: &[&str]) {
-        let out =
-            Command::new("ssh-keygen").args(args).stdin(Stdio::null()).output().expect("these tests need ssh-keygen");
+        // these tests need ssh-keygen
+        let out = output(Command::new("ssh-keygen").args(args));
         assert!(out.status.success(), "ssh-keygen {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
@@ -132,7 +207,7 @@ pub struct World {
 
 impl World {
     pub fn new() -> World {
-        World::with(Settings::default(), Timeouts::default())
+        World::with(Settings::default(), patient())
     }
 
     pub fn with(settings: Settings, timeouts: Timeouts) -> World {
@@ -141,7 +216,7 @@ impl World {
 
     /// A world whose broker started without a valid `directory.json`: nobody is active.
     pub fn without_directory() -> World {
-        World::assemble(Settings::default(), Timeouts::default(), |c| c, false)
+        World::assemble(Settings::default(), patient(), |c| c, false)
     }
 
     /// As [`World::with`], the broker's signature work wrapped by `wrap` (a test that makes it slow).
@@ -160,6 +235,7 @@ impl World {
         directory: bool,
     ) -> World {
         let keys = Keys::new();
+        let clock = TestClock::new();
         let site_ca = keys.key("site-ca");
         let broker_key = keys.certified("broker", &site_ca, "broker", VALID, &[]);
         let host_key = keys.key("host");
@@ -167,7 +243,8 @@ impl World {
         let (jan_connection, eva_connection) = (keys.key("jan-connection"), keys.key("eva-connection"));
         let (jan_delegation, eva_delegation) = (keys.key("jan-delegation"), keys.key("eva-delegation"));
         let jan_confirmed = keys.certified("jan-confirmed", &site_ca, "jan:confirmed", VALID, &[]);
-        let agent = keys.certified("agent", &jan_delegation, "jan", "-5m:+8h", &["extension:groups@procession=ops"]);
+        let validity = span(clock.unix(), -300, 8 * 3600);
+        let agent = keys.certified("agent", &jan_delegation, "jan", &validity, &["extension:groups@procession=ops"]);
         // every approval key is certified by the site CA, issued as the signing step does (`-O clear`)
         let jan_automatic = keys.certified("jan-automatic", &site_ca, "jan:automatic", VALID, &[]);
         let eva_confirmed = keys.certified("eva-confirmed", &site_ca, "eva:confirmed", VALID, &[]);
@@ -187,7 +264,6 @@ impl World {
             .host("a.example", &line(&host_key))
             .build()
             .unwrap();
-        let clock = TestClock::new();
         let state = keys.path("register.json");
         let certs_dir = keys.path("certificates");
         for (login, purpose, key) in [
@@ -232,6 +308,17 @@ impl World {
 
     pub fn ca(&self) -> PublicKey {
         self.keys.public(&self.site_ca)
+    }
+
+    /// A certificate's validity from `from` to `to` seconds from the world's clock, so that it ends where the test's
+    /// clock says, however long ago the clock was started.
+    pub fn validity(&self, from: i64, to: i64) -> String {
+        span(self.clock.unix(), from, to)
+    }
+
+    /// The validity of a certificate just issued: from five minutes before the world's clock to eight hours after.
+    pub fn recent(&self) -> String {
+        self.validity(-300, 8 * 3600)
     }
 
     /// A signed call under the agent, due `due` seconds from now, number `n`.
@@ -284,9 +371,9 @@ pub struct Client {
 }
 
 impl Client {
-    fn new(stream: DuplexStream, timeouts: Timeouts) -> Client {
+    fn new(stream: DuplexStream) -> Client {
         let (rd, wr) = tokio::io::split(stream);
-        Client { lines: Lines::new(rd, timeouts.line), wr }
+        Client { lines: Lines::new(rd, HANG_GUARD), wr }
     }
 
     pub async fn send(&mut self, line: &[u8]) {
@@ -300,13 +387,9 @@ impl Client {
         self.send(&line).await;
     }
 
-    /// The next line, or `None` when the peer closed. Fails the test after five seconds.
+    /// The next line, or `None` when the peer closed.
     pub async fn recv_raw(&mut self) -> Option<Vec<u8>> {
-        // A guard, not a measure: the line is what is waited for, on a busy machine too.
-        tokio::time::timeout(Duration::from_secs(30), self.lines.read(None))
-            .await
-            .expect("no line in 30 s")
-            .unwrap_or(None)
+        guarded("a line from the broker", self.lines.read(None)).await.unwrap_or(None)
     }
 
     pub async fn recv(&mut self) -> serde_json::Value {
@@ -326,31 +409,47 @@ impl Client {
 }
 
 pub fn open_service(w: &World) -> Client {
-    open_service_on(&w.broker, Timeouts::default())
+    open_service_on(&w.broker)
 }
 
-pub fn open_service_on(broker: &Arc<Broker>, timeouts: Timeouts) -> Client {
-    open_raw_on(broker, BINDING, timeouts)
+pub fn open_service_on(broker: &Arc<Broker>) -> Client {
+    open_raw_on(broker, BINDING)
 }
 
 pub const BINDING: [u8; 32] = [7; 32];
 
 /// A connection to the broker that has not said what it is.
-pub fn open_raw_on(broker: &Arc<Broker>, binding: [u8; 32], timeouts: Timeouts) -> Client {
+pub fn open_raw_on(broker: &Arc<Broker>, binding: [u8; 32]) -> Client {
     let (a, b) = duplex(1 << 20);
     tokio::spawn(serve_connection(b, binding, Arc::clone(broker)));
-    Client::new(a, timeouts)
+    Client::new(a)
 }
 
 /// A pledge's connection: it has said `hello`; the challenge is next.
-pub async fn open_pledge_on(broker: &Arc<Broker>, binding: [u8; 32], timeouts: Timeouts) -> Client {
-    let mut c = open_raw_on(broker, binding, timeouts);
+pub async fn open_pledge_on(broker: &Arc<Broker>, binding: [u8; 32]) -> Client {
+    let mut c = open_raw_on(broker, binding);
     c.send_json(serde_json::json!({"schema_version":1,"type":"hello"})).await;
     c
 }
 
 pub async fn open_pledge(w: &World) -> Client {
-    open_pledge_on(&w.broker, BINDING, Timeouts::default()).await
+    open_pledge_on(&w.broker, BINDING).await
+}
+
+/// A pledge's withdrawal of a delegation that nobody has: it changes nothing, logs nothing and is always answered.
+pub fn nobodys_withdrawal() -> serde_json::Value {
+    serde_json::json!({"schema_version":1,"type":"withdraw","delegation":NOBODYS})
+}
+
+const NOBODYS: &str = "SHA256:ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ";
+
+/// Nothing was queued for this pledge: the next line is the answer to a withdrawal made now. That answer takes the same
+/// queue as everything the broker pushes (a `pong` does not: it is written as the `ping` is read), so what had been
+/// queued before it would have come first.
+pub async fn expect_nothing(pledge: &mut Client) {
+    pledge.send_json(nobodys_withdrawal()).await;
+    let next = pledge.recv().await;
+    assert_eq!((next["type"].as_str(), next["delegation"].as_str()), (Some("withdrawn"), Some(NOBODYS)), "{next}");
 }
 
 /// The connection document for the nonce the broker sent (base64, 32 bytes) and the TLS binding.
@@ -458,10 +557,10 @@ pub fn serve_admin(w: &World) -> PathBuf {
 
 /// Run `page <args> --config <config>` as the verbs run: its exit code, what it printed and what it said.
 pub async fn page(config: &Path, args: &[&str]) -> (i32, String, String) {
-    let mut all: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-    all.extend(["--config".to_owned(), config.display().to_string()]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_page"));
+    command.args(args).arg("--config").arg(config);
     tokio::task::spawn_blocking(move || {
-        let out = Command::new(env!("CARGO_BIN_EXE_page")).args(&all).output().unwrap();
+        let out = output(&mut command);
         (
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout).trim_end().to_owned(),
@@ -472,31 +571,58 @@ pub async fn page(config: &Path, args: &[&str]) -> (i32, String, String) {
     .unwrap()
 }
 
-/// Signature work that takes `delay` before it answers: a loaded machine, on purpose.
-pub struct SlowCrypto {
-    pub inner: Arc<dyn p_age::crypto::Crypto>,
-    pub delay: Duration,
-    /// The check of a request also stands here until the test lets it go on.
-    pub gate: Option<Arc<Gate>>,
-}
-
-#[derive(Default)]
+/// A gate in the broker's signature work: the check of a request or of a service's entry stands there until the test
+/// opens it. Dropping the gate opens it, so a test that fails leaves nothing standing.
 pub struct Gate {
-    pub entered: std::sync::atomic::AtomicBool,
-    pub open: std::sync::atomic::AtomicBool,
+    entered: tokio::sync::mpsc::UnboundedReceiver<()>,
+    open: Arc<(Mutex<bool>, Condvar)>,
 }
 
-impl p_age::crypto::Crypto for SlowCrypto {
+impl Gate {
+    /// A check has reached the gate.
+    pub async fn entered(&mut self) {
+        guarded("a check to reach the gate", self.entered.recv()).await.expect("the broker's signature work");
+    }
+
+    pub fn open(&self) {
+        *self.open.0.lock().unwrap() = true;
+        self.open.1.notify_all();
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        self.open();
+    }
+}
+
+/// What wraps the broker's signature work for [`World::with_crypto`] in a [`Gate`], and the gate.
+pub fn gated() -> (impl FnOnce(Arc<dyn p_age::crypto::Crypto>) -> Arc<dyn p_age::crypto::Crypto>, Gate) {
+    let (tx, entered) = tokio::sync::mpsc::unbounded_channel();
+    let open: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let gate = Gate { entered, open: Arc::clone(&open) };
+    let wrap = move |inner| Arc::new(GatedCrypto { inner, entered: tx, open }) as Arc<dyn p_age::crypto::Crypto>;
+    (wrap, gate)
+}
+
+struct GatedCrypto {
+    inner: Arc<dyn p_age::crypto::Crypto>,
+    entered: tokio::sync::mpsc::UnboundedSender<()>,
+    open: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl GatedCrypto {
+    fn pass(&self) {
+        let _ = self.entered.send(());
+        let (open, moved) = &*self.open;
+        let (_open, waited) = moved.wait_timeout_while(open.lock().unwrap(), HANG_GUARD, |open| !*open).unwrap();
+        assert!(!waited.timed_out(), "waited {HANG_GUARD:?} for the test to open the gate");
+    }
+}
+
+impl p_age::crypto::Crypto for GatedCrypto {
     fn verify_request(&self, r: &p_act::Request, sig: &str, k: &PublicKey) -> Result<(), p_age::crypto::CryptoError> {
-        std::thread::sleep(self.delay);
-        if let Some(gate) = &self.gate {
-            use std::sync::atomic::Ordering::SeqCst;
-            gate.entered.store(true, SeqCst);
-            let end = std::time::Instant::now() + Duration::from_secs(60);
-            while !gate.open.load(SeqCst) && std::time::Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
+        self.pass();
         self.inner.verify_request(r, sig, k)
     }
     fn verify_call(
@@ -513,7 +639,7 @@ impl p_age::crypto::Crypto for SlowCrypto {
         trust: p_act::HostTrust<'_>,
         now: Timestamp,
     ) -> Result<(), p_act::EntryFault> {
-        std::thread::sleep(self.delay);
+        self.pass();
         self.inner.verify_service_entry(e, trust, now)
     }
     fn verify_connection(
@@ -559,35 +685,21 @@ impl p_age::crypto::Crypto for SlowCrypto {
     }
 }
 
-/// Wait until the broker holds `n` requests (the check of a request that was just sent has finished), or fail
-/// after `limit`. The tests wait for this and not for a fixed time: how long the signature work takes depends on
-/// the machine.
+/// Wait until the broker holds `n` requests (the check of a request that was just sent has finished).
 pub async fn wait_held(w: &World, n: usize) {
-    let limit = Duration::from_secs(30);
-    let start = std::time::Instant::now();
-    while w.broker.held_count() != n {
-        assert!(
-            start.elapsed() < limit,
-            "the broker holds {} requests, not {n}, after {limit:?}",
-            w.broker.held_count()
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(&format!("the broker to hold {n} requests"), async || w.broker.held_count() == n).await;
 }
 
-/// Wait until the log holds `n` entries (what the broker did with a request has been written), or fail after 30 s.
+/// Wait until the log holds `n` entries (what the broker did with a request has been written).
 pub async fn wait_logged(w: &World, n: usize) {
-    let start = std::time::Instant::now();
-    while w.log.entries().len() < n {
-        assert!(start.elapsed() < Duration::from_secs(30), "the log has {} entries, not {n}", w.log.entries().len());
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(&format!("{n} entries in the log"), async || w.log.entries().len() >= n).await;
 }
 
-/// Run `body` on a runtime of its own, and drop `world` (and with it its directory) only after that runtime is shut
-/// down, which waits for the broker's blocking work (an `ssh-keygen` run included): also when `body` fails.
+/// Run `body` on a runtime of its own whose clock is paused, and drop `world` (and with it its directory) only after
+/// that runtime is shut down, which waits for the broker's blocking work (an `ssh-keygen` run included): also when `body`
+/// fails.
 pub fn with_directory_outliving_the_broker(world: World, body: impl AsyncFnOnce(&World)) {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(body(&world))));
     drop(runtime);
     drop(world);

@@ -45,3 +45,5 @@ p-act = { path = "../p-act", features = ["service-broker"] }
 # does not switch on: the broker's TLS 1.3 restriction is in code and does not rest on its absence).
 p-age = { path = ".", features = ["test-support"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# A paused clock for the tests whose subject is a limit of the connections: of a test build only, never of a normal one.
+tokio = { version = "1.54", default-features = false, features = ["test-util"] }

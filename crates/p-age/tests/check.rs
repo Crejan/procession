@@ -1,6 +1,8 @@
 //! `page check`: what `serve` would read and refuse before it binds, with nothing bound, made or written. Run
 //! through the built binary; `serve` is run only on files it refuses before it binds anything.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -61,7 +63,7 @@ fn listing(root: &Path) -> BTreeMap<PathBuf, (u32, u64, i64, i64)> {
 }
 
 fn page(verb: &str, config: &Path) -> (Option<i32>, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_page")).args([verb, "--config"]).arg(config).output().unwrap();
+    let out = common::output(Command::new(env!("CARGO_BIN_EXE_page")).args([verb, "--config"]).arg(config));
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -124,12 +126,8 @@ fn the_log_goes_to_standard_error_when_the_settings_say_so_and_no_file_is_made()
     let directory = r#"{"v":1,"source":"model","as_of":"2026-11-19T10:00:00Z","active":["jan","zed"],"members":{}}"#;
     write(&root.path().join("etc/directory.json"), directory, 0o644);
     let run = |verb: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_page"))
-            .args([verb, "--config"])
-            .arg(&config)
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_page"));
+        let out = common::output(command.args([verb, "--config"]).arg(&config).current_dir(root.path()));
         (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
 

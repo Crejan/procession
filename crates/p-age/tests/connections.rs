@@ -13,6 +13,7 @@ use p_act::sign::{
     ApprovalKind, ApprovalTrust, Namespace, Signer, sign_approval, verify_approval, verify_clearance, verify_request,
 };
 use p_act::{Clearance, Document};
+use p_age::admin::{Command, Reply, execute};
 use p_age::core::Settings;
 use p_age::net::Timeouts;
 
@@ -166,27 +167,23 @@ async fn the_first_message_says_which_exchange_this_is() {
     assert_eq!(service_answer(&mut s).await.request, hash_of(&w.submit(1, 120)));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_connection_that_says_nothing_is_closed() {
-    let quick = Timeouts {
-        line: Duration::from_millis(300),
-        first_line: Duration::from_millis(300),
-        signin: Duration::from_millis(300),
-        silence: Duration::from_millis(500),
-    };
-    let w = World::with(Settings::default(), quick);
-    let mut c = open_raw_on(&w.broker, BINDING, quick);
+    // The connections' own limits, on the test's clock: it stands while anything is at work and runs on to the next
+    // limit when nothing is.
+    let w = World::with(Settings::default(), Timeouts::default());
+    let mut c = open_raw_on(&w.broker, BINDING);
     // the broker never speaks first: nothing is sent, the connection is closed
     c.expect_closed().await;
     // a connection that sends a first line too long is told `malformed-line` and nothing more
-    let mut c = open_raw_on(&w.broker, BINDING, Timeouts::default());
+    let mut c = open_raw_on(&w.broker, BINDING);
     let mut long = vec![b'a'; p_act::limits::MAX_EXCHANGE_LINE_BYTES + 10];
     long.push(b'\n');
     c.send(&long).await;
     assert_eq!(c.recv().await["error"], "malformed-line");
     c.expect_closed().await;
     // a first line that is begun and not finished is closed without a word
-    let mut c = open_raw_on(&w.broker, BINDING, quick);
+    let mut c = open_raw_on(&w.broker, BINDING);
     c.send(b"{\"schema_version\":1,").await;
     c.expect_closed().await;
 }
@@ -271,7 +268,11 @@ async fn a_request_waits_for_a_pledge_that_is_away_and_comes_after_the_standing_
     pledge.connect_as("jan", &w.jan_connection).await;
     register(&w, &mut pledge).await;
     drop(pledge); // the machine goes to sleep
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    until("the broker to see that the pledge is gone", async || {
+        let Reply::Status(s) = execute(&w.broker, Command::Status).await else { panic!("status") };
+        s.pledges == 0
+    })
+    .await;
 
     let submit = w.submit(1, 120);
     let mut service = open_service(&w);
@@ -307,9 +308,7 @@ async fn a_service_that_lost_its_connection_submits_the_same_bytes_and_gets_the_
     again.send(&submit_line(&submit)).await;
     assert_eq!(service_answer(&mut again).await.outcome, Outcome::Declined);
     // pledge was not asked a second time
-    pledge.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
-    assert_eq!(pledge.recv_type().await, "pong");
-    assert!(tokio::time::timeout(Duration::from_millis(200), pledge.lines.read(None)).await.is_err());
+    expect_nothing(&mut pledge).await;
 }
 
 #[tokio::test]
@@ -404,17 +403,17 @@ async fn each_check_has_its_reason_and_the_first_failure_is_the_answer() {
 
     // 2: a call under a certificate of another delegation key
     let rogue_delegation = w.keys.key("rogue");
-    let rogue_agent = w.keys.certified("rogue-agent", &rogue_delegation, "jan", "-5m:+8h", &[]);
+    let rogue_agent = w.keys.certified("rogue-agent", &rogue_delegation, "jan", &w.recent(), &[]);
     let mut s = open_service(&w);
     s.send(&submit_line(&w.submit_with(6, 120, &rogue_agent, &w.service))).await;
     assert_eq!(refusal(&service_answer(&mut s).await), BrokerReason::Delegation);
     // 2: a call under a delegation that was never registered
-    let unregistered = w.keys.certified("unregistered", &w.jan_delegation, "jan", "-5m:+8h", &[]);
+    let unregistered = w.keys.certified("unregistered", &w.jan_delegation, "jan", &w.recent(), &[]);
     let mut s = open_service(&w);
     s.send(&submit_line(&w.submit_with(7, 120, &unregistered, &w.service))).await;
     assert_eq!(refusal(&service_answer(&mut s).await), BrokerReason::Delegation);
     // 2: a call whose certificate names another person (eva), signed by jan's delegation key
-    let not_jan = w.keys.certified("not-jan", &w.jan_delegation, "eva", "-5m:+8h", &[]);
+    let not_jan = w.keys.certified("not-jan", &w.jan_delegation, "eva", &w.recent(), &[]);
     let mut s = open_service(&w);
     s.send(&submit_line(&w.submit_with(8, 120, &not_jan, &w.service))).await;
     assert_eq!(refusal(&service_answer(&mut s).await), BrokerReason::Delegation);
@@ -476,7 +475,7 @@ async fn a_service_gets_one_request_per_connection_and_no_answer_type_from_it() 
 
 #[tokio::test]
 async fn the_limit_per_agent_is_the_setting() {
-    let w = World::with(Settings { waiting_per_agent: 2, ..Settings::default() }, Timeouts::default());
+    let w = World::with(Settings { waiting_per_agent: 2, ..Settings::default() }, patient());
     let mut pledge = open_pledge(&w).await;
     pledge.connect_as("jan", &w.jan_connection).await;
     register(&w, &mut pledge).await;
@@ -544,11 +543,11 @@ async fn a_certificate_that_does_not_qualify_is_not_registered() {
     assert_eq!(reason(eva.recv().await), ("not-registered".into(), Some("not-yours".into())));
     // a certificate issued by a key that is not the person's delegation key
     let rogue = w.keys.key("rogue");
-    let forged = w.keys.certified("forged", &rogue, "jan", "-5m:+8h", &["extension:groups@procession=ops"]);
+    let forged = w.keys.certified("forged", &rogue, "jan", &w.recent(), &["extension:groups@procession=ops"]);
     jan.send_json(send(w.keys.cert_line(&forged))).await;
     assert_eq!(reason(jan.recv().await), ("not-registered".into(), Some("bad-certificate".into())));
     // valid for more than 24 hours
-    let long = w.keys.certified("long", &w.jan_delegation, "jan", "-5m:+30h", &[]);
+    let long = w.keys.certified("long", &w.jan_delegation, "jan", &w.validity(-300, 30 * 3600), &[]);
     jan.send_json(send(w.keys.cert_line(&long))).await;
     assert_eq!(reason(jan.recv().await), ("not-registered".into(), Some("too-long".into())));
     // a certificate whose signature was changed after it was issued: it reads, and does not verify
@@ -561,11 +560,11 @@ async fn a_certificate_that_does_not_qualify_is_not_registered() {
     jan.send_json(send(format!("{kind} {}", STANDARD.encode(&blob)))).await;
     assert_eq!(reason(jan.recv().await), ("not-registered".into(), Some("bad-certificate".into())));
     // not yet valid
-    let later = w.keys.certified("later", &w.jan_delegation, "jan", "+1h:+5h", &[]);
+    let later = w.keys.certified("later", &w.jan_delegation, "jan", &w.validity(3600, 5 * 3600), &[]);
     jan.send_json(send(w.keys.cert_line(&later))).await;
     assert_eq!(reason(jan.recv().await), ("not-registered".into(), Some("bad-certificate".into())));
     // a certificate that is not one an agent may have (formats 3.1): not readable, so no identifier to name
-    let loginable = w.keys.certified("loginable", &w.jan_delegation, "jan", "-5m:+8h", &["extension:permit-pty"]);
+    let loginable = w.keys.certified("loginable", &w.jan_delegation, "jan", &w.recent(), &["extension:permit-pty"]);
     jan.send_json(send(w.keys.cert_line(&loginable))).await;
     assert_eq!(jan.recv().await["error"], "malformed-line");
 }
@@ -618,34 +617,26 @@ async fn a_line_that_is_too_long_ends_the_connection() {
     s.expect_closed().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_line_that_is_not_finished_in_time_and_a_silent_pledge_are_told_so() {
-    let quick = Timeouts {
-        line: Duration::from_millis(300),
-        first_line: Duration::from_millis(300),
-        signin: Duration::from_millis(300),
-        silence: Duration::from_millis(500),
-    };
-    let w = World::with(Settings::default(), quick);
+    // The connections' own limits, on the test's clock.
+    let w = World::with(Settings::default(), Timeouts::default());
     // a connection that sends nothing, or begins a first line and does not finish it, is closed without a word
     // (a_connection_that_says_nothing_is_closed)
     // a pledge that does not answer the challenge
-    let mut p = open_pledge_on(&w.broker, BINDING, quick).await;
+    let mut p = open_pledge(&w).await;
     assert_eq!(p.recv_type().await, "challenge");
     assert_eq!(p.recv().await["error"], "timeout");
-    // a pledge that signs in and then says nothing: closed; with pings it stays. A broker of its own: the signing and
-    // the pings take what a busy machine takes, and only the silence is short.
-    let staying = Timeouts { silence: Duration::from_secs(3), ..Timeouts::default() };
-    let w = World::with(Settings::default(), staying);
-    let mut p = open_pledge_on(&w.broker, BINDING, staying).await;
+    // a pledge that signs in and then says nothing: closed; with pings it stays
+    let mut p = open_pledge(&w).await;
     p.connect_as("jan", &w.jan_connection).await;
-    // Pings 1 s apart, for longer than the silence that would close it.
-    for _ in 0..4 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    // Pings 60 s apart, for longer in all than the silence that would close it.
+    for _ in 0..3 {
+        tokio::time::advance(Duration::from_secs(60)).await;
         p.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
         assert_eq!(p.recv_type().await, "pong");
     }
-    let mut quiet = open_pledge_on(&w.broker, BINDING, staying).await;
+    let mut quiet = open_pledge(&w).await;
     quiet.connect_as("eva", &w.eva_connection).await;
     assert_eq!(quiet.recv().await["error"], "timeout");
     quiet.expect_closed().await;
@@ -677,8 +668,8 @@ async fn an_unauthenticated_peer_learns_nothing_about_the_site_beyond_a_coarse_c
     let other_host = w.keys.key("elsewhere");
     let certified_elsewhere = w.keys.certified("elsewhere-service", &other_host, "probe@a.example", VALID, &[]);
     let nobody = w.keys.key("nobody-delegation");
-    let nobody_agent = w.keys.certified("nobody-agent", &nobody, "mallory", "-5m:+8h", &[]);
-    let unregistered = w.keys.certified("unregistered-agent", &w.jan_delegation, "jan", "-5m:+8h", &[]);
+    let nobody_agent = w.keys.certified("nobody-agent", &nobody, "mallory", &w.recent(), &[]);
+    let unregistered = w.keys.certified("unregistered-agent", &w.jan_delegation, "jan", &w.recent(), &[]);
     let mut seen = Vec::new();
     for (n, agent, service) in [
         (1, &w.agent, &certified_elsewhere),
@@ -754,9 +745,7 @@ async fn registering_is_refused_while_the_register_cannot_be_written_and_works_a
     let reply = pledge.recv().await;
     assert_eq!((reply["type"].as_str(), reply["reason"].as_str()), (Some("not-registered"), Some("unavailable")));
     assert!(reply["delegation"].as_str().unwrap().starts_with("SHA256:"));
-    pledge.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
-    assert_eq!(pledge.recv_type().await, "pong");
-    assert!(tokio::time::timeout(Duration::from_millis(300), pledge.lines.read(None)).await.is_err());
+    expect_nothing(&mut pledge).await;
     assert!(w.broker.degraded().is_some());
     // nothing was permitted: a request under that delegation is refused
     let mut s = open_service(&w);
@@ -795,9 +784,8 @@ async fn restricting_goes_on_while_the_register_cannot_be_written_and_the_withdr
     // repeated: changes nothing, answered again with the current truth
     pledge.send_json(withdraw.clone()).await;
     assert_eq!(pledge.recv().await["stored"], false);
-    pledge.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
-    assert_eq!(pledge.recv_type().await, "pong");
-    assert!(tokio::time::timeout(Duration::from_millis(300), pledge.lines.read(None)).await.is_err(), "nothing else");
+    // nothing else
+    expect_nothing(&mut pledge).await;
     assert!(w.broker.degraded().is_some());
     // an administrator's block: in force, and the answer says it is not stored
     let stored =
@@ -884,24 +872,17 @@ async fn a_slow_check_does_not_leave_a_request_held_past_its_deadline() {
     // The signature work stands until the test lets it go on: the request is held only after the clock has
     // moved on past its deadline. (This is the race of `at_the_deadline_the_service_is_told_expired` made
     // certain: it is not a matter of how loaded the machine is.)
-    let gate = std::sync::Arc::new(Gate::default());
-    let checks = gate.clone();
-    let w = World::with_crypto(Settings::default(), Timeouts::default(), move |inner| {
-        std::sync::Arc::new(SlowCrypto { inner, delay: Duration::ZERO, gate: Some(checks) })
-    });
+    let (checks, mut gate) = gated();
+    let w = World::with_crypto(Settings::default(), patient(), checks);
     let mut pledge = open_pledge(&w).await;
     pledge.connect_as("jan", &w.jan_connection).await;
     register(&w, &mut pledge).await;
     let mut service = open_service(&w);
     service.send(&submit_line(&w.submit(1, 60))).await;
-    let started = std::time::Instant::now();
-    while !gate.entered.load(std::sync::atomic::Ordering::SeqCst) {
-        assert!(started.elapsed() < Duration::from_secs(30), "the check never began");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    gate.entered().await;
     w.clock.advance(61);
     w.broker.sweep().await; // nothing is held yet to sweep
-    gate.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    gate.open();
     // the check ends after the deadline: the broker must answer now, not leave the request for a sweep that may
     // be a second away (or, here, never comes)
     let answer = service_answer(&mut service).await;
@@ -964,14 +945,13 @@ async fn every_ping_is_answered_with_a_pong_on_both_kinds_of_connection() {
 
 #[test]
 fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_held_and_a_pinging_one_is_not_cut() {
-    // Only the silence is short, and not so short that signing in and registering on a busy machine run into it.
-    let quick = Timeouts { silence: Duration::from_secs(5), ..Timeouts::default() };
-    with_directory_outliving_the_broker(World::with(Settings::default(), quick), async |w| {
-        let mut pledge = open_pledge_on(&w.broker, BINDING, quick).await;
+    // The connections' own limits, on the test's clock.
+    with_directory_outliving_the_broker(World::with(Settings::default(), Timeouts::default()), async |w| {
+        let mut pledge = open_pledge(w).await;
         pledge.connect_as("jan", &w.jan_connection).await;
         register(w, &mut pledge).await;
         let submit = w.submit(1, 120);
-        let mut silent = open_service_on(&w.broker, quick);
+        let mut silent = open_service(w);
         silent.send(&submit_line(&submit)).await;
         wait_held(w, 1).await;
         // a service that says nothing more is closed after the silence, told `timeout`, as a pledge is
@@ -980,24 +960,26 @@ fn a_silent_service_connection_is_closed_with_timeout_its_request_stays_held_and
         // a broken connection does not cancel: the request is still held
         assert_eq!(w.broker.held_count(), 1);
         // the same bytes again attach to it; a service that pings is never cut, though what the broker sends does not count
-        let mut waiting = open_service_on(&w.broker, quick);
+        let mut waiting = open_service(w);
         waiting.send(&submit_line(&submit)).await;
         let pong = serde_json::json!({"schema_version":1,"type":"pong"});
-        // Longer than the silence in all.
-        for _ in 0..7 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+        // the broker has the request and this connection's first ping before the clock moves
+        waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
+        assert_eq!(waiting.recv().await, pong);
+        // Pings 60 s apart, longer than the silence in all.
+        for _ in 0..3 {
+            tokio::time::advance(Duration::from_secs(60)).await;
             waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
             assert_eq!(waiting.recv().await, pong);
         }
         assert_eq!(w.broker.held_count(), 1, "past the silence, and still connected: it pinged");
         // and it is answered when the approval comes (the pledge's own connection was cut by the same rule: sign in again)
-        let mut again = open_pledge_on(&w.broker, BINDING, quick).await;
+        let mut again = open_pledge(w).await;
         again.sign_in("jan", &w.jan_connection).await;
         assert_eq!(again.recv_type().await, "ready");
         assert_eq!(again.recv_type().await, "notice");
         assert_eq!(again.recv_type().await, "submit");
-        // the service pings while it waits (the machine may be slow: what is checked is the silence rule, not the speed of
-        // the steps in between)
+        // the service pings while it waits
         waiting.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
         assert_eq!(waiting.recv().await, pong);
         let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();

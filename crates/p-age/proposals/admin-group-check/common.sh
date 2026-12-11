@@ -23,6 +23,20 @@ PRIVATE=$ROOTDIR/private
 SERVEOUT=$PRIVATE/serve.out
 PAGE=$BINDIR/page
 
+# The one ceiling of every wait here, in seconds. It judges nothing: it only turns a wait that would never end into a
+# message that names what was waited for.
+HANG_GUARD=120
+# wait_for CONDITION...: looks until CONDITION holds; 1 only if the ceiling passed first.
+wait_for() {
+  ceiling=$(( $(date +%s) + HANG_GUARD ))
+  until "$@"; do
+    [ "$(date +%s)" -lt "$ceiling" ] || return 1
+    sleep 0.1
+  done
+}
+# ended PID: that process is gone.
+ended() { ! kill -0 "$1" 2>/dev/null; }
+
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILED=1; }
 # stop: a precondition is missing or a step that the rest depends on failed; nothing after this is meaningful.

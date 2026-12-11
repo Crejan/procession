@@ -207,11 +207,9 @@ async fn the_verbs_say_nothing_raw_about_what_the_operator_typed() {
     let w = World::new();
     let config = config_file(&w);
     // an unknown verb is echoed escaped
-    let out = tokio::task::spawn_blocking(|| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_page")).arg(NASTY).output().unwrap()
-    })
-    .await
-    .unwrap();
+    let out = tokio::task::spawn_blocking(|| output(std::process::Command::new(env!("CARGO_BIN_EXE_page")).arg(NASTY)))
+        .await
+        .unwrap();
     clean("`unknown verb` on standard error", &String::from_utf8_lossy(&out.stderr));
     clean("`unknown verb` on standard output", &String::from_utf8_lossy(&out.stdout));
     // a name typed on `block` is refused and not echoed, with or without a broker

@@ -170,14 +170,14 @@ async fn the_directory_is_read_again_once_a_minute_when_it_changed_and_pledge_is
     // nothing changed: a minute on, no new standing
     w.clock.advance(61);
     w.broker.sweep().await;
-    assert!(tokio::time::timeout(Duration::from_millis(400), jan.lines.read(None)).await.is_err());
+    expect_nothing(&mut jan).await;
     // a second certificate for jan's confirmed key (a renewal that overlaps the old one)
     let renewal = issue(&w, &w.jan_confirmed, &w.site_ca, "jan:confirmed", "20210101Z:20990101Z", &[]);
     write_certificate(&w.certs_dir, "jan", "confirmed-renewed", &renewal);
     // less than a minute since the last look: not yet
     w.clock.advance(30);
     w.broker.sweep().await;
-    assert!(tokio::time::timeout(Duration::from_millis(300), jan.lines.read(None)).await.is_err());
+    expect_nothing(&mut jan).await;
     w.clock.advance(31);
     w.broker.sweep().await;
     let v = jan.recv().await;
@@ -205,7 +205,7 @@ async fn a_certificate_that_ends_is_dropped_at_its_end_and_status_says_who_is_le
     let w = World::new();
     // jan's automatic certificate is replaced by one that lasts two more minutes
     std::fs::remove_file(w.certs_dir.join("jan-automatic-cert.pub")).unwrap();
-    let short = issue(&w, &w.jan_automatic, &w.site_ca, "jan:automatic", "-1h:+2m", &[]);
+    let short = issue(&w, &w.jan_automatic, &w.site_ca, "jan:automatic", &w.validity(-3600, 120), &[]);
     write_certificate(&w.certs_dir, "jan", "automatic", &short);
     let mut jan = open_pledge(&w).await;
     jan.connect_as("jan", &w.jan_connection).await;

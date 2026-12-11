@@ -44,7 +44,7 @@ async fn a_valid_certificate_is_checked_at_start_and_status_says_how_many_days_a
     assert!(s.valid && s.failure.is_none());
     assert!(s.days_left.unwrap() > 1000, "{s:?}"); // the test certificates last until 2099
     // a certificate with ten days left
-    reissue(&w, &w.site_ca, "broker", "-1h:+10d", &[]);
+    reissue(&w, &w.site_ca, "broker", &w.validity(-3600, 10 * 86400), &[]);
     recheck(&w).await;
     let s = status(&w).await;
     assert!(s.valid && (9..=10).contains(&s.days_left.unwrap()), "{s:?}");
@@ -89,10 +89,6 @@ async fn each_way_a_certificate_can_be_wrong_is_a_broker_without_a_certificate_a
     assert!(status(&w).await.valid);
 }
 
-async fn nothing_for(c: &mut Client) {
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(400), c.lines.read(None)).await.is_err());
-}
-
 #[tokio::test]
 async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serves_only_what_restricts() {
     let w = World::new();
@@ -114,7 +110,7 @@ async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serv
     assert_eq!(pledge.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"certificate"}));
     w.clock.advance(61);
     w.broker.sweep().await;
-    nothing_for(&mut pledge).await;
+    expect_nothing(&mut pledge).await;
 
     // an approval that comes back: the service is answered `refused` `not-ready`, no clearance; the loss is logged
     let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();
@@ -133,7 +129,7 @@ async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serv
     assert_eq!(again.recv().await["reason"], "not-ready");
 
     // a registration: `not-registered` with `unavailable`; nothing that permits is served
-    let other = w.keys.certified("agent2", &w.jan_delegation, "jan", "-5m:+8h", &["extension:groups@procession=ops"]);
+    let other = w.keys.certified("agent2", &w.jan_delegation, "jan", &w.recent(), &["extension:groups@procession=ops"]);
     pledge.send_json(serde_json::json!({"schema_version":1,"type":"delegation","cert":w.keys.cert_line(&other)})).await;
     let v = pledge.recv().await;
     assert_eq!((v["type"].as_str(), v["reason"].as_str()), (Some("not-registered"), Some("unavailable")));
@@ -149,10 +145,10 @@ async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serv
     assert_eq!(eva.recv().await, serde_json::json!({"schema_version":1,"type":"not-ready","reason":"certificate"}));
     eva.send_json(serde_json::json!({"schema_version":1,"type":"ping"})).await;
     assert_eq!(eva.recv_type().await, "pong");
-    nothing_for(&mut eva).await;
+    expect_nothing(&mut eva).await;
     // an administrator's block is in force and nothing is sent that could not be vouched for
     w.broker.block_person("eva".into(), p_age::register::Actor::Administrator { uid: 0, account: None }).await;
-    nothing_for(&mut eva).await;
+    expect_nothing(&mut eva).await;
 
     // the certificate is valid again: both pledges get the standing, without signing in again
     reissue(&w, &w.site_ca, "broker", VALID, &[]);
@@ -166,7 +162,7 @@ async fn a_broker_that_is_not_ready_lets_a_pledge_in_without_a_standing_and_serv
 #[tokio::test]
 async fn a_certificate_that_ends_between_two_looks_is_noticed_at_its_end_and_a_new_request_is_refused_not_ready() {
     let w = World::new();
-    reissue(&w, &w.site_ca, "broker", "-1h:+2m", &[]);
+    reissue(&w, &w.site_ca, "broker", &w.validity(-3600, 120), &[]);
     recheck(&w).await; // the short certificate is the one in force now
     let mut pledge = open_pledge(&w).await;
     pledge.connect_as("jan", &w.jan_connection).await;
@@ -188,12 +184,12 @@ async fn a_certificate_that_ends_between_two_looks_is_noticed_at_its_end_and_a_n
         (Some("answer"), Some("refused"), Some("not-ready"))
     );
     assert_eq!(w.broker.held_count(), 0);
-    nothing_for(&mut pledge).await;
+    expect_nothing(&mut pledge).await;
     // a valid certificate: the standing (nothing waited: the request was refused, not held)
     reissue(&w, &w.site_ca, "broker", VALID, &[]);
     recheck(&w).await;
     assert_eq!(pledge.recv_type().await, "notice");
-    nothing_for(&mut pledge).await;
+    expect_nothing(&mut pledge).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

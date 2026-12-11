@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use p_act::broker::{
     ConnectionDocument, EntryAnswer, EntryMessage, First, FromPledge, FromService, NotKeptReason, Secret32, ToPledge,
@@ -21,6 +21,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
 use crate::core::{ConnId, Core, Effect, PledgeOut, ServiceOut, StoreError, Stored, stamp, vet};
@@ -52,7 +53,7 @@ fn pong_line_for_service() -> Option<Vec<u8>> {
     ToService::Pong.encode(ClearancePolicy::Required).ok()
 }
 
-/// The waits of the connections. The defaults are the document's; tests shorten them.
+/// The waits of the connections. The defaults are the document's; a test gives others.
 #[derive(Debug, Clone, Copy)]
 pub struct Timeouts {
     /// A line that is begun must be finished within this long (10 s).
@@ -65,6 +66,8 @@ pub struct Timeouts {
     /// closed with `error` `timeout` (90 s). A pledge pings every 30 s, and a waiting service pings every 30 s. What the
     /// broker sends does not count; what it receives does, a `ping` included. One name for both: silence.
     pub silence: Duration,
+    /// The TLS handshake is done within this long of the connection being accepted (10 s).
+    pub handshake: Duration,
 }
 
 impl Default for Timeouts {
@@ -74,6 +77,7 @@ impl Default for Timeouts {
             first_line: Duration::from_secs(10),
             signin: Duration::from_secs(10),
             silence: Duration::from_secs(90),
+            handshake: Duration::from_secs(10),
         }
     }
 }
@@ -407,7 +411,7 @@ where
     let mut submitted = false;
     // Silence is measured from the last thing **received**, not from the last time round the loop: what the broker
     // sends does not keep a connection alive.
-    let mut last_received = tokio::time::Instant::now();
+    let mut last_received = Instant::now();
     loop {
         let silent_at = last_received + broker.timeouts.silence;
         tokio::select! {
@@ -421,7 +425,7 @@ where
                     None => lines.read(None).await,
                 }
             } => {
-                last_received = tokio::time::Instant::now();
+                last_received = Instant::now();
                 let line = match read {
                     Ok(Some(line)) => line,
                     Ok(None) => break,
@@ -594,7 +598,7 @@ where
     let mut rx = broker.attach(conn);
     let p = person.clone();
     broker.with_core(move |c, now| ((), c.pledge_signed_in(&p, conn, &nonce, now))).await;
-    let mut last_received = tokio::time::Instant::now();
+    let mut last_received = Instant::now();
     loop {
         let silent_at = last_received + broker.timeouts.silence;
         tokio::select! {
@@ -603,7 +607,7 @@ where
                 break;
             }
             read = lines.read(None) => {
-                last_received = tokio::time::Instant::now();
+                last_received = Instant::now();
                 let line = match read {
                     Ok(Some(line)) => line,
                     Ok(None) => break,
@@ -811,7 +815,7 @@ pub async fn serve_tls<S>(stream: S, acceptor: TlsAcceptor, broker: Arc<Broker>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await else {
+    let Ok(Ok(stream)) = tokio::time::timeout(broker.timeouts.handshake, acceptor.accept(stream)).await else {
         return;
     };
     let Some(binding) = tls::exporter(stream.get_ref().1) else { return };

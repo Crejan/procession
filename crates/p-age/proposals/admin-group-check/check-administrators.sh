@@ -128,44 +128,46 @@ rm -rf "$WORK"
 as_user "$BROKER" "'$PAGE' init --config '$CONF'"; must "$RC" "$OUT" "page init as $BROKER"
 pass "made: $ROOTDIR (config, site file, TLS, CA public key), $PRIVATE and $STATE (the broker's, 0700), $PAGE, the register"
 
-# -- step 4: start the broker, with a bounded prober that has been running since before it started ---------------------
+# -- step 4: start the broker, with a prober that has been running since before it started ------------------------------
 echo "== step 4: start; the member and the other account are tried continuously from before the start until after ready"
 install -o "$BROKER" -g "$BGROUP" -m 0600 /dev/null "$SERVEOUT" || stop "cannot make $SERVEOUT"
 PROBELOG=$(tmpfile probe) || stop "mktemp failed"
 STOPFILE=$STATEDIR/stop-probe
-rm -f "$STOPFILE"
-# The prober: at most 400 rounds (about a minute at the slowest), each: is the ready line there; try status as the member and
-# as the other; is the ready line there now. Written as "who ready-before ready-after". Root's file, root's process.
+ROUND=$STATEDIR/probe-round          # made when a round is done
+ROUND_AFTER=$STATEDIR/probe-after    # made when a round that began after the ready line is done
+rm -f "$STOPFILE" "$ROUND" "$ROUND_AFTER"
+# The prober: until it is told to stop (or this script is gone), rounds of: is the ready line there; try status as the member
+# and as the other; is the ready line there now. Written as "who ready-before ready-after". Root's file, root's process.
 (
-  i=0
-  while [ ! -e "$STOPFILE" ] && [ "$i" -lt 400 ]; do
+  while [ ! -e "$STOPFILE" ] && kill -0 $$ 2>/dev/null; do
     b=no; grep -q 'page: ready:' "$SERVEOUT" 2>/dev/null && b=yes
     su -s /bin/sh -c "cd / && '$PAGE' status --config '$CONF'" "$MEMBER" >/dev/null 2>&1 && m=ok || m=no
     su -s /bin/sh -c "cd / && '$PAGE' status --config '$CONF'" "$OTHER" >/dev/null 2>&1 && o=ok || o=no
     a=no; grep -q 'page: ready:' "$SERVEOUT" 2>/dev/null && a=yes
     [ "$m" = ok ] && echo "member $b $a" >> "$PROBELOG"
     [ "$o" = ok ] && echo "other $b $a" >> "$PROBELOG"
-    i=$((i + 1)); sleep 0.05
+    : > "$ROUND"
+    [ "$b" = yes ] && : > "$ROUND_AFTER"
+    sleep 0.05
   done
 ) &
 PROBEPID=$!
-sleep 1
+probed() { [ -e "$1" ] || ended "$PROBEPID"; }
+wait_for probed "$ROUND"
+[ -e "$ROUND" ] || { touch "$STOPFILE"; stop "waited for the prober's first round (at most ${HANG_GUARD} s): none was done"; }
 ( su -s /bin/sh -c "cd / && exec '$PAGE' serve --config '$CONF' >> '$SERVEOUT' 2>&1" "$BROKER" ) &
 SERVEPID=$!
 mark BROKER_STARTED 1
-n=0
-until grep -q 'page: ready:' "$SERVEOUT" 2>/dev/null; do
-  if ! kill -0 "$SERVEPID" 2>/dev/null; then
-    echo "STOP: the broker ended before it was ready; what it printed:"; show_output "?" "$(cat "$SERVEOUT")"; touch "$STOPFILE"; exit 1
-  fi
-  [ "$n" -ge 300 ] && { echo "STOP: no 'page: ready:' within about 30 seconds; what it printed:"; show_output "?" "$(cat "$SERVEOUT")"; touch "$STOPFILE"; exit 1; }
-  sleep 0.1; n=$((n + 1))
-done
+ready() { grep -q 'page: ready:' "$SERVEOUT" 2>/dev/null; }
+ready_or_ended() { ready || ended "$SERVEPID"; }
+no_ready() { echo "STOP: $1; what it printed:"; show_output "?" "$(cat "$SERVEOUT")"; touch "$STOPFILE"; exit 1; }
+wait_for ready_or_ended || no_ready "waited ${HANG_GUARD} s for the line 'page: ready:' or the broker's end"
+ready || no_ready "the broker ended before it was ready"
 pass "the broker said ready"
-sleep 1
+wait_for probed "$ROUND_AFTER"
+[ -e "$ROUND_AFTER" ] || echo "note: no round of the prober began after the ready line and was done"
 touch "$STOPFILE"
-n=0; while kill -0 "$PROBEPID" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-kill -0 "$PROBEPID" 2>/dev/null && { kill "$PROBEPID" 2>/dev/null; echo "note: the prober had to be stopped"; }
+wait_for ended "$PROBEPID" || { kill "$PROBEPID" 2>/dev/null; echo "note: waited ${HANG_GUARD} s for the prober's end: it had to be stopped"; }
 
 # -- step 5: the order: nobody got in early, and the other account never got in at all -----------------------------------
 echo "== step 5: not reachable before ready, reachable after"
@@ -205,20 +207,18 @@ as_user "$MEMBER" "'$PAGE' block jan --config '$CONF'"
 [ "$RC" = 0 ] && printf '%s\n' "$OUT" | grep -q 'blocked and stored: jan' && pass "page block jan as $MEMBER: blocked and stored" \
   || { fail "page block jan as $MEMBER"; show_output "$RC" "$OUT"; }
 want="\"by\":{\"kind\":\"administrator\",\"uid\":$MUID,\"account\":\"$MEMBER\"}"
-n=0; found=no
-while [ "$n" -lt 20 ]; do   # the account's name is added after the answer, off its path: it may take a moment
-  grep -qF "$want" "$STATE/register.json" 2>/dev/null && { found=yes; break; }
-  sleep 0.5; n=$((n + 1))
-done
-if [ "$found" = yes ]; then pass "register.json says $want"; else
-  fail "register.json does not say $want within about ten seconds; it says:"; show_output "-" "$(cat "$STATE/register.json" 2>&1)"
+# the account's name is added after the answer, off its path, and the register is replaced whole
+named() { grep -qF "$want" "$STATE/register.json" 2>/dev/null; }
+named_or_ended() { named || ended "$SERVEPID"; }
+wait_for named_or_ended
+if named; then pass "register.json says $want"; else
+  fail "waited for register.json to say $want (at most ${HANG_GUARD} s, or the broker's end); it says:"; show_output "-" "$(cat "$STATE/register.json" 2>&1)"
 fi
 
 # -- step 9: stop ---------------------------------------------------------------------------------------------------------
 echo "== step 9: stop the broker"
 pkill -u "$BROKER" -x page
-n=0; while kill -0 "$SERVEPID" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-if kill -0 "$SERVEPID" 2>/dev/null; then fail "the broker did not stop within about ten seconds"; else pass "the broker stopped"; fi
+if wait_for ended "$SERVEPID"; then pass "the broker stopped"; else fail "waited ${HANG_GUARD} s for the broker's end: it still runs"; fi
 echo "its output:"; sed 's/^/    | /' "$SERVEOUT"
 
 echo

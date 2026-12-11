@@ -17,8 +17,8 @@ for name in $(marker_values ACCOUNT_MADE); do
 done
 if marked ACCOUNT_MADE && getent passwd "$BROKER" >/dev/null; then
   pkill -u "$BROKER" -x page 2>/dev/null
-  n=0; while pgrep -u "$BROKER" -x page >/dev/null 2>&1 && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-  pgrep -u "$BROKER" -x page >/dev/null 2>&1 && { echo "STOP: the broker still runs after ten seconds: stop it, then run this again"; exit 1; }
+  gone() { ! pgrep -u "$BROKER" -x page >/dev/null 2>&1; }
+  wait_for gone || { echo "STOP: waited ${HANG_GUARD} s for the broker's end: it still runs; stop it, then run this again"; exit 1; }
 fi
 for d in $(marker_values ROOTDIR_MADE) $(marker_values BINDIR_MADE); do
   sane_path "$d" || { echo "STOP: the marker has a path that is not one: $d"; exit 1; }

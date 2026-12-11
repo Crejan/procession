@@ -104,8 +104,8 @@ async fn with_a_group_configured_the_brokers_own_user_is_dropped_unread_and_noth
     let mut stream = tokio::net::UnixStream::connect(p_age::admin::socket_path(dir.path())).await.unwrap();
     let _ = stream.write_all(&p_age::admin::Command::Block(p_age::admin::Target::Person("jan".into())).encode()).await;
     let mut answer = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
-    assert!(read.is_ok(), "the connection was closed");
+    // a connection dropped with the command unread may end in a reset: either way it has ended
+    let _ = guarded("the connection to be closed", stream.read_to_end(&mut answer)).await;
     if p_ermit::peer::own_uid() == 0 {
         // the premise (a non-root broker user) is not met: root is always admitted and answered
         assert!(!answer.is_empty(), "root is admitted and answered");

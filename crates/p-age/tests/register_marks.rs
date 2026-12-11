@@ -4,22 +4,12 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
-
 use common::*;
 use p_age::admin::{Command, Reply, Target, execute_as};
 use p_age::register::Actor;
 
 fn disk(w: &World) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(w.keys.path("register.json")).unwrap()).unwrap()
-}
-
-async fn until(what: &str, mut ok: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !ok() {
-        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 #[tokio::test]
@@ -59,7 +49,7 @@ async fn a_block_records_the_uid_first_and_the_account_name_is_added_afterwards(
     );
     // a name that comes later is added to the entry, and the register is written again
     w.broker.name_administrator_later_with(4242, |uid| (uid == 4242).then(|| "alice".to_owned()));
-    until("the account name is added", || disk(&w)["blocked"][0]["by"]["account"] == "alice").await;
+    until("the account name to be added", async || disk(&w)["blocked"][0]["by"]["account"] == "alice").await;
     // sudo: uid 0 and nothing more; the environment of the caller is never read
     no_environment_is_read();
     let reply = execute_as(&w.broker, Command::Block(Target::Person("eva".into())), 0).await;
@@ -80,15 +70,17 @@ fn no_environment_is_read() {
 #[tokio::test]
 async fn a_lookup_that_never_returns_does_not_stand_between_an_administrator_and_a_block() {
     let w = World::new();
-    // the lookup for this uid hangs for ever (a name service that does not answer)
-    w.broker.name_administrator_later_with(77, |_| {
-        loop {
-            std::thread::park();
-        }
+    // the lookup for this uid hangs (a name service that does not answer): it returns only when the test lets go
+    let (begun, looking) = tokio::sync::oneshot::channel();
+    let (_release, hang) = std::sync::mpsc::channel::<()>();
+    w.broker.name_administrator_later_with(77, move |_| {
+        let _ = begun.send(());
+        let _ = hang.recv();
+        None
     });
+    guarded("the lookup to begin", looking).await.unwrap();
     let by = Actor::Administrator { uid: 77, account: None };
-    let stored = tokio::time::timeout(Duration::from_secs(5), w.broker.block_person("jan".into(), by)).await;
-    assert!(stored.is_ok(), "the verb was answered");
+    guarded("the block to be answered while the lookup hangs", w.broker.block_person("jan".into(), by)).await;
     // in force, and stored with the uid and without a name: an entry without a name is complete
     let Reply::Status(s) = execute_as(&w.broker, Command::Status, 77).await else { panic!("status") };
     assert_eq!(s.blocked_persons, ["jan"]);

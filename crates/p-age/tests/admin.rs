@@ -5,7 +5,6 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
-use std::time::Duration;
 
 use common::*;
 use p_act::exchange::{Outcome, Refused};
@@ -344,7 +343,7 @@ async fn the_socket_is_private_one_command_per_connection_and_strict() {
         let mut s = tokio::net::UnixStream::connect(&socket).await.unwrap();
         s.write_all(format!("{junk}\n").as_bytes()).await.unwrap();
         let mut got = String::new();
-        s.read_to_string(&mut got).await.unwrap();
+        guarded("the refusal and the end", s.read_to_string(&mut got)).await.unwrap();
         assert_eq!(got.trim_end(), r#"{"schema_version":1,"type":"refused","reason":"malformed"}"#, "{junk}");
     }
     // one command per connection: the second is not read
@@ -355,19 +354,15 @@ async fn the_socket_is_private_one_command_per_connection_and_strict() {
     .await
     .unwrap();
     let mut got = String::new();
-    s.read_to_string(&mut got).await.unwrap();
+    guarded("one answer and the end", s.read_to_string(&mut got)).await.unwrap();
     assert_eq!(got.lines().count(), 1);
     assert!(!p_age::core::Core::read_state(&w.state).unwrap().is_blocked("jan"));
     // a line over the limit gets no answer at all
     let mut s = tokio::net::UnixStream::connect(&socket).await.unwrap();
     s.write_all(&[vec![b'a'; 5000], b"\n".to_vec()].concat()).await.unwrap();
     let mut got = Vec::new();
-    s.read_to_end(&mut got).await.unwrap();
+    guarded("the end", s.read_to_end(&mut got)).await.unwrap();
     assert!(got.is_empty());
-    // silence is closed (the wait is 10 s; here the client closes first and nothing is answered)
-    let s = tokio::net::UnixStream::connect(&socket).await.unwrap();
-    drop(s);
-    tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -379,16 +374,14 @@ async fn a_stale_socket_is_replaced_and_one_that_answers_is_not() {
     drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
     assert!(path.exists());
     // (A test that runs `page` in another thread can fork while the old listener is still open and leave a copy of
-    // it in the child for a moment, which makes the socket answer; that is the test's race, not the broker's: wait.)
-    let mut bound = p_age::admin::bind(dir);
-    for _ in 0..40 {
-        if bound.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        bound = p_age::admin::bind(dir);
-    }
-    let listener = bound.unwrap();
+    // it in the child until it runs its program, which makes the socket answer; that is the test's race, not the
+    // broker's: wait until the socket refuses. No later fork can have a copy.)
+    until("the dead socket to refuse a connection", async || {
+        let tried = std::os::unix::net::UnixStream::connect(&path);
+        tried.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+    })
+    .await;
+    let listener = p_age::admin::bind(dir).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     tokio::spawn(p_age::admin::serve(listener, std::sync::Arc::clone(&w.broker)));
     // a broker that answers: the second does not take its place

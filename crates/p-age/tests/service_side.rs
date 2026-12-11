@@ -30,8 +30,6 @@ use p_act::{Document, Timestamp};
 use p_age::net::serve_tls;
 use p_age::testing::TestPki;
 
-const VALID: &str = "-5m:+8h";
-
 /// The service: `probe`, one action that takes `pid=<n>`.
 struct Probe {
     tools: Vec<ToolSpec>,
@@ -107,17 +105,20 @@ impl Site {
         let (broker, held) = (Arc::clone(&w.broker), Arc::clone(&tasks));
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let task = tokio::spawn(serve_tls(stream, acceptor.clone(), Arc::clone(&broker)));
-                held.lock().unwrap().push(task);
+                // Taken before the connection is served: whoever has seen anything of it finds its task here to cut.
+                let mut tasks = held.lock().unwrap();
+                tasks.push(tokio::spawn(serve_tls(stream, acceptor.clone(), Arc::clone(&broker))));
             }
         });
         Site { socket, root_pem: pki.root_pem.clone(), tasks }
     }
 
-    /// The broker closes every connection it holds.
-    fn cut(&self) {
-        for task in self.tasks.lock().unwrap().drain(..) {
+    /// The broker closes every connection it holds; they are gone when this returns.
+    async fn cut(&self) {
+        let tasks: Vec<_> = self.tasks.lock().unwrap().drain(..).collect();
+        for task in tasks {
             task.abort();
+            let _ = guarded("a cut connection to be gone", task).await;
         }
     }
 }
@@ -151,13 +152,14 @@ fn service(w: &World, site: &Site, service_key: &std::path::Path, door: &Door) -
         opened.fetch_add(1, Ordering::SeqCst);
         UnixStream::connect(&socket).map(|s| Box::new(s) as Box<dyn p_act::broker_tls::Wire>)
     });
+    // No limit of the exchange is a subject here: the three that end an attempt are the hang guard's.
     let timing = Timing {
         ping: Duration::from_millis(200),
-        silence: Duration::from_secs(5),
+        silence: HANG_GUARD,
         tick: Duration::from_millis(10),
-        io: Duration::from_secs(5),
+        io: HANG_GUARD,
         pause: Duration::from_millis(50),
-        window: Duration::from_secs(2),
+        window: HANG_GUARD,
     };
     let log = Arc::clone(&door.log);
     let link = BrokerLink::with_connector(broker, connector, timing).expect("link");
@@ -215,7 +217,7 @@ async fn approve(w: &World, pledge: &mut Client) {
 }
 
 async fn joined(thread: std::thread::JoinHandle<Handled>) -> Handled {
-    tokio::task::spawn_blocking(move || thread.join().expect("the call's thread")).await.expect("blocking")
+    on_thread("the call to end", move || thread.join().expect("the call's thread")).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -237,11 +239,7 @@ async fn a_service_set_up_for_the_broker_performs_what_the_real_broker_and_the_p
     assert!(service.actions.performed.lock().unwrap()[0].ends_with("rt procs for jan"));
     assert_eq!(door.opened.load(Ordering::SeqCst), 1);
     // The broker let go of it: the service acknowledged.
-    let started = std::time::Instant::now();
-    while w.broker.held_count() != 0 {
-        assert!(started.elapsed() < Duration::from_secs(5), "the broker still holds the request");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_held(&w, 0).await;
 }
 
 /// An approval that comes back while the service has no connection is fetched by the resubmission, and what the service
@@ -267,7 +265,7 @@ async fn an_approval_that_arrives_after_a_cut_is_fetched_by_the_resubmission_wit
         panic!("a submit")
     };
     door.allowed.store(false, Ordering::SeqCst);
-    site.cut();
+    site.cut().await;
     // The approval comes back with nobody to give it to, and time passes.
     let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), got.request()).unwrap();
     pledge.send(&approval_line(got.hash(), &approval)).await;
@@ -288,7 +286,7 @@ async fn a_request_the_broker_refuses_is_told_to_the_agent_by_the_brokers_reason
     let w = World::new();
     // A service key that no host of the site certified: check 1, `bad-request`.
     let rogue_host = w.keys.key("rogue-host");
-    let rogue = w.keys.certified("rogue-service", &rogue_host, "probe@a.example", VALID, &[]);
+    let rogue = w.keys.certified("rogue-service", &rogue_host, "probe@a.example", &w.recent(), &[]);
     let site = Site::start(&w);
     let door = door();
     let service = service(&w, &site, &rogue, &door);
@@ -312,7 +310,19 @@ async fn a_service_enters_itself_at_the_real_broker_which_carries_the_entry_to_a
     // The host's SSH host certificate, as the site's converge leaves it.
     let ssh_ca = w.keys.key("ssh-ca");
     let host_pub = format!("{}.pub", w.host_key.display());
-    w.keys.keygen(&["-q", "-h", "-s", ssh_ca.to_str().unwrap(), "-I", "h", "-n", "a.example", "-V", VALID, &host_pub]);
+    w.keys.keygen(&[
+        "-q",
+        "-h",
+        "-s",
+        ssh_ca.to_str().unwrap(),
+        "-I",
+        "h",
+        "-n",
+        "a.example",
+        "-V",
+        &w.recent(),
+        &host_pub,
+    ]);
     let host_cert = PathBuf::from(format!("{}-cert.pub", w.host_key.display()));
     std::fs::set_permissions(&host_cert, std::fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -333,12 +343,13 @@ async fn a_service_enters_itself_at_the_real_broker_which_carries_the_entry_to_a
     let socket = site.socket.clone();
     let connector =
         Box::new(move || UnixStream::connect(&socket).map(|s| Box::new(s) as Box<dyn p_act::broker_tls::Wire>));
-    let link = BrokerLink::with_connector(broker, connector, Timing::default()).expect("link");
+    let timing = Timing { io: HANG_GUARD, ..Timing::default() };
+    let link = BrokerLink::with_connector(broker, connector, timing).expect("link");
     let entry = EntrySettings::configured(Some("https://a.home.example:8444/mcp"), Some(&host_cert)).unwrap().unwrap();
     let mut sender =
         EntrySender::new(Entrant::new(entry, &settings, "probe", &[]), link, &used, Box::new(|_: &str| ()));
     let now = Timestamp::from_unix(w.clock.unix()).unwrap();
-    tokio::task::spawn_blocking(move || sender.step(now)).await.unwrap();
+    on_thread("the entry to be sent and answered", move || sender.step(now)).await;
 
     assert_eq!(EntryState::read(&used), Some(EntryState::Entered { at: now }));
     let carried = pledge.recv().await;
