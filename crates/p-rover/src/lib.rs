@@ -14,14 +14,15 @@ pub mod render;
 pub mod report;
 pub mod runner;
 pub mod sanitize;
-/// The hang guard of the unit tests: the ceiling of a wait for an event. No test passes or fails by how long it is.
-#[cfg(test)]
-mod testing {
-    pub const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
-}
 
 pub use config::Config;
 pub use env::{Clock, Env, FakeClock, SystemClock};
 pub use error::Error;
 pub use report::{Cost, Finding, Metric, Report, Severity, Subject};
 pub use runner::Runner;
+
+/// The hang guard of the unit tests: the ceiling of a wait for an event. No test passes or fails by how long it is.
+#[cfg(test)]
+mod testing {
+    pub const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
+}
