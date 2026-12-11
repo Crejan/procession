@@ -677,7 +677,7 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
     let lines: Vec<&str> = sshd.lines().collect();
     let gate = lines
         .iter()
-        .position(|l| l.starts_with("account requisite pam_exec.so quiet /usr/bin/place host gate"))
+        .position(|l| l.starts_with("account requisite pam_exec.so stdout quiet /usr/bin/place host gate"))
         .unwrap();
     let first_account = lines.iter().position(|l| l.starts_with("account    required")).unwrap();
     assert!(gate < first_account, "the gate comes before the other account lines: {sshd}");
@@ -710,6 +710,12 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
         assert_eq!(std::fs::metadata(root.path().join(f)).unwrap().permissions().mode() & 0o7777, 0o644, "{f}");
     }
     // idempotent
+    hostcmd::install(root.path(), &cfg, "/usr/bin/place").unwrap();
+    assert_eq!(std::fs::read_to_string(pam.join("sshd")).unwrap(), sshd);
+    // a host with the gate line without `stdout`, which told a refused person nothing: replaced, not doubled
+    let old = sshd.replace("stdout quiet /usr/bin/place host gate", "quiet /usr/bin/place host gate");
+    assert_ne!(old, sshd);
+    std::fs::write(pam.join("sshd"), old).unwrap();
     hostcmd::install(root.path(), &cfg, "/usr/bin/place").unwrap();
     assert_eq!(std::fs::read_to_string(pam.join("sshd")).unwrap(), sshd);
     // uninstall: the original files, byte for byte, and the other files gone

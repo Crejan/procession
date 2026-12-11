@@ -886,12 +886,18 @@ PAM through `pam_exec`, reading only the local file:
   `place host notice --desktop`, which shows the same text as a desktop
   notification (`notify-send`).
 - **Enforce** (account phase, only when `mode` is `enforce`):
-  `account requisite pam_exec.so quiet /usr/bin/place host gate`. It exits
-  non-zero (login refused, the reason printed) when the resource is held,
-  the file is fresh, `mode` is `enforce`, and `PAM_USER` is not root, not
-  in `allowed_logins` and in none of `exempt_groups`. Every other case,
-  including a missing, unreadable or stale file, exits 0. A holder whose
-  `until` has passed counts as gone.
+  `account requisite pam_exec.so stdout quiet /usr/bin/place host gate`.
+  It exits non-zero (login refused, the holder printed) when the resource
+  is held, the file is fresh, `mode` is `enforce`, and `PAM_USER` is not
+  root, not in `allowed_logins` and in none of `exempt_groups`. Every
+  other case, including a missing, unreadable or stale file, exits 0. A
+  holder whose `until` has passed counts as gone. `stdout` hands the
+  printed line to the service that asked; without it `pam_exec` discards
+  it. `ssh` shows it to the refused person: as a banner before the
+  connection closes, or with keyboard-interactive as the text of a
+  request. GDM's greeter replaces it at once with its own "authentication
+  didn't work", so a person refused there is not told why. GDM does not
+  apply the refusal to a screen unlock.
 
 Installed into the named PAM service files only, never into a common
 stack: `cron`, `sudo`, `su`, `systemd-user` and the console `login` must

@@ -573,7 +573,7 @@ pub const PAM_MARK: &str = "# p-lace host";
 fn pam_lines(binary: &str) -> (String, String) {
     (
         format!("session optional pam_exec.so stdout quiet {binary} host notice {PAM_MARK}"),
-        format!("account requisite pam_exec.so quiet {binary} host gate {PAM_MARK}"),
+        format!("account requisite pam_exec.so stdout quiet {binary} host gate {PAM_MARK}"),
     )
 }
 
