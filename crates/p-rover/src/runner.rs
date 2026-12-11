@@ -133,13 +133,15 @@ impl Runner for Scripted {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::HANG_GUARD;
 
     #[test]
     fn real_runner_captures_reports_and_kills() {
         let r = SystemRunner;
-        let o = r.run("/bin/sh", &["-c", "echo out; echo err >&2; exit 3"], Duration::from_secs(5)).unwrap();
+        let o = r.run("/bin/sh", &["-c", "echo out; echo err >&2; exit 3"], HANG_GUARD).unwrap();
         assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(3), "out\n", "err\n"));
-        assert!(matches!(r.run("/nonexistent/prog", &[], Duration::from_secs(1)), Err(RunError::NotFound(_))));
-        assert!(matches!(r.run("/bin/sleep", &["5"], Duration::from_millis(100)), Err(RunError::Timeout(..))));
+        assert!(matches!(r.run("/nonexistent/prog", &[], HANG_GUARD), Err(RunError::NotFound(_))));
+        // A program that never ends by itself: any limit passes, on every machine.
+        assert!(matches!(r.run("/usr/bin/tail", &["-f", "/dev/null"], Duration::ZERO), Err(RunError::Timeout(..))));
     }
 }

@@ -19,6 +19,10 @@ use p_lace_adapter::{Call, read_act, read_reconcile, read_status};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+/// The hang guard of these tests: the ceiling of a wait for an event, and the adapter's time limit, which is not the
+/// subject here. No test passes or fails by how long it is.
+const HANG_GUARD: Duration = Duration::from_secs(120);
+
 struct Python {
     interpreter: String,
     /// Holds the built module as `p_ermit.abi3.so`, and what a test writes.
@@ -67,11 +71,12 @@ impl Python {
     /// The core's runner with the Python dummy adapter, described.
     fn adapters(&self) -> Adapters {
         let config: AdapterConfig = serde_json::from_value(json!({
-            "command": self.command("dummy_adapter.py"), "timeout": "30s", "state_dir": self.dir.path(),
+            "command": self.command("dummy_adapter.py"), "timeout": format!("{}s", HANG_GUARD.as_secs()),
+            "state_dir": self.dir.path(),
         }))
         .unwrap();
         let adapters = Adapters::new(&BTreeMap::from([("dummy".to_owned(), config)]), 2, 1, Duration::ZERO);
-        adapters.describe_all(Duration::from_secs(60));
+        adapters.describe_all(HANG_GUARD);
         adapters
     }
 }
@@ -219,7 +224,7 @@ fn the_binding_resolves_the_choices_the_core_does() {
         })
         .into();
     for caller in [alice.clone(), actor("bob", "users"), boss.clone(), actor("carol", "site-admins")] {
-        let panels = core.panels(&caller, &[core.view("ws01", now).unwrap()], Duration::from_secs(30)).unwrap();
+        let panels = core.panels(&caller, &[core.view("ws01", now).unwrap()], HANG_GUARD).unwrap();
         let offered = &panels[0][0].actions.iter().find(|a| a.name == "start").unwrap().choices;
         assert_eq!(offered.len(), 3);
         for (name, values) in offered {
