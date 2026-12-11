@@ -198,6 +198,9 @@ enum Plan {
     Refuse(PledgeReason),
     Expire,
     Close,
+    /// Declines once the test lets go of its end.
+    #[cfg_attr(not(feature = "service-http"), allow(dead_code))]
+    Hold(Arc<Mutex<std::sync::mpsc::Receiver<()>>>),
 }
 
 struct FakePledge {
@@ -257,6 +260,10 @@ fn connection(stream: &UnixStream, plan: &Plan, submitted: &Mutex<Vec<String>>) 
         Plan::Refuse(reason) => say(Answered::Refused(Refused::Pledge(*reason))),
         Plan::Expire => say(Answered::Expired(By::Pledge)),
         Plan::Close => {}
+        Plan::Hold(held) => {
+            let _ = held.lock().unwrap().recv_timeout(HANG_GUARD);
+            say(Answered::Declined);
+        }
     }
 }
 
@@ -740,6 +747,72 @@ fn an_address_that_is_taken_is_cannot_listen_on_and_naming_it() {
 #[cfg(feature = "service-http")]
 pub(crate) fn demo_rig() -> Service<Demo> {
     Rig::new(|_| Plan::Close).service
+}
+
+/// What a streamed answer's body is, piece by piece, as it is written.
+#[cfg(feature = "service-http")]
+#[derive(Clone, Default)]
+struct Pieces(Arc<Mutex<Vec<Vec<u8>>>>);
+
+#[cfg(feature = "service-http")]
+impl crate::service::mcp::ResponseWriter for Pieces {
+    fn head(&mut self, _: u16, _: &[(String, String)]) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn body(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.lock().unwrap().push(bytes.to_vec());
+        Ok(())
+    }
+}
+
+#[cfg(feature = "service-http")]
+#[test]
+fn a_keepalive_comment_goes_out_once_in_each_interval_of_the_clock() {
+    use crate::service::mcp::{HttpRequest, KEEPALIVE, Mcp};
+
+    // The call waits at pledge until the test lets go: the stream is open for as long as the test looks.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let rig = Rig::new(|_| Plan::Hold(Arc::new(Mutex::new(held))));
+    // The stream's clock: it stands until the test moves it, and counts how often it is looked at.
+    let from = Instant::now();
+    let (moved, looks) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let (at, looked) = (moved.clone(), looks.clone());
+    let mcp = Mcp::new(&rig.service).with_monotonic(move || {
+        looked.fetch_add(1, Ordering::SeqCst);
+        from + Duration::from_secs(at.load(Ordering::SeqCst))
+    });
+    let (name, params, call, sig, _) = rig.call("look", &["x"], "demo");
+    let meta = serde_json::json!({"procession/call": call, "procession/call_sig": sig, "progressToken": 1});
+    let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": {"params": params}, "_meta": meta}});
+    let headers = [("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")];
+    let request = HttpRequest {
+        method: "POST".into(),
+        path: "/mcp".into(),
+        headers: headers.map(|(k, v)| (k.to_owned(), v.to_owned())).to_vec(),
+        body: body.to_string().into_bytes(),
+    };
+    let pieces = Pieces::default();
+    let comments = || pieces.0.lock().unwrap().iter().filter(|p| p.starts_with(b": keepalive")).count();
+    // Several more looks of the stream at its clock: what it was going to write at the time that stands, it has written.
+    let looked_again = || {
+        let seen = looks.load(Ordering::SeqCst);
+        holds("the stream looks at its clock again", || looks.load(Ordering::SeqCst) >= seen + 5);
+    };
+    std::thread::scope(|scope| {
+        let mut out = pieces.clone();
+        let (mcp, request) = (&mcp, &request);
+        scope.spawn(move || mcp.serve(request, &AtomicBool::new(false), &mut out));
+        let interval = KEEPALIVE.as_secs();
+        for (n, at) in [(0, 0), (0, interval - 1), (1, interval), (1, 2 * interval - 1), (2, 2 * interval)] {
+            moved.store(at, Ordering::SeqCst);
+            holds("the comments that are due", || comments() >= n);
+            looked_again();
+            assert_eq!(comments(), n, "at {at} s");
+        }
+        drop(release);
+    });
 }
 
 #[test]

@@ -139,12 +139,35 @@ pub struct Mcp<'a, A: Actions> {
     service: &'a Service<A>,
     /// The interval of the comment lines on a stream.
     keepalive: Duration,
+    /// The clock the interval is counted by, if not the machine's: only this crate's unit tests have the member.
+    #[cfg(test)]
+    monotonic: Option<Box<dyn Fn() -> Instant + Send + Sync>>,
 }
 
 impl<'a, A: Actions> Mcp<'a, A> {
     #[must_use]
     pub fn new(service: &'a Service<A>) -> Self {
-        Self { service, keepalive: KEEPALIVE }
+        Self {
+            service,
+            keepalive: KEEPALIVE,
+            #[cfg(test)]
+            monotonic: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_monotonic(mut self, clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        self.monotonic = Some(Box::new(clock));
+        self
+    }
+
+    /// The machine's clock; in a unit test, the one it put in.
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = &self.monotonic {
+            return clock();
+        }
+        Instant::now()
     }
 
     /// The same layer with another interval between the comment lines of a stream: for tests with a short one. A service
@@ -309,7 +332,7 @@ impl<A: Actions> Mcp<'_, A> {
                 });
                 let _ = tx.send(Msg::Done(handled));
             });
-            let (mut streaming, mut last) = (false, Instant::now());
+            let (mut streaming, mut last) = (false, self.now());
             loop {
                 let write = |out: &mut dyn ResponseWriter, bytes: &[u8]| {
                     if out.body(bytes).is_err() {
@@ -333,7 +356,7 @@ impl<A: Actions> Mcp<'_, A> {
                                 gone.store(true, Ordering::SeqCst);
                             }
                             streaming = true;
-                            last = Instant::now();
+                            last = self.now();
                         }
                     }
                     Ok(Msg::Done(handled)) => break (handled, streaming),
@@ -341,9 +364,9 @@ impl<A: Actions> Mcp<'_, A> {
                         if cancel.load(Ordering::SeqCst) {
                             gone.store(true, Ordering::SeqCst);
                         }
-                        if streaming && last.elapsed() >= self.keepalive {
+                        if streaming && self.now().saturating_duration_since(last) >= self.keepalive {
                             write(out, b": keepalive\n\n");
-                            last = Instant::now();
+                            last = self.now();
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
