@@ -298,6 +298,9 @@ pub enum HostCommand {
         fail_open: bool,
     },
     /// Write the PAM lines, the autostart file, the unit and the tmpfiles line.
+    ///
+    /// Run `place host uninstall` before the program is removed or replaced by a file that cannot run: while the PAM
+    /// lines stand without it, every login on the gated services is refused, root included.
     Install {
         /// Under this directory instead of `/` (for tests and images).
         #[arg(long, default_value = "/")]
@@ -1018,6 +1021,12 @@ fn names_a_logins_check(words: &[OsString]) -> bool {
         .is_some_and(|w| w == "gate" || w == "notice")
 }
 
+/// The answer of `host busy` as the command's: each text it has is one line.
+fn busy_outcome(b: &crate::host::Busy) -> Outcome {
+    let line = |s: &str| if s.is_empty() { String::new() } else { format!("{s}\n") };
+    Outcome { code: b.code, stdout: line(&b.stdout), stderr: line(&b.stderr) }
+}
+
 /// Success with nothing to say.
 fn silent() -> Outcome {
     Outcome { code: 0, stdout: String::new(), stderr: String::new() }
@@ -1084,6 +1093,17 @@ where
             env.host.tell_admin(&format!("place host notice: the default settings are used: {e}"));
             Config::default()
         }),
+        // `host busy` answers 0, 3 or 4 (SPEC 8.3): settings it cannot use are one more way of not knowing.
+        Command::Host { command: HostCommand::Busy { fail_open }, .. } => match Config::load(path) {
+            Ok(c) => c,
+            Err(e) => {
+                let why = format!(
+                    "state of the reservation unknown: the settings cannot be used ({})",
+                    shown(&e.to_string(), 600)
+                );
+                return busy_outcome(&crate::host::busy_unknown(why, *fail_open));
+            }
+        },
         _ => match Config::load(path) {
             Ok(c) => c,
             Err(e) => return fail(1, &e.to_string()),
@@ -1460,14 +1480,7 @@ fn host_command(command: HostCommand, config: &Config, host: &HostEnv, env: &Env
                 }
             }
         }
-        HostCommand::Busy { fail_open } => {
-            let b = hostcmd::run_busy(&state_dir, env.now, stale, fail_open);
-            Outcome {
-                code: b.code,
-                stdout: if b.stdout.is_empty() { String::new() } else { format!("{}\n", b.stdout) },
-                stderr: if b.stderr.is_empty() { String::new() } else { format!("{}\n", b.stderr) },
-            }
-        }
+        HostCommand::Busy { fail_open } => busy_outcome(&hostcmd::run_busy(&state_dir, env.now, stale, fail_open)),
         HostCommand::Install { root, binary } => match hostcmd::install(&root, cfg, &binary) {
             Ok(r) => ok(r.iter().map(|l| format!("{l}\n")).collect::<String>()
                 + "Now: systemctl daemon-reload && systemctl enable --now p-lace-host && systemd-tmpfiles --create\n"),

@@ -21,9 +21,7 @@ use serde_json::{Value, json};
 
 use crate::api::{Reply, ReservationRecord};
 use crate::config::HostConfig;
-use crate::host::{
-    EXIT_UNKNOWN, Gate, NoticeBody, NoticeFile, busy, gate, notice_text, read_notice_file, write_notice_file,
-};
+use crate::host::{Gate, NoticeBody, NoticeFile, busy, gate, notice_text, read_notice_file, write_notice_file};
 use crate::validate;
 
 /// Where the copy of the reservation lives on a host.
@@ -557,11 +555,7 @@ pub fn run_busy(state_dir: &Path, now: Timestamp, stale_after: Duration, fail_op
                 "state of the reservation unknown: the local copy cannot be used ({})",
                 crate::api::shown(&e.to_string(), 200)
             );
-            if fail_open {
-                crate::host::Busy { code: 0, stdout: String::new(), stderr: why }
-            } else {
-                crate::host::Busy { code: EXIT_UNKNOWN, stdout: why, stderr: String::new() }
-            }
+            crate::host::busy_unknown(why, fail_open)
         }
     }
 }

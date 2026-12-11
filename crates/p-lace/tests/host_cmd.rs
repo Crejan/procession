@@ -635,6 +635,35 @@ fn place_host_gate_denies_only_when_sure() {
 }
 
 #[test]
+fn the_gate_refuses_only_on_a_copy_it_can_trust_to_be_current() {
+    let h = Host::new(&[("PAM_USER", "dave")]);
+    // The copy's date against the host's clock, with the default stale_after of 15 minutes; a date ahead of it is
+    // what a clock that was stepped back leaves.
+    for (ahead, current) in [(-901, false), (-900, true), (900, true), (901, false), (86_400, false)] {
+        fixture(h.state.path(), Mode::Enforce, &[("alice", None)], &["alice"], at(ahead));
+        let gate = h.run(&["gate"]);
+        assert_eq!(gate.code, u8::from(current), "gate, {ahead}: {gate:?}");
+        let notice = h.run(&["notice"]);
+        assert_eq!(notice.stdout.starts_with("reserved by "), current, "notice, {ahead}: {notice:?}");
+        let busy = h.run(&["busy"]);
+        assert_eq!(busy.code, if current { 3 } else { 4 }, "busy, {ahead}: {busy:?}");
+    }
+}
+
+#[test]
+fn place_host_busy_with_settings_it_cannot_use_answers_unknown() {
+    let h = Host::new(&[]);
+    fixture(h.state.path(), Mode::Warn, &[], &[], now());
+    std::fs::write(h.cfg.path().join("p-lace.toml"), "[host\n").unwrap();
+    let o = h.run(&["busy"]);
+    assert_eq!((o.code, o.stderr.as_str()), (4, ""), "{o:?}");
+    assert!(o.stdout.contains("unknown") && o.stdout.contains("p-lace.toml"), "{o:?}");
+    let o = h.run(&["busy", "--fail-open"]);
+    assert_eq!((o.code, o.stdout.as_str()), (0, ""), "{o:?}");
+    assert!(o.stderr.contains("unknown") && o.stderr.contains("p-lace.toml"), "{o:?}");
+}
+
+#[test]
 fn a_gate_that_cannot_read_its_settings_lets_everyone_in_and_tells_the_admin() {
     let mut h = Host::new(&[("PAM_USER", "dave"), ("PAM_TYPE", "open_session")]);
     fixture(h.state.path(), Mode::Enforce, &[("alice", None)], &["alice"], now());

@@ -308,7 +308,8 @@ impl<S: Store> Core<S> {
 pub enum HostState {
     /// No file was ever written.
     Missing,
-    /// Older than `stale_after`: the server has not been reached since `since`; `was_held` says what the copy then said.
+    /// Dated more than `stale_after` before or after the host's clock: nothing says it is current. `since` is its date,
+    /// `was_held` what it said.
     Stale {
         /// `fetched_at` of the copy.
         since: Timestamp,
@@ -321,12 +322,14 @@ pub enum HostState {
     Held(Vec<NoticeHolder>),
 }
 
-/// The state of `file` at `now`. A holder whose `until` has passed counts as gone.
+/// The state of `file` at `now`, the one judgement of whether a copy is current. A holder whose `until` has passed
+/// counts as gone. A copy dated more than `stale_after` ahead of `now` (the clock was stepped back) is as stale as one
+/// that old, or `enforce` would go on refusing until the clock had caught up.
 #[must_use]
 pub fn state(file: Option<&NoticeFile>, now: Timestamp, stale_after: SignedDuration) -> HostState {
     let Some(f) = file else { return HostState::Missing };
     let active: Vec<NoticeHolder> = f.holders.iter().filter(|h| h.until.is_none_or(|u| u > now)).cloned().collect();
-    if now.duration_since(f.fetched_at) > stale_after {
+    if now.duration_since(f.fetched_at).abs() > stale_after {
         return HostState::Stale { since: f.fetched_at, was_held: !f.holders.is_empty() };
     }
     if active.is_empty() { HostState::Free } else { HostState::Held(active) }
@@ -407,14 +410,22 @@ pub struct Busy {
     pub stderr: String,
 }
 
-/// Answer "is this resource reserved" from the local copy. `fail_open` turns "unknown" (4) into 0, with the reason on
-/// standard error, for callers that must not stall on a dead server.
+/// "Unknown" as `place host busy` says it: exit 4 and why. `fail_open` turns it into 0, with the reason on standard
+/// error, for callers that must not stall on a dead server.
+#[must_use]
+pub fn busy_unknown(why: String, fail_open: bool) -> Busy {
+    if fail_open {
+        Busy { code: EXIT_FREE, stdout: String::new(), stderr: why }
+    } else {
+        Busy { code: EXIT_UNKNOWN, stdout: why, stderr: String::new() }
+    }
+}
+
+/// Answer "is this resource reserved" from the local copy; "unknown" is [`busy_unknown`].
 #[must_use]
 pub fn busy(file: Option<&NoticeFile>, now: Timestamp, stale_after: SignedDuration, fail_open: bool) -> Busy {
     let answer = |code, stdout: String| Busy { code, stdout, stderr: String::new() };
-    let unknown = |why: String| {
-        if fail_open { Busy { code: EXIT_FREE, stdout: String::new(), stderr: why } } else { answer(EXIT_UNKNOWN, why) }
-    };
+    let unknown = |why: String| busy_unknown(why, fail_open);
     match state(file, now, stale_after) {
         HostState::Free => answer(EXIT_FREE, String::new()),
         HostState::Held(h) => answer(EXIT_HELD, h.iter().map(holder_line).collect::<Vec<_>>().join("; ")),

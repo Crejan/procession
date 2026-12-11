@@ -10,6 +10,7 @@ use std::path::Path;
 
 use ipnet::IpNet;
 use jiff::SignedDuration;
+use p_ermit::settings::SettingsError;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -250,6 +251,16 @@ fn err(file: &str, member: &str, why: &str) -> ConfigError {
     ConfigError { file: file.to_owned(), member: member.to_owned(), why: why.to_owned() }
 }
 
+/// Why the file at `path` was refused. For its mode p-ermit advises `chmod 600`, which would keep the commands that do
+/// not run as root (the desktop notice, `place reserve`) from reading this one.
+fn why_refused(path: &str, e: &SettingsError) -> String {
+    let SettingsError::WritableByOthers { mode, .. } = e else { return e.to_string() };
+    let word = format!("'{}'", path.replace('\'', "'\\''"));
+    format!(
+        "can be written by someone other than its owner (mode {mode:04o}); it must not be writable by its group or by others, and all must be able to read it: as root, run `chown root {word} && chmod 644 {word}`"
+    )
+}
+
 /// Parse an address or a prefix; a bare address is a host route.
 pub(crate) fn parse_net(s: &str) -> Option<IpNet> {
     s.parse::<IpNet>().ok().or_else(|| s.parse::<IpAddr>().ok().map(IpNet::from))
@@ -267,8 +278,8 @@ impl Config {
     /// The file is not acceptable (owner, mode, size, syntax, unknown or repeated key), or a member is wrong.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         let label = path.display().to_string();
-        let found =
-            p_ermit::settings::read_toml_optional::<Config>(path).map_err(|e| err(&label, "", &e.to_string()))?;
+        let found = p_ermit::settings::read_toml_optional::<Config>(path)
+            .map_err(|e| err(&label, "", &why_refused(&label, &e)))?;
         let cfg = found.unwrap_or_default();
         cfg.check(&label)?;
         Ok(cfg)

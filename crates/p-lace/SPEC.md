@@ -868,8 +868,11 @@ the capability's own `exempt_groups`.
 ages. After `stale_after` (default 15 minutes) the notice reads "state of
 the reservation unknown since ...", and `enforce` falls back to `warn`: a
 server outage must not lock people out of hosts. A host whose file was
-never written behaves as free. The sync logs one line when it starts
-failing and one when it recovers, not one per poll.
+never written behaves as free. A file whose `fetched_at` is more than
+`stale_after` ahead of the host's clock (the clock was stepped back) is
+stale in the same way, for the gate, the notice and `busy` alike. The
+sync logs one line when it starts failing and one when it recovers, not
+one per poll.
 
 ### 8.2 At login
 
@@ -915,7 +918,10 @@ administrator's console. The local console is the way in when everything
 else is wrong. `place host install` / `uninstall` writes and removes
 exactly these lines (marked with a comment), the autostart file, the
 sync unit and `/run/place` through a `tmpfiles.d` line; provisioning may
-do the same itself, and installs the token.
+do the same itself, and installs the token. `place host uninstall` comes
+**before** the program is removed or replaced by a file that cannot run:
+while the PAM lines stand without it, every login on the gated services
+is refused, root included, and the console is the way back.
 
 ### 8.3 Lifecycle gates
 
@@ -924,8 +930,9 @@ Updates, reboots and driver repairs ask: is this resource reserved?
 - **On the host** (what a play running over SSH uses):
   `place host busy` reads the local file. Exit 0: free, prints nothing.
   Exit 3: reserved, prints one line, "reserved by NAME (login) since ...:
-  purpose". Exit 4: unknown (no file, or stale), prints why; `--fail-open`
-  turns 4 into 0 for callers that must not stall on a dead server. Works
+  purpose". Exit 4: unknown (no file, a stale one, or a file or settings
+  it cannot use), prints why; `--fail-open` turns 4 into 0, with why on
+  standard error, for callers that must not stall on a dead server. Works
   with the server down.
 - **From anywhere**: `place busy <id>` and
   `GET /api/v1/resources/<id>/busy` (a `read` token is enough), the same
@@ -1203,7 +1210,9 @@ go through `place host claim` / `unclaim`. Exit codes: 0 done, 1 refused
 `/etc/p-lace.toml`, every key optional, defaults work for a server on
 loopback behind a proxy on the same host (conventions). `toml` + `serde`.
 A duration is written as digits and one of `s`, `m`, `h`, `d` (no `1.5h`,
-no `1h30m`).
+no `1h30m`). The file is owned by root, mode 0644: one that its group or
+others can write is refused, and commands that do not run as root (the
+desktop notice, `place reserve`) read it, so all must be able to.
 
 ```toml
 [server]
