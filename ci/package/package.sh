@@ -22,7 +22,16 @@
 # their time (the commit's). What is not known to be the same: the binaries' bytes (toolchain, C compiler, the path
 # of the checkout), and so the digests.
 #
-# Exit code: 0 the archive is made; 1 the build or the packing failed; 2 it could not start (a STOP line says why).
+# No release build can move its clock: tokio's feature test-util, with which a program pauses and advances tokio's clock,
+# is refused in the normal dependencies of what is built (doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md).
+# A build checks each of its packages before building it.
+#   sh ci/package/package.sh --check-clock [--offline]
+# checks every package a release ships, for every target, and builds nothing: wheel.sh and the sweep run it. It asks
+# `cargo tree`, so it reads what the manifests and Cargo.lock resolve to. It cannot see a clock that product code moves by
+# itself, one another dependency offers, tokio's code under another package's name, or a build these scripts do not make.
+#
+# Exit code: 0 the archive is made (--check-clock: no package has it); 1 the build, the packing or a check failed; 2 it
+# could not start (a STOP line says why).
 set -u
 
 ALL_BINS="player page porter pledge pact probe prover p-usher place plumber preserve"
@@ -57,6 +66,8 @@ MAC_PRESERVE_PROGRAM=/usr/local/bin/preserve
 # the identifier de.c-it-work.procession.<name>.app (sign-mac.sh has the same list; ci/package/tests/run-tests.sh checks it).
 # An app joins with its name here and in sign-mac.sh, uninstall.sh and mac/apps/bundle/<name>.plist.
 MAC_APPS="pledge preserve"
+# The package of the wheel, which wheel.sh builds: a release ships it beside the archives.
+WHEEL_PKG=p-ermit-py
 # A feature that must never be in a packaged build.
 FORBIDDEN_FEATURES="test-verbs test-support broker-test-support service-tests guard-preserve-order testing engine-tests"
 
@@ -80,6 +91,7 @@ usage: sh ci/package/package.sh [OPTIONS] [BINARY...]
                 list of the launch agent of pledge serve and the apps of pledge and preserve (built with swift from mac/apps), which
                 sign-mac.sh signs and packs; pledge has the holder and the dialog built in
   --offline     pass --offline to cargo (the crates are fetched already)
+  --check-clock build nothing: refuse tokio's test-util in the normal dependencies of every package a release ships
   --any-os      run on a system that is neither Linux nor darwin: for trying the script; the Linux sets apply and the
                 archive's name says the system
   -h, --help    this text
@@ -134,6 +146,17 @@ forbidden_in() {
       case "$feats" in *"\"$f\""*) echo "$(printf '%s\n' "$line" | sed -n 's/.*"package_id":"\([^"]*\)".*/\1/p') $f" ;; esac
     done
   done
+}
+
+# clock_check PACKAGE [FEATURES]: fails if tokio has the feature test-util among the normal dependencies of PACKAGE built
+# with FEATURES, on any target. Dev-dependencies count for tests only, build scripts run on the machine that builds.
+clock_check() {
+  pkg=$1
+  set -- tree --locked $OFFLINE -p "$pkg" --target all -e normal --prefix none --format '{p}|{f}' ${2:+--features "$2"}
+  tree=$(cargo "$@") || fail "cargo tree failed for $pkg, so its clock is not checked (offline it needs the crates of every target: cargo fetch --locked)"
+  case "$tree" in "$pkg v"*) ;; *) fail "cargo tree did not list $pkg, so its clock is not checked" ;; esac
+  ! printf '%s\n' "$tree" | grep -Eq '^tokio v[^|]*\|([^ ]*,)?test-util(,| |$)' \
+    || fail "$pkg has tokio's feature test-util among its normal dependencies: a release build must not move its clock (who turns it on: cargo tree -p $pkg --target all -e features,normal -i tokio, with the features it is built with)"
 }
 
 # executable_in MESSAGES BINARY: the path cargo names for that binary; never a guessed place.
@@ -199,6 +222,7 @@ OUT=
 OFFLINE=
 RELEASE=
 ANY_OS=0
+CHECK_CLOCK=0
 TEAM=
 HOLDER_PROFILE=
 BINS=
@@ -210,6 +234,7 @@ while [ "$#" -gt 0 ]; do
     --team) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--team needs a team's id"; TEAM=$2; shift 2 ;;
     --holder-profile) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
     --any-os) ANY_OS=1; shift ;;
+    --check-clock) CHECK_CLOCK=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "unknown option: $1 (sh ci/package/package.sh --help)" ;;
     *) spec "$1" || stop "$1 is not a binary of this workspace; the binaries are: $ALL_BINS"
@@ -217,6 +242,22 @@ while [ "$#" -gt 0 ]; do
        BINS="$BINS $1"; shift ;;
   esac
 done
+
+# -- the clock check alone: every binary of either system, and the wheel -----------------------------------------------
+if [ "$CHECK_CLOCK" = 1 ]; then
+  [ -z "$OUT$RELEASE$TEAM$HOLDER_PROFILE$BINS" ] && [ "$ANY_OS" = 0 ] || stop "--check-clock takes --offline only"
+  cd "$(dirname "$0")/../.." || stop "cannot find the checkout of this script"
+  checked=
+  for bin in $ALL_BINS $DARWIN_BINS; do
+    spec "$bin" || fail "$bin has no spec"
+    case " $checked " in *" $PKG:$FEATURES "*) continue ;; esac
+    checked="$checked $PKG:$FEATURES"
+    clock_check "$PKG" "$FEATURES"
+  done
+  clock_check "$WHEEL_PKG"
+  echo "no package of a release has tokio's test-util among its normal dependencies"
+  exit 0
+fi
 
 # -- preconditions (nothing changed yet) ----------------------------------------------------------------------------
 for tool in git cargo rustc tar gzip sed grep sort find touch chmod cp mkdir uname tr; do
@@ -323,6 +364,7 @@ INFO=$WORK/$NAME/BUILD-INFO
 } > "$INFO"
 for bin in $BINS; do
   spec "$bin"
+  clock_check "$PKG" "$FEATURES"
   MESSAGES=$WORK/$bin.json
   # json-render-diagnostics: the artifacts' messages go to the file, and the compiler's errors, with file and line, to
   # standard error as cargo always writes them. With --message-format=json they would lie in the file only.

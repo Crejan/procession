@@ -30,6 +30,9 @@ What is here:
   as root, against a model of the system's tools.
 - `ci/package/tests/release-test.sh`: the tests of `release.sh`'s flow, against
   stand-ins.
+- `ci/package/tests/clock-test.sh`: the test of the check that no release build
+  can move its clock ("No release build moves its clock"), with the real
+  `cargo` on a small workspace.
 
 ```
 sh ci/package/package.sh                  # the default set of this system
@@ -147,6 +150,26 @@ that is not `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` (the form a site bundle can
 name) stop the script with exit code 2. `build-mac.sh` gives `--release` and
 builds in a clone that has the tag. A clone made from a bundle of the commit
 alone has no tags (`build-in-container.sh`).
+
+## No release build moves its clock
+
+tokio's feature `test-util` lets a program pause and advance tokio's clock. It
+is for tests, as a dev-dependency
+([the decision on tests and time](../../doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md),
+point 3). `package.sh` refuses it among the normal dependencies of a package it
+builds, with the features it builds it with, before the build (exit code 1).
+`sh ci/package/package.sh --check-clock` checks every package a release ships,
+the wheel's too, and builds nothing: `wheel.sh` runs it before its build, and
+the sweep as its step `clock`, in the full set and at every landing that runs
+cargo.
+
+It asks `cargo tree -e normal --target all`: what the manifests and
+`Cargo.lock` resolve to, for every target at once, so a feature for one system
+only is refused on all. It does not see:
+
+- a clock that product code moves by itself, or one another dependency offers;
+- tokio's code under another package's name;
+- a build these scripts do not make (`cargo build` by hand).
 
 ## The pledge of a Mac release
 

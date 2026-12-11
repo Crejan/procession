@@ -21,7 +21,7 @@ crate() {
   printf '%s\n' '[package]' "name = \"$name\"" 'version = "0.0.0"' 'edition = "2021"' "$@" > "$d/repo/crates/$name/Cargo.toml"
   echo "// $name" > "$d/repo/crates/$name/src/lib.rs"
 }
-mkdir -p "$d/repo/ci/sweep" "$d/tmp" || exit 2
+mkdir -p "$d/repo/ci/sweep" "$d/repo/ci/package" "$d/tmp" || exit 2
 printf '%s\n' '[workspace]' 'resolver = "3"' 'members = ["crates/*"]' > "$d/repo/Cargo.toml"
 crate guarded '[features]' 'extra = []' '[[test]]' 'name = "needs_extra"' 'required-features = ["extra"]'
 crate other '[dev-dependencies]' 'guarded = { path = "../guarded", features = ["extra"] }'
@@ -32,6 +32,8 @@ printf '%s\n' '#[cfg(all(test, feature = "extra"))]' 'mod tests {' '    #[test]'
 mkdir "$d/repo/crates/guarded/tests" || exit 2
 printf '%s\n' '#[test]' 'fn in_its_own_target() {}' > "$d/repo/crates/guarded/tests/needs_extra.rs"
 : > "$d/repo/ci/clippy-sets.txt"
+# The sweep's step clock runs the package script, which here has no release to check (ci/package/tests/clock-test.sh).
+echo 'exit 0' > "$d/repo/ci/package/package.sh"
 cp "$sweep" "$d/repo/ci/sweep/sweep.sh" || exit 2
 # The landing check also holds how tests wait: its script, with a list that names nothing.
 cp "${sweep%/*}/waits.py" "$d/repo/ci/sweep/waits.py" && : > "$d/repo/ci/sweep/waits.list" || exit 2

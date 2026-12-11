@@ -17,6 +17,10 @@
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
 #                                          docslint alone when only documentation changed
 #
+# The step clock is ci/package/package.sh --check-clock: no package a release ships has tokio's test-util among its normal
+# dependencies. It runs in the full set and with --since wherever cargo's steps run, whatever changed. It asks for every
+# target, offline: a machine that has not run `cargo fetch --locked` may lack another system's crates and fails it.
+#
 # The step waits is ci/sweep/waits.py: every real-time wait in test code and test scripts is the hang guard or is named in
 # ci/sweep/waits.list (doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md). It reads files only (python3, a few
 # seconds). The script's head says what it cannot see.
@@ -47,6 +51,8 @@
 #   sweep-waits-test     ci/sweep/tests/waits-test.sh, where a file under ci/sweep changed: the step waits' own script.
 #   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
 #                        changed crate, with the real cargo on a small workspace of its own.
+#   clock-test           ci/package/tests/clock-test.sh, where a file under ci/package changed: the check the step clock
+#                        runs, with the real cargo on a small workspace of its own.
 #   package-scripts-tests  ci/package/tests/scripts-test.sh, on any system: the package's preinstall, postinstall and
 #                        uninstall.sh against a model of the system's tools. Where a file under ci/package or
 #                        crates/p-ledge/mac/package changed.
@@ -315,6 +321,7 @@ sweep_tests() {
   run sweep-features-test '^(FAIL|STOP)' sh ci/sweep/tests/features-test.sh
   run sweep-waits-test '^(FAIL|STOP)' sh ci/sweep/tests/waits-test.sh
 }
+clock_test() { run clock-test '^(FAIL|STOP)' sh ci/package/tests/clock-test.sh; }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
 release_script_test() {
   if [ "$(uname -s)" = Darwin ] && ! command -v jq > /dev/null 2>&1; then
@@ -392,11 +399,13 @@ crate_features() {
 # The whole workspace, in both forms. The formatter is the one of the cargo that builds and tests here.
 format_check() { run fmt '^Diff in' cargo fmt --all --check; }
 waits_check() { run waits '^(FAIL|red|green)' python3 ci/sweep/waits.py; }
+clock_check() { run clock '^(FAIL|STOP|error)' sh ci/package/package.sh --check-clock --offline; }
 
 if [ -z "$since" ]; then
   format_check
   waits_check
   run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"
+  clock_check
   run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features "$round_features"
   reserve_step
   apps_checks
@@ -406,6 +415,7 @@ if [ -z "$since" ]; then
   overlay_run
   ci_linux_tests
   sweep_tests
+  clock_test
   package_scripts_tests
   release_script_test
   package_mac_tests
@@ -424,6 +434,7 @@ else
   pkg_scripts=
   pkg_release=
   pkg_mac=
+  pkg_clock=
   # --no-renames: a file moved away counts where it was, too.
   for f in $(git diff --name-only --no-renames "$since"); do
     case "$f" in
@@ -444,7 +455,7 @@ else
     esac
     case "$f" in
       *.md) ;;
-      ci/package/*) pkg_scripts=1; pkg_release=1; pkg_mac=1 ;;
+      ci/package/*) pkg_scripts=1; pkg_release=1; pkg_mac=1; pkg_clock=1 ;;
       crates/p-ledge/mac/package/*) pkg_scripts=1 ;;
       crates/p-ledge/mac/hand-test/found.sh) pkg_release=1 ;;
     esac
@@ -466,6 +477,7 @@ else
   else
     format_check
     run build '^error' cargo build --workspace --offline --all-targets
+    clock_check
     if [ -n "$changed" ]; then
       p= lx=
       for c in $changed; do
@@ -484,6 +496,7 @@ else
     fi
     [ -z "$linux_ci" ] || ci_linux_tests
     [ -z "$sweep_ci" ] || sweep_tests
+    [ -z "$pkg_clock" ] || clock_test
     [ -z "$pkg_scripts" ] || package_scripts_tests
     [ -z "$pkg_release" ] || release_script_test
     [ -z "$pkg_mac" ] || package_mac_tests

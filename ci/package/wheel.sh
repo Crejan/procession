@@ -90,6 +90,8 @@ sed "s/^version = \"$BASE\"\$/version = \"$VERSION\"/" "$PROJECT" > "$WORK/pypro
 cp "$WORK/pyproject.toml" "$PROJECT" || fail "cannot write the version"
 
 # -- the build ----------------------------------------------------------------------------------------------------------
+# No release build moves its clock: the commit's own check, in the copy (package.sh, --check-clock).
+sh "$WORK/src/ci/package/package.sh" --check-clock $OFFLINE || fail "the wheel is not built: the check of the clock failed"
 TARGET=${CARGO_TARGET_DIR:-$TOP/target}/wheel
 SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD) || fail "cannot read the commit's time"
 export SOURCE_DATE_EPOCH
