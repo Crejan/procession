@@ -75,7 +75,8 @@ case "${FAKE:-pass}" in
   leave)
     # one directory of this run, named as the tests name theirs, and two that another run made meanwhile
     mkdir -p "$FAKE_ROOT/target/debug" "$TMPDIR/pl-it-${PL_TEST_RUN:?}-1-leftover" "$TMPDIR/pl-it-2-of-another-run" "$TMPDIR/pl-r1-3-of-another-run"
-    cp "$(command -v cat)" "$FAKE_ROOT/target/debug/leftover"
+    # a link, not a copy: macOS ends a copy of one of its programs
+    ln -s "$(command -v cat)" "$FAKE_ROOT/target/debug/leftover"
     "$FAKE_ROOT/target/debug/leftover" "$FAKE_ROOT/../execd" "$FAKE_ROOT/../never" > /dev/null 2>&1 &
     : > "$FAKE_ROOT/../execd"
     ;;
@@ -189,7 +190,8 @@ has "a state file: names the undo" "$T/out" "--undo"
 echo "== --undo takes away what the state names, and only that"
 mkdir -p "$T/tmp/pl-it-7-mine" "$T/tmp/pl-it-8-other" "$T/tmp/keep"
 mkdir -p "$T/repo/target/debug"
-cp "$(command -v cat)" "$T/repo/target/debug/leftover"
+# a link, not a copy, as in the stand-in for cargo above
+ln -sf "$(command -v cat)" "$T/repo/target/debug/leftover"
 "$T/repo/target/debug/leftover" "$T/execd" "$T/never" > /dev/null 2>&1 &
 LPID=$!
 # Opens once the process has opened the pipe: it runs as leftover by then.
