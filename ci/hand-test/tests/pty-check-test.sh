@@ -11,7 +11,13 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$HERE/../pty-check.sh
 . "$HERE/time-limit.sh" || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/pty-check-tests.XXXXXX") || { echo "STOP: no directory under ${TMPDIR:-/tmp}"; exit 2; }
-trap 'pkill -f "$T/repo/target/" 2> /dev/null; pkill -f "$T/bin/hang-wait" 2> /dev/null; rm -rf "${T:?}"' EXIT
+# T is the directory as the system names it (on a Mac /tmp is a link to /private/tmp, and the script names its checkout by
+# what pwd -P says). TL reaches the same directory through a link, as /tmp does on a Mac: the script is started by that
+# path, and the stand-in for cargo holds it to the one it resolves.
+T=$(cd "$T" && pwd -P) || { echo "STOP: no directory $T"; exit 2; }
+TL=$T.lnk
+ln -s "$T" "$TL" || { echo "STOP: no link to $T"; exit 2; }
+trap 'pkill -f "$T/repo/target/" 2> /dev/null; pkill -f "$T/bin/hang-wait" 2> /dev/null; rm -f "${TL:?}"; rm -rf "${T:?}"' EXIT
 FAILED=0
 ok() { echo "PASS: $*"; }
 bad() { FAILED=1; echo "FAIL: $*"; }
@@ -21,6 +27,7 @@ hasnot() { if grep -qF -- "$3" "$2" 2> /dev/null; then bad "$1: '$3' is in it"; 
 
 mkdir -p "$T/bin" "$T/home" "$T/tmp" "$T/repo/ci/hand-test"
 cp "$SCRIPT" "$T/repo/ci/hand-test/pty-check.sh"
+RUN=$TL/repo/ci/hand-test/pty-check.sh
 ( cd "$T/repo" && git init -q && git config user.email t@example.org && git config user.name t && echo a > file && \
   git add -A && git commit -q -m one ) || { echo "STOP: no repository"; exit 2; }
 COMMIT=$(git -C "$T/repo" rev-parse HEAD)
@@ -82,8 +89,8 @@ chmod +x "$T/bin/cargo"
 # go ARGS: runs the script's copy with the stand-in first on PATH, its own HOME and TMPDIR; its output in $T/out, status in RC.
 go() {
   rm -rf "$T/home/procession-archives"
-  PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$T/tmp" FAKE_ROOT="$T/repo" FAKE="${FAKE:-pass}" SSH_CONNECTION='' SSH_TTY='' \
-    sh "$T/repo/ci/hand-test/pty-check.sh" --any-os "$@" > "$T/out" 2>&1
+  PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$TL/tmp" FAKE_ROOT="$T/repo" FAKE="${FAKE:-pass}" SSH_CONNECTION='' SSH_TTY='' \
+    sh "$RUN" --any-os "$@" > "$T/out" 2>&1
   RC=$?
 }
 record() { ls "$T"/home/procession-archives/hand-checks/pty-*.log 2> /dev/null | head -n 1; }
@@ -173,9 +180,9 @@ echo "== a state file from an earlier run"
 mkdir -p "$T/home/procession-archives/hand-checks"
 # A record is named by the second, and one that is there is refused: no record of an earlier case is in the way.
 rm -f "$T"/home/procession-archives/hand-checks/pty-*.log
-FAKE=pass PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$T/tmp" sh "$T/repo/ci/hand-test/pty-check.sh" --any-os --commit "$COMMIT" > /dev/null 2>&1
+FAKE=pass PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$TL/tmp" sh "$RUN" --any-os --commit "$COMMIT" > /dev/null 2>&1
 : > "$T/home/procession-archives/hand-checks/pty.state"
-PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$T/tmp" sh "$T/repo/ci/hand-test/pty-check.sh" --any-os --commit "$COMMIT" > "$T/out" 2>&1
+PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$TL/tmp" sh "$RUN" --any-os --commit "$COMMIT" > "$T/out" 2>&1
 same "a state file: the run refuses, exit 2" "$?" 2
 has "a state file: names the undo" "$T/out" "--undo"
 
@@ -188,9 +195,9 @@ LPID=$!
 # Opens once the process has opened the pipe: it runs as leftover by then.
 time_limit "$HANG_GUARD" sh -c ': > "$1"' sh "$T/execd" || bad "the leftover process never ran"
 rm -f "$T"/home/procession-archives/hand-checks/pty-*.log
-printf 'ROOT=%s\nP %s %s\nD %s\nD %s\n' "$T/repo" "$LPID" "$T/repo/target/debug/leftover $T/execd $T/never" "$T/tmp/pl-it-7-mine" "$T/tmp/keep" \
+printf 'ROOT=%s\nP %s %s\nD %s\nD %s\n' "$T/repo" "$LPID" "$T/repo/target/debug/leftover $T/execd $T/never" "$TL/tmp/pl-it-7-mine" "$TL/tmp/keep" \
   > "$T/home/procession-archives/hand-checks/pty.state"
-PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$T/tmp" sh "$T/repo/ci/hand-test/pty-check.sh" --any-os --undo > "$T/out" 2>&1
+PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$TL/tmp" sh "$RUN" --any-os --undo > "$T/out" 2>&1
 same "undo: exit 0" "$?" 0
 same "undo: the listed process is ended" "$(kill -0 $LPID 2> /dev/null && echo alive || echo gone)" gone
 same "undo: the listed directory is removed" "$([ -d "$T/tmp/pl-it-7-mine" ] && echo there || echo gone)" gone
