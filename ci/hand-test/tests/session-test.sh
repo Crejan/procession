@@ -14,8 +14,14 @@ export LC_ALL
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 ROOT=$(cd "$HERE/../../.." && pwd -P) || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/session-test.XXXXXX") || exit 2
+# T is the directory as the system names it (a Mac names /tmp as /private/tmp; the session names its checkout by what
+# pwd -P says). TL reaches it through a link, as /tmp does on a Mac: the session's TMPDIR is given that way, so its work
+# directories are named as TMPDIR gives them and its checkout as the system does.
+T=$(cd "$T" && pwd -P) || exit 2
+TL=$T.lnk
+ln -s "$T" "$TL" || exit 2
 . "$HERE/time-limit.sh" || exit 2
-trap 'rm -rf "${T:?}"' EXIT
+trap 'rm -f "${TL:?}"; rm -rf "${T:?}"' EXIT
 
 FAILS=0
 ok() { printf 'ok: %s\n' "$1"; }
@@ -199,7 +205,7 @@ session() {
   shift
   : > "$CALLS"
   (ulimit -t 60; ulimit -f 20000
-   HOME=$HOME_DIR TMPDIR=$T/tmp SESSION_TTY=$answers SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
+   HOME=$HOME_DIR TMPDIR=$TL/tmp SESSION_TTY=$answers SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
      sh "$REPO/ci/hand-test/session.sh" --any-os "$@") < /dev/null > "$T/out" 2>&1
   RC=$?
 }
@@ -283,7 +289,7 @@ check "$NAME: and the sweep stays owed" 'listed owed || { cat "$T/out"; false; }
 chosen sweep-int
 : > "$CALLS"
 (ulimit -t 60; ulimit -f 20000
- HOME=$HOME_DIR TMPDIR=$T/tmp SESSION_TTY=$T/yes SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
+ HOME=$HOME_DIR TMPDIR=$TL/tmp SESSION_TTY=$T/yes SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
    time_limit "$HANG_GUARD" sh "$REPO/ci/hand-test/session.sh" --any-os) < /dev/null > "$T/out" 2>&1
 RC=$?
 check "$NAME: a Ctrl-C in it is said at the terminal, its logs are kept and its temporary directory is gone" \
@@ -456,7 +462,7 @@ check "--undo runs its undo" '[ "$RC" = 0 ] && called "first-backup --undo" || {
 # -- a work directory left ------------------------------------------------------------------------------------------------------
 NAME=session_names_a_work_directory_left
 # left_line DIRECTORY SCRIPT: the line the session ends with for it.
-left_line() { printf 'LEFT: %s ; remove it with: sh "%s" --undo' "$T/tmp/$1" "$REPO/$2"; }
+left_line() { printf 'LEFT: %s ; remove it with: sh "%s" --undo' "$TL/tmp/$1" "$REPO/$2"; }
 last_is() { [ "$(tail -n 1 "$T/out")" = "$(left_line "$@")" ]; }
 for pair in "preserve-helper-hand-test crates/p-reserve/mac/hand-test/helper-run.sh helper" \
   "pledge-bound-hand-test crates/p-ledge/mac/hand-test/bound-run.sh bound" \
