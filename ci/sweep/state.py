@@ -35,6 +35,16 @@ examples/, `#[cfg(test)]` items; shell and Python: files under tests/ or hand-te
                  in BINARY_STATE below).
   swift-keychain a Swift test that calls the Security framework's keychain functions.
   git-config     a test script that gives git its configuration back (GIT_CONFIG_GLOBAL other than /dev/null, unset).
+  system-copy    a test that COPIES a program of the system (no_test_runs_a_copy_of_a_system_program): `cp`, `install`,
+                 `ditto`, `rsync` or `dd` of a program found by `command -v`, `which` or `type -p`, or by a path under /bin,
+                 /usr/bin, /sbin or /usr/sbin (or a variable the file set from one of those), and the same for Rust's
+                 `fs::copy` and Swift's `copyItem`. A Mac ends a copy of one of its programs at its start ("Killed: 9"), so a
+                 stand-in that is such a copy is dead before the script under test looks at it, and the case is red or green
+                 for the wrong reason. A link to the program (`ln -s`) is no copy and is let through, so is a copy of a file
+                 of the test's own, and so is a `cp` of a link to a system program with -P, -a, -d, -R or -r (it copies the
+                 link); a plain `cp` of such a link copies the program it points to and is refused. The check does not
+                 look whether the copy is run: a copy that is only read (a program that a test needs as bytes) is listed
+                 in ci/sweep/state.list with that reason.
 And one line of its own: ci/sweep/sweep.sh must start with the git isolation (GIT_CONFIG_GLOBAL=/dev/null and
 GIT_CONFIG_NOSYSTEM=1 exported), so that the repositories a test makes read no hook, template, signing or name of the
 account.
@@ -51,6 +61,11 @@ WHAT THIS CANNOT SEE, and the list does not cover:
     where it is written, and its callers are not;
   - a place put together at run time (a path built from pieces, a program name in a variable), and a system tool started
     through PATH by a name this list does not know;
+  - a copy that the check cannot read as a copy: a program copied by a command it does not know (`cat prog > copy`, `tar`,
+    `python`, a `Command::new("cp")` of Rust, shutil of a Python test), a source that is built up from pieces or taken from
+    a variable of another file or from an argument, a link made by one command and copied by another file, a hard link
+    (`ln` without -s) and a program that a stand-in's own script writes out; and a program of the system that is in no
+    path above (/usr/local/bin, /opt, a path of Homebrew, a name that PATH finds and no `command -v` names);
   - a stand-in that is missing: a script under test that finds the real `security` because its stand-in was not put
     first on PATH, or because it names the tool by an absolute path the test did not rewrite;
   - what the person's tools do with their own caches and configuration (cargo, rustup, swift, git's system hooks of the
@@ -70,7 +85,8 @@ import waits  # noqa: E402  (the same reading of what is test code, and the same
 
 LIST = "ci/sweep/state.list"
 OWED_KIND = "owed"
-KINDS = ("fixed-place", "system-tool", "daemon", "kill-by-name", "binary-state", "swift-keychain", "git-config", OWED_KIND)
+KINDS = ("fixed-place", "system-tool", "daemon", "kill-by-name", "binary-state", "swift-keychain", "git-config",
+         "system-copy", OWED_KIND)
 Hit = waits.Hit
 
 # What a test of each program must name for its state, as the strings the file has to hold. A program with a place it
@@ -122,6 +138,124 @@ SWIFT = (("swift-keychain", re.compile(r"\bSec(?:Item(?:Add|CopyMatching|Delete|
                                        r"Certificate(?:Add|Copy)\w*)\s*\(|\bkSecClass\w*")),)
 
 
+# -- a copy of a program of the system (no_test_runs_a_copy_of_a_system_program) -----------------------------------------------
+# A source that is a program of the system: found by `command -v`, `which` or `type -p` in a substitution, or named by a
+# path under /bin, /usr/bin, /sbin or /usr/sbin (not under another directory of such a name: /usr/local/bin, $SYS/usr/bin).
+SYSTEM_FOUND = re.compile(r"(?:\$\(|`)\s*(?:command\s+-v|which|type\s+-p)\s")
+SYSTEM_PATH = re.compile(r"(?<![\w$./{}-])/(?:usr/)?s?bin/[\w.+-]")
+COPIERS = re.compile(SHELL_START + r"(cp|install|ditto|rsync)\s")
+DD_START = re.compile(SHELL_START + r"dd\s")
+LINKER = re.compile(SHELL_START + r"ln\s")
+ASSIGNMENT = re.compile(r"^\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=(.*)$")
+KEEPS_LINKS = re.compile(r"^-(?:-no-dereference|-archive|[A-Za-z]*[PadRr][A-Za-z]*)$")
+
+
+def shell_words(line, start):
+    """The words of the command that starts at `start`, up to the first `;`, `&`, `|` or `)` outside quotes and `$( )`."""
+    words, word, quote, depth, i = [], "", None, 0, start
+    while i < len(line):
+        c = line[i]
+        if quote:
+            word += c
+            if c == "\\" and quote == '"' and i + 1 < len(line):
+                i += 1
+                word += line[i]
+            elif c == quote:
+                quote = None
+        elif c in "\"'":
+            quote, word = c, word + c
+        elif c == "`":
+            quote, word = c, word + c
+        elif c == "$" and line[i + 1:i + 2] == "(":
+            depth, word, i = depth + 1, word + "$(", i + 1
+        elif depth and c == ")":
+            depth, word = depth - 1, word + c
+        elif depth:
+            word += c
+        elif c in ";&|)" or (c == "#" and not word):
+            break
+        elif c.isspace():
+            if word:
+                words.append(word)
+            word = ""
+        else:
+            word += c
+        i += 1
+    if word:
+        words.append(word)
+    return words
+
+
+def plain(word):
+    return word.strip("\"'")
+
+
+class SystemSources:
+    """What a script's text has made a program of the system so far: the variables set from one, and the links made to one."""
+
+    def __init__(self):
+        self.variables, self.links = set(), set()
+
+    def system(self, text):
+        if SYSTEM_FOUND.search(text) or SYSTEM_PATH.search(text):
+            return True
+        return any(re.search(r"\$\{?" + re.escape(v) + r"\b", text) for v in self.variables)
+
+    def note(self, line):
+        """Learns from a line: `NAME=<system program>` and `ln -s <system program> <link>`."""
+        assigned = ASSIGNMENT.match(line)
+        if assigned and self.system(assigned.group(2)):
+            self.variables.add(assigned.group(1))
+        for m in LINKER.finditer(line):
+            words = shell_words(line, m.end())
+            options = [w for w in words if w.startswith("-")]
+            operands = [w for w in words if not w.startswith("-")]
+            if any(not o.startswith("--") and "s" in o for o in options) and len(operands) >= 2 and self.system(operands[0]):
+                self.links.add(plain(operands[1]))
+
+    def copied(self, line):
+        """Whether the line copies a program of the system."""
+        for m in COPIERS.finditer(line):
+            words = shell_words(line, m.end())
+            if m.group(1) == "install" and any(w.startswith("-") and not w.startswith("--") and "d" in w for w in words):
+                continue
+            keeps_links = any(KEEPS_LINKS.match(w) for w in words)
+            operands = [w for w in words if not w.startswith("-")]
+            for source in operands[:-1]:
+                if self.system(source) or (not keeps_links and plain(source) in self.links):
+                    return True
+        for m in DD_START.finditer(line):
+            if any(w.startswith("if=") and self.system(w) for w in shell_words(line, m.end())):
+                return True
+        return False
+
+
+RUST_COPY = re.compile(r"\b(?:fs::copy|copy_file)\s*\(\s*&?\s*([^,]*)")
+RUST_SYSTEM = re.compile(r"\"/(?:usr/)?s?bin/[\w.+-]+\"|\bwhich(?:::which)?\s*\(")
+RUST_NAMED = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b[^=\n]*=(.*)")
+SWIFT_COPY = re.compile(r"\bcopyItem\s*\([^\n]*\"/(?:usr/)?s?bin/[\w.+-]+\"")
+
+
+def rust_copy_hits(rel, text, inside, names):
+    """Lines of Rust test code that copy a program of the system: `fs::copy` of a path literal under /bin, /usr/bin, /sbin or
+    /usr/sbin, of a `which` result, or of a name that the file bound to one of those."""
+    named, hits = set(), []
+    lines = text.split("\n")
+    for number, original in enumerate(lines, 1):
+        if number not in inside:
+            continue
+        line = waits.without_comment(original)
+        bound = RUST_NAMED.search(line)
+        if bound and RUST_SYSTEM.search(bound.group(2)):
+            named.add(bound.group(1))
+        for m in RUST_COPY.finditer(line):
+            first = m.group(1)
+            if RUST_SYSTEM.search(first) or any(re.search(r"\b" + re.escape(n) + r"\b", first) for n in named):
+                hits.append(Hit(rel, number, names.get(number, "-"), "system-copy", " ".join(original.split())))
+                break
+    return hits
+
+
 def rust_hits(rel, text, code, strings, whole):
     regions = [(1, text.count("\n") + 1)] if whole else waits.rust_regions(text, code)[0]
     inside = set()
@@ -137,6 +271,7 @@ def rust_hits(rel, text, code, strings, whole):
         found += [kind for kind, pattern in RUST_TEXT if pattern.search(stripped) and kind not in found]
         if found:
             hits.append(Hit(rel, number, names.get(number, "-"), found[0], " ".join(original.split())))
+    hits += rust_copy_hits(rel, text, inside, names)
     # A program of the workspace started without the options that tell it where its state is.
     held = {}
     for number, (line, original) in enumerate(zip(code.split("\n"), text.split("\n")), 1):
@@ -156,11 +291,17 @@ def rust_hits(rel, text, code, strings, whole):
 def script_hits(rel, text):
     hits, function = [], "-"
     own_home = bool(HOME_OF_ITS_OWN.search(text))
+    sources = SystemSources()
+    # The whole file first: a stand-in's script is written out above the line that makes the link it copies.
+    for original in text.split("\n"):
+        sources.note(waits.without_comment(original))
     for number, original in enumerate(text.split("\n"), 1):
         line = waits.without_comment(original)
         defined = re.match(r"\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)", line)
         if defined:
             function = defined.group(1)
+        if sources.copied(line):
+            hits.append(Hit(rel, number, function, "system-copy", " ".join(original.split())))
         for kind, pattern in SHELL:
             if pattern.search(line) and not (kind == "fixed-place" and own_home):
                 hits.append(Hit(rel, number, function, kind, " ".join(original.split())))
@@ -179,6 +320,8 @@ def swift_hits(rel, text):
             if pattern.search(line):
                 hits.append(Hit(rel, number, names.get(number, "-"), kind, " ".join(original.split())))
                 break
+        if SWIFT_COPY.search(waits.without_comment(original)):
+            hits.append(Hit(rel, number, names.get(number, "-"), "system-copy", " ".join(original.split())))
     return hits
 
 

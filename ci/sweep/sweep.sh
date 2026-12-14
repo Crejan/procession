@@ -39,7 +39,8 @@
 #
 # The step state is ci/sweep/state.py: where a test, run on a person's Mac by step 3 of ci/package/release.sh, can reach the
 # person's own state (a place the product fixes, a program of the system, a daemon, a kill by name, a program of the
-# workspace started without the options that name its state, git's configuration of the account) and is not named in
+# workspace started without the options that name its state, git's configuration of the account) or copies a program of the
+# system, which a Mac ends at its start (no_test_runs_a_copy_of_a_system_program) and is not named in
 # ci/sweep/state.list with its reason (doc/mac-tests-and-the-persons-state.md). It reads files only. The script's head says
 # what it cannot see. Whatever a test does, the sweep gives git no configuration of the account (GIT_CONFIG_GLOBAL=/dev/null,
 # GIT_CONFIG_NOSYSTEM=1, below), and the step fails where that is gone.

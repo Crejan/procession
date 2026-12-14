@@ -28,6 +28,24 @@ H=HO
 H=${H}ME
 GCG=GIT_CONFIG
 GCG=${GCG}_GLOBAL
+CP=c
+CP=${CP}p
+INST=inst
+INST=${INST}all
+LN=l
+LN=${LN}n
+CV=comm
+CV=${CV}and\ -v
+WH=whi
+WH=${WH}ch
+UB=/usr/bi
+UB=${UB}n
+SB=/sbi
+SB=${SB}n
+FC=fs::co
+FC=${FC}py
+CI=copy
+CI=${CI}Item
 
 # tree: a new tree with an empty list, and a sweep.sh that isolates git as the real one does.
 tree() {
@@ -142,6 +160,85 @@ printf 'true\n' > "$T/tree/ci/sweep/sweep.sh"
 judge 1 "FAIL ci/sweep/sweep.sh does not export $GCG=/dev/null"
 printf '%s=/dev/null GIT_CONFIG_NOSYSTEM=1\n' "$GCG" > "$T/tree/ci/sweep/sweep.sh"
 judge 1 "FAIL ci/sweep/sweep.sh does not export"
+
+name=a_test_that_copies_a_program_of_the_system_is_refused_whatever_names_it
+script "$CP \"\$($CV sleep)\" \"\$T/stay\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "{ [ -e \"\$1\" ] || $CP \"\$($CV sleep)\" \"\$1\"; } && (\"\$1\" 600 > /dev/null 2>&1 &)"
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "$CP \"\`$WH cat\`\" \"\$T/stay\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "$CP $UB/sleep \"\$T/stay\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "$CP -p /bin/cat \"\$T/stay\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "$CP $SB/pfctl \"\$T/stay\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "$INST -m 755 /usr$SB/sshd \"\$T/stay\" || exit 2"
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "P=\$($CV sleep)
+$CP \"\$P\" \"\$T/stay\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:3"
+script "$CP \"\$P\" \"\$T/stay\"
+P=$UB/sleep"
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "dd if=$UB/sleep of=\"\$T/stay\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+
+name=a_cp_of_a_link_to_a_program_of_the_system_copies_the_program_and_is_refused
+script "$LN -s \"\$($CV sleep)\" \"\$T/link\"
+$CP \"\$T/link\" \"\$T/stay\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:3"
+script "$CP \"\$T/link\" \"\$T/stay\"
+$LN -s $UB/sleep \"\$T/link\""
+judge 1 "FAIL unlisted place (system-copy) ci/x/tests/a-test.sh:2"
+script "$LN -s $UB/sleep \"\$T/link\"
+$CP -P \"\$T/link\" \"\$T/stay\""
+judge 0 "green: 0 places"
+
+name=a_link_to_a_program_of_the_system_and_a_copy_of_a_file_of_the_tests_own_are_let_through
+script "$LN -s \"\$($CV sleep)\" \"\$T/stay\" || exit 2
+$LN -sf $UB/sleep \"\$T/stay\""
+judge 0 "green: 0 places"
+script "$CP \"\$T/own-stand-in\" \"\$T/stay\"
+$CP \"\$HERE/../x.sh\" \"\$T/y.sh\"
+$CP \"\$SYS$UB/tool\" \"\$T/y\"
+$CP /usr/local/bin/tool \"\$T/y\"
+$INST -d -m 755 $UB \"\$T/d\"
+$CP \"\$T/a\" /tmp/x$UB/y"
+judge 0 "green: 0 places"
+script "# $CP \"\$($CV sleep)\" \"\$T/stay\"
+echo \"the stand-in is a link, not a $CP of $UB/sleep\""
+judge 0 "green: 0 places"
+
+name=a_rust_test_that_copies_a_program_of_the_system_is_refused
+rust "$FC(\"$UB/true\", &own).expect(\"copy\");"
+judge 1 "FAIL unlisted place (system-copy) crates/c/tests/t.rs:3 in t:"
+rust "let silent = Path::new(\"/bin/true\"); $FC(silent, &own).unwrap();"
+judge 1 "FAIL unlisted place (system-copy) crates/c/tests/t.rs:3 in t:"
+rust "$FC(which(\"sleep\"), &own).unwrap();"
+judge 1 "FAIL unlisted place (system-copy) crates/c/tests/t.rs:3 in t:"
+rust "$FC(dir.join(\"key.pub\"), &own).unwrap(); let silent = Path::new(\"$UB/true\"); Command::new(silent);"
+judge 0 "green: 0 places"
+rust "std::fs::write(&own, \"#!/bin/sh\\nexit 0\\n\").unwrap();"
+judge 0 "green: 0 places"
+tree
+printf 'pub fn run() {\n    %s("%s/true", &own);\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        %s("%s/true", &own);\n    }\n}\n' \
+  "$FC" "$UB" "$FC" "$UB" > "$T/tree/crates/c/src/lib.rs"
+judge 1 "FAIL unlisted place (system-copy) crates/c/src/lib.rs:7 in t:"
+judge 1 "red: 1 places"
+
+name=a_swift_test_that_copies_a_program_of_the_system_is_refused
+tree
+printf 'func t() {\n    try fm.%s(atPath: "%s/true", toPath: dest)\n}\n' "$CI" "$UB" > "$T/tree/crates/c/tests/K.swift"
+judge 1 "FAIL unlisted place (system-copy) crates/c/tests/K.swift:2 in t:"
+printf 'func t() {\n    try fm.%s(atPath: own, toPath: dest)\n}\n' "$CI" > "$T/tree/crates/c/tests/K.swift"
+judge 0 "green: 0 places"
+
+name=a_copy_that_is_only_read_is_listed_with_its_reason
+script "$CP \"\$($CV sleep)\" \"\$T/bytes\""
+list ci/x/tests/a-test.sh - system-copy "$CP \"\$($CV sleep)\" \"\$T/bytes\"" "read as bytes, never run"
+judge 0 "green: 1 places, 1 listed one by one"
 
 name=a_listed_place_passes_and_stays_listed_when_lines_move
 script "$KILL -f pledge"

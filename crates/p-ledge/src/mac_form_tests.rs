@@ -154,9 +154,10 @@ fn naming(holder: &Path, dialog: Option<&Path>) -> Settings {
 fn a_form_that_is_named_and_cannot_be_started_is_refused_and_keys_in_files_never_take_its_place() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = TestDir::new("form-refused");
-    // A program the person can change: a copy of a root-owned one.
+    // A program the person can change: a script of the test's own, not a copy of a program of the system (a Mac ends such a
+    // copy at its start).
     let own = dir.path().join("pledge-key-holder");
-    std::fs::copy("/usr/bin/true", &own).expect("copy");
+    std::fs::write(&own, "#!/bin/sh\nexit 0\n").expect("write");
     std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let silent = Path::new("/usr/bin/true");
     let mut cases = vec![

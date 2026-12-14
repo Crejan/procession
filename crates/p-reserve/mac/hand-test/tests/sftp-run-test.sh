@@ -19,6 +19,8 @@ T=$(cd "$T" && pwd -P) || exit 2
 SHORT=$(mktemp -d /tmp/preserve-hand-XXXXXX) || exit 2
 OTHER=$(mktemp -d /tmp/preserve-hand-XXXXXX) || exit 2
 trap 'pkill -9 -f "$T/" 2> /dev/null; pkill -9 -f "$OTHER/" 2> /dev/null; rm -rf "${T:?}" "${SHORT:?}" "${OTHER:?}"' EXIT
+# A signal ends the test through that trap too, so that no stand-in outlives a test that was interrupted.
+trap 'exit 1' HUP INT TERM
 mkdir "$T/home" "$T/tmp" || exit 2
 HOME=$T/home
 export HOME
@@ -35,9 +37,11 @@ undo_at() {
   RC=$?
 }
 said() { grep -qF -- "$1" "$T/out"; }
-# A program that runs under that path, as a program of a person does: a copy of sleep, so that the command line starts with it.
+# A program that runs under that path, as a program of a person does: a link to sleep, so that the command line starts with
+# it (a link, not a copy: a Mac ends a copy of one of its programs at its start). It ends by itself after 600 s; the trap at
+# the top ends every such process under this test's directory at every exit.
 program_at() {
-  mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || cp "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
+  mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || ln -s "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
 }
 alive() { pgrep -f "$1" > /dev/null 2>&1; }
 

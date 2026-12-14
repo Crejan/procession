@@ -40,6 +40,10 @@ the way `ci/sweep/waits.py` finds them:
 - `pkill` or `killall` with a name and no variable;
 - a program of the workspace started without the options that tell it where its state is;
 - a Swift test that calls the keychain;
+- a copy of a program of the system (`cp`, `install`, `ditto`, `rsync`, `dd`, Rust's `fs::copy`, Swift's `copyItem` of a
+  program found by `command -v` or `which`, or under `/bin`, `/usr/bin`, `/sbin` or `/usr/sbin`): a Mac ends a copy of one
+  of its programs at its start, so a stand-in that is one is dead before the script under test looks at it. A stand-in is a
+  link to the program (`ln -s`), a script of the test's own, or a copy of a file of the test's own;
 - git's configuration of the account: `ci/sweep/sweep.sh` exports `GIT_CONFIG_GLOBAL=/dev/null` and
   `GIT_CONFIG_NOSYSTEM=1`, and a test script that gives it back is refused.
 

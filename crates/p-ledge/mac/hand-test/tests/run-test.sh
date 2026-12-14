@@ -13,6 +13,8 @@ HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/run-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
 trap 'pkill -f "$T/" > /dev/null 2>&1; rm -rf "${T:?}"' EXIT
+# A signal ends the test through that trap too, so that no stand-in outlives a test that was interrupted.
+trap 'exit 1' HUP INT TERM
 
 FAILS=0
 ok() { printf 'ok: %s\n' "$1"; }
@@ -294,10 +296,11 @@ check "a whole run finds the commit, the identity, CALLER_ID and the profile of 
 
 
 # -- the undo of a whole run, and what a run refuses: it ends and removes only what it made ---------------------------------
-# A key holder that runs: a copy of sleep under that path, so that its command line starts with the path, as a holder
-# that launchd started has it. The trap at the top ends every such process under this test's directory.
+# A key holder that runs: a link to sleep under that path, so that its command line starts with the path, as a holder
+# that launchd started has it. A link, not a copy: a Mac ends a copy of one of its programs at its start. The sleep ends
+# by itself after 600 s; the trap at the top ends every such process under this test's directory at every exit.
 holder_at() {
-  mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || cp "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
+  mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || ln -s "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
 }
 holder_alive() { /usr/bin/pgrep -f "^$1" > /dev/null 2>&1; }
 OWN_HOLDER=$TREE/mac/build/pledge-key-holder.app/Contents/MacOS/pledge-key-holder

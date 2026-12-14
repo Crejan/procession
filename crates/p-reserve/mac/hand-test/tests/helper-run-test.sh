@@ -15,6 +15,8 @@ HAND=$(cd "$HERE/.." && pwd -P) || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/helper-run-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
 trap 'pkill -9 -f "$T/" 2> /dev/null; rm -rf "${T:?}"' EXIT
+# A signal ends the test through that trap too, so that no stand-in outlives a test that was interrupted.
+trap 'exit 1' HUP INT TERM
 # The person's home is nothing the script under test or the test's own git may read: they get one of the test's.
 mkdir "$T/home" || exit 2
 HOME=$T/home
@@ -27,6 +29,9 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; tail -n 15 "$T/out" | sed '
 
 REPO=$T/repo/crates/p-reserve STUBS=$T/stubs SYS=$T/sys
 export STUBS
+# The program a stand-in links to, found once, before the stand-ins are first on PATH.
+SLEEP=$(command -v sleep) || exit 2
+export SLEEP
 mkdir -p "$REPO/mac/hand-test" "$REPO/examples" "$STUBS/bin" "$T/tmp" "$SYS/usr/local/libexec/preserve" \
   "$SYS/Library/LaunchDaemons" "$SYS/usr/local/bin" || exit 2
 cp "$HAND/helper-run.sh" "$REPO/mac/hand-test/"
@@ -58,13 +63,13 @@ case ${0##*/}:$2 in
     if [ ! -e "$STUBS/hold" ]; then seen; echo "hold refused"; exit 3; fi
     echo "hold ok hold=1 path=$STUBS/nowhere"
     # It stays as a program whose command line starts with the run's bin directory, as a copy of the run's has it on a Mac: a
-    # copy of sleep there, which the run's removal of that directory takes away.
+    # link to sleep there (a link, not a copy: a Mac ends a copy of one of its programs, and cp of a link copies the program),
+    # which the run's removal of that directory takes away.
     bin=$TMPDIR/preserve-helper-hand-test/bin
-    cp "$STUBS/stay" "$bin/stay-$$" && exec "$bin/stay-$$" 600 ;;
+    ln -s "$SLEEP" "$bin/stay-$$" && exec "$bin/stay-$$" 600 ;;
   *) echo "not answered"; exit 3 ;;
 esac
 STUB
-ln -s "$(command -v sleep)" "$STUBS/stay" || exit 2
 # preserve: its daemon listens until it is ended, and answers nobody. Its command line starts with its path, as a program's
 # does on a Mac (a script's would start with the interpreter).
 cat > "$STUBS/preserve" <<'STUB'
@@ -140,9 +145,11 @@ undo_at() {
   RC=$?
 }
 said() { grep -qF -- "$1" "$T/out"; }
-# A program that runs, under that path, as a run's copy does: a copy of sleep, so that the command line starts with the path.
+# A program that runs, under that path, as a run's copy does: a link to sleep, so that the command line starts with the path
+# (a link, not a copy: a Mac ends a copy of one of its programs at its start). It ends by itself after 600 s; the trap at the
+# top ends every such process under this test's directory at every exit.
 program_at() {
-  mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || cp "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
+  mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || ln -s "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
 }
 alive() { pgrep -f "^$1" > /dev/null 2>&1; }
 # The two copies under preserve's identifier were there while the run was under way.

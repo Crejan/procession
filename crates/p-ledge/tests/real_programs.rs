@@ -42,9 +42,10 @@ fn a_key_holder_that_is_named_and_cannot_be_started_stops_the_start_and_keys_in_
     let (state, sockets) = (dir.join("state"), dir.join("run"));
     fs::create_dir_all(&state).expect("state dir");
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("chmod");
-    // A program the person can change: only root's are started.
+    // A program the person can change: only root's are started. A script of the test's own, not a copy of a program of the
+    // system: a Mac ends such a copy at its start.
     let own = dir.join("pledge-key-holder");
-    fs::copy("/usr/bin/true", &own).expect("copy");
+    fs::write(&own, "#!/bin/sh\nexit 0\n").expect("write");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).expect("chmod");
     let mut cases = vec![("/nonexistent/pledge-key-holder".to_owned(), "cannot be found")];
     if fs::metadata(&own).expect("meta").uid() != 0 {
