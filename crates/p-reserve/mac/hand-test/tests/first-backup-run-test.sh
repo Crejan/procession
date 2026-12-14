@@ -252,9 +252,11 @@ seed() {
   : > "$T/shown"
 }
 # script ARGUMENTS...: the script under test, with limits so that a broken variant cannot run on.
+# COLUMNS=40: a terminal that is narrower than the paths of this test's stand-ins, as the Mac's ps takes it from the terminal it
+# is run in; a ps that cuts a command line at that width (`ps -p PID -o command=`, no -ww) finds nothing of a long path.
 script() {
   ( ulimit -t 120; ulimit -f 40000
-    PATH=$STUBS:$PATH FIRST_ROOT=$SYS FIRST_TTY=$T/answers FIRST_SHOWN=$T/shown HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 APP_WAIT=2 \
+    PATH=$STUBS:$PATH FIRST_ROOT=$SYS FIRST_TTY=$T/answers FIRST_SHOWN=$T/shown HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 APP_WAIT=2 COLUMNS=40 \
       time_limit "$HANG_GUARD" $SHELL_UNDER_TEST "$REPO/crates/p-reserve/mac/hand-test/first-backup-run.sh" "$@" > "$T/out" 2>&1 )
 }
 of_mine() { script --any-os --team ABCDE12345 --identity 0000000000000000000000000000000000000000 --target-dir "$T/target" "$@"; }

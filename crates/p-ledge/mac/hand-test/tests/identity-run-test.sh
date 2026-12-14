@@ -21,6 +21,8 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 # A checkout the script can look at: a git repository with the script in its place.
 mkdir -p "$T/repo/crates/p-ledge/mac/hand-test" "$T/home" "$T/stubs"
 cp "$SCRIPT" "$HERE/../found.sh" "$T/repo/crates/p-ledge/mac/hand-test/"
+. "$HERE/../found.sh" || exit 2
+export STANDIN_HELPERS=$HERE/../found.sh
 echo one > "$T/repo/tracked"
 (
   cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
@@ -85,9 +87,17 @@ chmod +x "$T/stubs/cargo" "$T/stubs/codesign" "$T/stubs/security"
 
 RUN="$T/repo/crates/p-ledge/mac/hand-test/identity-run.sh"
 go() { HOME=$T/home TMPDIR=$T PATH="$T/stubs:$PATH" sh "$RUN" "$@" > "$T/out" 2>&1; }
+# with NAME=VALUE COMMAND...: COMMAND with that one variable set, in a subshell. A setting before a call of a function
+# (`NAME=VALUE go ...`) stays set after the call in the sh of a Mac (bash 3.2 in POSIX mode), and so reaches every later
+# case; in the sh of the guest it does not, so only a Mac shows the difference.
+with() { ( export "$1"; shift; "$@" ); }
+# The platform's question, answered "Linux": `uname` of a directory in front of the stand-ins, for the case that needs no Mac.
+mkdir -p "$T/linux"
+printf '#!/bin/sh\necho Linux\n' > "$T/linux/uname"
+chmod +x "$T/linux/uname"
 
-go --commit "$COMMIT" --identity "$IDENTITY"
-check "this is no Mac: refused, nothing run" 'grep -q "this is no Mac" "$T/out"'
+with PATH="$T/linux:$PATH" go --commit "$COMMIT" --identity "$IDENTITY"
+check "this is no Mac: refused, nothing run" 'grep -q "this is no Mac" "$T/out" && ! grep -q "== step" "$T/out" && ! ls -d "$T"/identity-run.* > /dev/null 2>&1'
 go --any-os --phase both
 check "a part it does not have: refused" 'grep -q "\-\-phase is build, sign or check" "$T/out"'
 go --any-os --commit "$COMMIT" --identity 123
@@ -100,7 +110,7 @@ check "a run as the Mac would say: every step as expected, exit 0" 'test "$rc" -
 check "it leaves no state file and no directory" '! test -e "$T/home/procession-archives/hand-checks/identity.state" && ! ls -d "$T"/identity-run.* > /dev/null 2>&1'
 check "the record is named last" 'tail -n 1 "$T/out" | grep -q "procession-archives/hand-checks/identity-.*\.log"'
 
-STUB_BAD=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
+with STUB_BAD=1 go --any-os --commit "$COMMIT" --identity "$IDENTITY"; rc=$?
 check "a program that says another word than expected: the step differs, exit 1" \
   'test "$rc" -eq 1 && grep -q "differs: expected \"who reach=generally lower=- name=signed:TESTTEAM00" "$T/out" && grep -q "steps differed" "$T/out"'
 check "and nothing is left of it" '! test -e "$T/home/procession-archives/hand-checks/identity.state" && ! ls -d "$T"/identity-run.* > /dev/null 2>&1'
@@ -168,10 +178,19 @@ check "a checkout that is not on the commit named: stopped before any build, exi
   'test "$rc" -eq 1 && grep -q "this checkout is on" "$T/out" && ! grep -q "step 2" "$T/out"'
 
 # An earlier run left a state file: refused until undone; undo takes the directory away and a process under it.
+# The process under its directory is a script of the test's own, never a copy of a system binary: a Mac kills a copy of
+# one of its own programs at its start, and then nothing is left to end. It waits for a file that never comes, and the
+# hang guard ends it with status 1, not the 143 of an end by TERM.
 mkdir -p "$T/identity-run.OLD"
-cp /bin/sleep "$T/identity-run.OLD/sleeper"
-"$T/identity-run.OLD/sleeper" 60 &
+cat > "$T/identity-run.OLD/sleeper" <<'SLEEPER'
+#!/bin/sh
+. "$STANDIN_HELPERS"
+hang_wait '[ -e "$0.never" ]'
+SLEEPER
+chmod +x "$T/identity-run.OLD/sleeper"
+"$T/identity-run.OLD/sleeper" &
 SLEEPER=$!
+hang_wait 'pgrep -f "$T/identity-run.OLD/"'
 printf 'R=%s\n' "$T/identity-run.OLD" > "$T/home/procession-archives/hand-checks/identity.state"
 go --any-os --commit HEAD --identity "$IDENTITY"
 check "an earlier run left something: refused, and it names the undo" 'grep -q "identity-run.sh --undo" "$T/out"'

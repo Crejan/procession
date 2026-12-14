@@ -158,8 +158,9 @@ put_back() {
     if [ -f "$STATE/pids" ]; then
       while IFS=' ' read -r pid words; do
         case "$pid" in ''|*[!0-9]*) continue ;; esac
-        # Only a process that is still the one this run started.
-        case "$(ps -p "$pid" -o command= 2> /dev/null)" in *"$words"*) kill "$pid" 2> /dev/null ;; esac
+        # Only a process that is still the one this run started. -ww: ps cuts a command line at the width of the terminal
+        # (or of COLUMNS) otherwise, and a long path of the program is no longer found in it.
+        case "$(ps -ww -p "$pid" -o command= 2> /dev/null)" in *"$words"*) kill "$pid" 2> /dev/null ;; esac
       done < "$STATE/pids"
     fi
     if loaded "$IMPOSTOR"; then launchctl bootout "gui/$UID_NOW/$IMPOSTOR" > /dev/null 2>&1; fi

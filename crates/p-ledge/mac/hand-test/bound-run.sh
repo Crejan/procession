@@ -72,7 +72,7 @@ AGENT=gui/$(id -u)/$AGENT_LABEL
 # became_preserve PID: PID is the installed preserve as the exec row leaves it, `preserve catalog`, which stays only while
 # it is suspended. The package's preserve serve runs the same program under another command.
 became_preserve() {
-  case $(ps -o command= -p "$1" 2>/dev/null) in *"$PRESERVE catalog"*) return 0 ;; esac
+  case $(ps -ww -o command= -p "$1" 2>/dev/null) in *"$PRESERVE catalog"*) return 0 ;; esac
   return 1
 }
 

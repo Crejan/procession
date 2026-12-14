@@ -87,11 +87,16 @@ case "\$*" in
   *) exec /usr/bin/pgrep "\$@" ;;
 esac
 S
+# The real pkill is reached only by a pattern that names this test's own directory (a stand-in serving there; the script
+# escapes the dots of the path for the pattern, which the test sets aside to compare). Any other pattern (the person's key
+# holder, a window of their pledge) ends nothing: it is written down and refused.
 stub pkill <<S
 #!/bin/sh
-case "\$*" in
+plain=\$(printf '%s' "\$*" | tr -d '\\\\')
+case "\$plain" in
   *pledge-dialog*) echo "\$*" > "$F/killed" ;;
-  *) exec /usr/bin/pkill "\$@" ;;
+  *"$T/"*) exec /usr/bin/pkill "\$@" ;;
+  *) echo "\$*" >> "$F/pkill-refused"; exit 1 ;;
 esac
 S
 # cargo makes ask-pledge, and nothing else; STUB_NO_BUILD=1 fails.
@@ -191,6 +196,10 @@ fresh() {
   rm -f "${F:?}"/*
   echo "confirmed SHA256:the+persons/own" > "$F/holder"
 }
+# with NAME=VALUE COMMAND...: COMMAND with that one variable set, in a subshell. A setting before a call of a function
+# (`NAME=VALUE go ...`) stays set after the call in the sh of a Mac (bash 3.2 in POSIX mode), and so reaches every later
+# case; in the sh of the guest it does not, so only a Mac shows the difference.
+with() { ( export "$1"; shift; "$@" ); }
 go() {
   n=0; : > "$T/answers"; while [ "$n" -lt 60 ]; do echo y >> "$T/answers"; n=$((n + 1)); done
   HOME=$T/home TMPDIR=$T/tmp SSH_CONNECTION='' PATH="$T/stubs:$PATH" sh "$RUN" "$@" > "$T/out" 2>&1 < /dev/null
@@ -217,31 +226,31 @@ check "nothing is left: no state, no directory, no pledge serve" '! test -e "$ST
 fresh; go --installed --steps 30a; rc=$?
 check "step 30a alone: its keys are made and retired, and no other step runs" \
   'test "$rc" -eq 0 && test "$(steps)" = "30a " && test "$(retired)" = "$ALL_OWN" && persons_stays && ! test -e "$F/killed" && ! test -e "$STATE"'
-fresh; STUB_NO_WITHDRAW=1 go --installed --steps 30a; rc=$?
+fresh; with STUB_NO_WITHDRAW=1 go --installed --steps 30a; rc=$?
 check "a request that goes on waiting after the withdrawal differs" \
   'test "$rc" -eq 1 && grep -q "differs: expected \"refused: delegation-withdrawn\"" "$T/out" && ! test -e "$STATE"'
 fresh; go --installed --steps 30a,24; rc=$?
 check "a step list out of order is refused before anything is made" \
   'test "$rc" -eq 2 && grep -q "steps takes steps of 24,28,29,30a" "$T/out" && ! grep -q run+ "$F/holder"'
 
-fresh; STUB_EARLY=1 go --installed; rc=$?
+fresh; with STUB_EARLY=1 go --installed; rc=$?
 check "a request that ends before the questions are answered differs" \
   'test "$rc" -eq 1 && grep -q "differs: the request ended before the questions" "$T/out" && persons_stays && ! test -e "$STATE"'
 
-fresh; STUB_COMMIT=000000000000 go --installed; rc=$?
+fresh; with STUB_COMMIT=000000000000 go --installed; rc=$?
 check "an installed pledge of another commit: stopped before a key is made" \
   'test "$rc" -eq 1 && grep -q "not built from this checkout" "$T/out" && ! grep -q run+ "$F/holder"'
-fresh; STUB_FILES=1 go --installed; rc=$?
+fresh; with STUB_FILES=1 go --installed; rc=$?
 check "a pledge that does not hold its keys in the release's holder: no key is made" \
   'test "$rc" -eq 1 && grep -q "no key is made" "$T/out" && ! grep -q run+ "$F/holder" && no_serve && no_directory'
 fresh; : > "$F/window"; go --installed; rc=$?
 check "a window of pledge already open: stopped" 'test "$rc" -eq 1 && grep -q "a window of pledge is open" "$T/out" && ! test -e "$F/killed"'
 
-fresh; STUB_NO_KEY=automatic go --installed; rc=$?
+fresh; with STUB_NO_KEY=automatic go --installed; rc=$?
 check "a key that is not made: stopped, the two made are retired and no other" \
   'test "$rc" -eq 1 && grep -q "a key was not made" "$T/out" && test "$(retired)" = "SHA256:run+confirmed/1 SHA256:run+delegation/1 " && persons_stays && ! test -e "$STATE"'
 
-fresh; STUB_NO_RETIRE=1 go --installed; rc=$?
+fresh; with STUB_NO_RETIRE=1 go --installed; rc=$?
 check "keys that are not retired: said as still there, the state kept" \
   'test "$rc" -eq 1 && grep -q "STILL THERE" "$T/out" && test -f "$STATE" && ! test -e "$F/retired" && no_serve'
 go --installed
@@ -258,7 +267,7 @@ profile() {
 }
 profile TESTTEAM00.de.c-it-work.procession.pledge.holder "$T/home/Downloads/release.provisionprofile"
 profile TESTTEAM00.de.example.hand.holder "$T/home/Downloads/hand checks.provisionprofile"
-fresh; STUB_NO_BUILD=1 go; rc=$?
+fresh; with STUB_NO_BUILD=1 go; rc=$?
 check "a whole run finds the commit, the identity, CALLER_ID and the profile of the hand checks" \
   'test "$rc" -eq 1 && grep -q "^CALLER_ID: de.example.hand\$" "$T/out" && grep -q "^team: TESTTEAM00" "$T/out" && grep -q "provisioning profile: .*hand checks.provisionprofile" "$T/out" && grep -q "pledge does not build" "$T/out" && ! grep -q "^Type " "$T/out"'
 
