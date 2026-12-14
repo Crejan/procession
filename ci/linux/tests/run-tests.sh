@@ -21,6 +21,10 @@ CI=$(cd "$HERE/.." && pwd)
 . "$CI/lib.sh"
 . "$CI/../hand-test/tests/time-limit.sh" || exit 2
 export HANG_GUARD
+# step.sh ends every process of the account `builder` with the command it stops: on a machine with such an account, a
+# person's, that must not be this test's. No account has this name.
+CI_STEP_BUILDER=no-such-account-for-ci-step-tests
+export CI_STEP_BUILDER
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/ci-linux-tests.XXXXXX") || { echo "STOP: cannot make a directory under ${TMPDIR:-/tmp}"; exit 2; }
 trap 'rm -rf "$T"' EXIT

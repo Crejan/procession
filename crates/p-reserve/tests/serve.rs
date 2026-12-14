@@ -18,9 +18,11 @@ use serde_json::{Value, json};
 mod guard;
 use guard::{HANG_GUARD, until};
 
-/// The target of the declared pair. A Mac's preserve takes no `[[target]]`: there it is the site's, and what these
-/// tests ask of the daemon neither opens it nor asks pledge. The jobs against a repository are not run there; the
-/// site's side is tested in `src/`.
+/// The target of the declared pair. A Mac's preserve takes no `[[target]]`: there it is the site's. A `status` or a
+/// `health` of a daemon on a Mac asks pledge for the site's limits, on the control socket of the person's own pledge,
+/// whose place no environment moves: so on a Mac these tests ask neither (the answers are Linux's here, and a Mac's
+/// are tested in process against a model of pledge, in `src/serve/daemon.rs`). The jobs against a repository are not
+/// run there either; the site's side is tested in `src/`.
 const TARGET: &str = if cfg!(target_os = "macos") { "site" } else { "good" };
 
 fn write_mode(path: &Path, text: &str, mode: u32) {
@@ -263,9 +265,11 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
             "{line}"
         );
     }
-    let status = client.request("status", json!({}));
-    assert_eq!(status["type"], "answer", "{status}");
-    assert_eq!(status["result"]["health"]["pairs"][0]["source"], "home");
+    if !cfg!(target_os = "macos") {
+        let status = client.request("status", json!({}));
+        assert_eq!(status["type"], "answer", "{status}");
+        assert_eq!(status["result"]["health"]["pairs"][0]["source"], "home");
+    }
     // requests that are not built, or would name a target, are not served
     for kind in ["stat", "find"] {
         assert_eq!(client.request(kind, json!({}))["code"], "unsupported", "{kind}");
@@ -283,7 +287,10 @@ fn the_conversation_follows_the_protocol_page_and_strictness_does_not_cost_the_c
     assert_eq!(refused["code"], "too-large");
     assert!(client.next().is_none(), "the connection should have ended");
     // another client is served as before
-    assert_eq!(Client::hello(&daemon.socket).request("health", json!({}))["type"], "answer");
+    let mut another = Client::hello(&daemon.socket);
+    if !cfg!(target_os = "macos") {
+        assert_eq!(another.request("health", json!({}))["type"], "answer");
+    }
     // a hello of another version is unsupported, then the close
     let mut old = Client::connect(&daemon.socket);
     assert_eq!(old.ask(r#"{"schema_version":9,"type":"hello","client":"old"}"#)["code"], "unsupported");
@@ -305,10 +312,13 @@ fn a_job_that_began_and_never_ended_is_recorded_as_interrupted_before_the_daemon
     assert_eq!(w.markers(), 1);
     let daemon = w.serve();
     assert_eq!(w.markers(), 0);
-    let health = Client::hello(&daemon.socket).request("health", json!({}))["result"].clone();
-    let pair = &health["pairs"][0];
-    assert_eq!(pair["last_outcome"], "failed", "{health}");
-    assert!(pair["reasons"].as_array().unwrap().contains(&json!("interrupted")), "{health}");
+    // the answer is Linux's here: on a Mac a `health` asks the person's own pledge (see TARGET)
+    if !cfg!(target_os = "macos") {
+        let health = Client::hello(&daemon.socket).request("health", json!({}))["result"].clone();
+        let pair = &health["pairs"][0];
+        assert_eq!(pair["last_outcome"], "failed", "{health}");
+        assert!(pair["reasons"].as_array().unwrap().contains(&json!("interrupted")), "{health}");
+    }
 }
 
 #[cfg(all(feature = "engine-tests", not(target_os = "macos")))]

@@ -148,6 +148,7 @@ impl Written {
 }
 
 fn open(repo: &Path) -> RusticEngine {
+    p_reserve_core::testing::without_a_cache();
     RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap()
 }
 

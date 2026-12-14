@@ -49,6 +49,21 @@ impl Location {
     }
 }
 
+/// Set by the test helpers of this crate: no cache is made. rustic keeps one in the user's cache directory, which on a
+/// Mac is `~/Library/Caches/rustic` of the person who runs the tests, and a test does not write there.
+static NO_CACHE: AtomicBool = AtomicBool::new(false);
+
+/// From here on this process makes no cache for a repository it opens.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn without_a_cache() {
+    NO_CACHE.store(true, Ordering::Relaxed);
+}
+
+/// The options with which a repository is opened: rustic's own, but for the cache of a test.
+fn repository_options() -> RepositoryOptions {
+    RepositoryOptions::default().no_cache(cfg!(test) || NO_CACHE.load(Ordering::Relaxed))
+}
+
 /// An open repository with its index in memory.
 pub struct RusticEngine {
     repo: Repository<IndexedFullStatus>,
@@ -106,7 +121,7 @@ impl RusticEngine {
     }
 
     fn open_backends(backends: &RepositoryBackends, password: &str) -> Result<RusticEngine, EngineError> {
-        let repo = Repository::new(&RepositoryOptions::default(), backends).map_err(|e| named(&e))?;
+        let repo = Repository::new(&repository_options(), backends).map_err(|e| named(&e))?;
         match repo.config_id() {
             Ok(Some(_)) => {}
             Ok(None) => return Err(fail(Outcome::NoRepository, "the location holds no repository")),
@@ -586,7 +601,7 @@ fn reprovision_backends(
     password: &str,
     entries: Option<&dyn Fn() -> Result<Option<usize>, EngineError>>,
 ) -> Result<Reprovisioned, ReprovisionError> {
-    let repo = Repository::new(&RepositoryOptions::default(), backends).map_err(|e| seen(named(&e)))?;
+    let repo = Repository::new(&repository_options(), backends).map_err(|e| seen(named(&e)))?;
     match repo.config_id() {
         Ok(Some(_)) => return Ok(Reprovisioned::Exists),
         Ok(None) => {}

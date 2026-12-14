@@ -104,7 +104,10 @@ impl Deref for Server {
 impl Server {
     fn start() -> Option<Server> {
         let dir = tempfile::tempdir().expect("tempdir");
-        match testing::Sshd::start(dir.path(), None) {
+        // the session starts in a directory of the test's own, not in the home of the person running it
+        let login = dir.path().join("login");
+        fs::create_dir(&login).expect("login directory");
+        match testing::Sshd::start(dir.path(), Some(&login)) {
             Ok(sshd) => Some(Server { sshd, dir }),
             Err(why) => {
                 skipped(&why);
@@ -201,7 +204,7 @@ fn a_repository_is_made_written_read_and_restored_over_sftp_with_a_pinned_host_k
 
     // rustic on the backend: init and back up over SFTP, then open the engine on it and restore.
     let backends = RepositoryBackends::new(Arc::new(SftpBackend::connect(&options).expect("connect")), None);
-    let written = Repository::new(&RepositoryOptions::default(), &backends)
+    let written = Repository::new(&RepositoryOptions::default().no_cache(true), &backends)
         .expect("repository")
         .init(&Credentials::password(PASSWORD), &KeyOptions::default(), &ConfigOptions::default())
         .expect("init")

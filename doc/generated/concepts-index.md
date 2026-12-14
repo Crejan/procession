@@ -49,4 +49,5 @@ everything it concerns (`doc`, `crates/*/SPEC.md`, `crates/*/README.md`, `crates
 | [Approvals - connections](../approval-connections.md) | Explanation | `doc/approval-connections.md` |
 | [Approvals - formats](../approval-formats.md) | Explanation | `doc/approval-formats.md` |
 | [Approvals - design](../approvals.md) | Explanation | `doc/approvals.md` |
+| [Tests on a person's Mac reach only state of their own](../mac-tests-and-the-persons-state.md) | Explanation | `doc/mac-tests-and-the-persons-state.md` |
 | [Installing the first cut: names, files and the order of first start](../mvp-install.md) | Runbook | `doc/mvp-install.md` |

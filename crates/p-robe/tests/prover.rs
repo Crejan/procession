@@ -24,7 +24,7 @@ fn prover_binary() -> PathBuf {
     if !binary.exists() {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let mut build = Command::new(cargo);
-        build.args(["build", "-p", "p-rover", "--bin", "prover"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+        build.args(["build", "--offline", "-p", "p-rover", "--bin", "prover"]).current_dir(env!("CARGO_MANIFEST_DIR"));
         if profile_dir.file_name().is_some_and(|n| n == "release") {
             build.arg("--release");
         }

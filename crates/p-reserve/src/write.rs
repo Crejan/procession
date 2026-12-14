@@ -624,6 +624,7 @@ mod snapshot_tests {
             let config = root.join("p-reserve.toml");
             write_mode(&config, &text, 0o644);
             let location = Location::local(root.join("repo").to_str().unwrap());
+            p_reserve_core::testing::without_a_cache();
             assert_eq!(reprovision(&location, PASSWORD).unwrap(), Reprovisioned::Initialised);
             let options = Options { config, ledger: None, json: true, lock_wait: Duration::ZERO, target: None };
             World {

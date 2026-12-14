@@ -1031,10 +1031,10 @@ fn reserve_and_release_on_a_host_run_the_helper_through_sudo() {
     std::fs::write(&cfg, "[host]\nserver = \"http://127.0.0.1:1\"\nresource = \"ws01\"\nstate_dir_is_not_a_key = 1\n")
         .unwrap();
     std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let bad = run(
-        ["place", "--config", &cfg.display().to_string(), "reserve"],
-        &Env { now: now(), tz: TimeZone::UTC, actor: None, ..Env::process() },
-    );
+    // with the stand-in for sudo, so that a refusal that failed to come would not run the person's own `sudo`
+    let mut stand_in = Env { now: now(), tz: TimeZone::UTC, actor: None, ..Env::process() };
+    stand_in.host.sudo = Some(sudo.clone());
+    let bad = run(["place", "--config", &cfg.display().to_string(), "reserve"], &stand_in);
     assert_eq!(bad.code, 1, "an unknown key in the settings is refused: {bad:?}");
     let tokfile = d.path().join("host-token");
     std::fs::write(&tokfile, format!("place_{}\n", "cd".repeat(32))).unwrap();

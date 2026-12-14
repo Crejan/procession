@@ -10,7 +10,9 @@
 # says so (a CI-LINUX-TIMEOUT line) and the result line has rc=124.
 # Needs ps, pgrep, awk, mktemp, sleep; runs on the Mac too (tests/run-tests.sh).
 set -u
-BUILDER=builder
+# The account whose processes a stopped step ends with its own. CI_STEP_BUILDER is for the script's tests, which run it on a
+# machine that has accounts of its own: they name one that nobody has, so that no process of a person is ended.
+BUILDER=${CI_STEP_BUILDER:-builder}
 GRACE=${CI_STEP_GRACE:-10}
 STATE_ROOT=${TMPDIR:-/tmp}
 usage() { echo "usage: sh step.sh [--timeout SECONDS] NAME COMMAND [ARGUMENT...]  |  sh step.sh --stop"; exit 2; }

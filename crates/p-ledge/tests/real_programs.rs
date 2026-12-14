@@ -394,8 +394,17 @@ fn skipped(why: &str) {
 
 /// A login with the real `ssh` against a local `sshd`. It needs to bind a TCP
 /// port and an `sshd` binary; where it cannot, it says so and does nothing.
+///
+/// Linux's: the `sshd` runs as the person who runs the test, and it runs the login's command through that person's
+/// shell and their startup files, and `ssh` offers the keys of their `~/.ssh` beside the agent's. On a Mac that is a
+/// person's own account and not a builder's, so there the test says SKIPPED; the login through the agent's socket is
+/// tested there in process (`agent_conn`) and, as the person, by the hand session.
 #[test]
 fn ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped() {
+    if cfg!(target_os = "macos") {
+        eprintln!("SKIPPED ssh login test: Linux's, where sshd runs as an account made for builds, not a person's");
+        return;
+    }
     // sshd takes no port 0 and says no port: it is given one that stays this test's until it ends.
     let Ok(held) = HeldPort::new() else {
         skipped("binding a local TCP port is not allowed here, so no sshd can run");

@@ -484,9 +484,8 @@ def shell_file(rel, text):
     return rel.endswith(".sh") or (rel.count(".") == 0 and text.startswith("#!") and "sh" in text.split("\n", 1)[0])
 
 
-def scan(root):
-    """(hits, second hang guards)."""
-    files = list(tree(root))
+def rust_files(root, files):
+    """({file: (text, code, strings)} of the Rust files, the set of those that are whole files of test code)."""
     rust = {}
     for rel in files:
         if rel.endswith(".rs"):
@@ -510,6 +509,13 @@ def scan(root):
                 if found not in whole:
                     whole.add(found)
                     todo.append(found)
+    return rust, whole
+
+
+def scan(root):
+    """(hits, second hang guards)."""
+    files = list(tree(root))
+    rust, whole = rust_files(root, files)
 
     hits, guards = [], collections.defaultdict(list)
     for rel in files:

@@ -17,6 +17,13 @@ use rustic_core::{
 
 use crate::guard::HANG_GUARD;
 
+/// From here on this process makes no cache for a repository it opens: rustic keeps one in the user's cache directory
+/// (on a Mac `~/Library/Caches/rustic`), which is the person's who runs the tests and not theirs to write in.
+/// [`make_repository`] and [`Sshd::start`] do it already; a test that opens a repository some other way calls this first.
+pub fn without_a_cache() {
+    crate::rustic::without_a_cache();
+}
+
 /// Initialise a new repository at `repo` (a directory that does not exist yet
 /// or is empty) with `password`, and store one snapshot of `source` in it.
 ///
@@ -25,7 +32,8 @@ use crate::guard::HANG_GUARD;
 pub fn make_repository(repo: &Path, password: &str, source: &Path) {
     let backends =
         BackendOptions::default().repository(repo.to_str().expect("utf-8 path")).to_backends().expect("backend");
-    let repository = Repository::new(&RepositoryOptions::default(), &backends)
+    without_a_cache();
+    let repository = Repository::new(&RepositoryOptions::default().no_cache(true), &backends)
         .expect("repository")
         .init(&Credentials::password(password), &KeyOptions::default(), &ConfigOptions::default())
         .expect("init")
@@ -72,6 +80,8 @@ impl Sshd {
             .into_iter()
             .find(|p| Path::new(p).exists())
             .ok_or_else(|| "no sshd found".to_owned())?;
+        // the engine that a test opens through this server makes no cache in the person's cache directory
+        without_a_cache();
         let at = |name: &str| dir.join(name);
         for key in ["host_key", "user_key"] {
             let made = Command::new("ssh-keygen")

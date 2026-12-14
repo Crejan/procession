@@ -15,6 +15,10 @@ HAND=$(cd "$HERE/.." && pwd -P) || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/helper-run-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
 trap 'pkill -9 -f "$T/" 2> /dev/null; rm -rf "${T:?}"' EXIT
+# The person's home is nothing the script under test or the test's own git may read: they get one of the test's.
+mkdir "$T/home" || exit 2
+HOME=$T/home
+export HOME
 
 FAILS=0
 ok() { printf 'ok: %s\n' "$1"; }

@@ -11,7 +11,7 @@
 #                                          Linux, p-robe's run against the real broker. On a Mac the hand session at a
 #                                          release candidate runs it, last and with nobody (ci/hand-test/session.sh,
 #                                          which reads the line each step prints here)
-#   sh ci/sweep/sweep.sh --since <commit>  the landing check: the step waits, whatever changed, the format check and a
+#   sh ci/sweep/sweep.sh --since <commit>  the landing check: the steps waits and state, whatever changed, the format check and a
 #                                          workspace build, then tests, clippy
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
@@ -34,6 +34,13 @@
 # The step waits is ci/sweep/waits.py: every real-time wait in test code and test scripts is the hang guard or is named in
 # ci/sweep/waits.list (doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md). It reads files only (python3, a few
 # seconds). The script's head says what it cannot see.
+#
+# The step state is ci/sweep/state.py: where a test, run on a person's Mac by step 3 of ci/package/release.sh, can reach the
+# person's own state (a place the product fixes, a program of the system, a daemon, a kill by name, a program of the
+# workspace started without the options that name its state, git's configuration of the account) and is not named in
+# ci/sweep/state.list with its reason (doc/mac-tests-and-the-persons-state.md). It reads files only. The script's head says
+# what it cannot see. Whatever a test does, the sweep gives git no configuration of the account (GIT_CONFIG_GLOBAL=/dev/null,
+# GIT_CONFIG_NOSYSTEM=1, below), and the step fails where that is gone.
 #
 # The step probe-broker (p-robe's tests/stage2_broker.rs; Linux only; with --since where p-robe changed) runs the real
 # `page`, `pledge serve` and `pact` against probe's service over TCP and TLS: an approved and a declined call, and a
@@ -59,6 +66,7 @@
 #   ci-linux-tests       ci/linux/tests/run-tests.sh, where a file under ci/linux or ci/package changed.
 #   sweep-tests          ci/sweep/tests/mac-apps-test.sh, where a file under ci/sweep changed.
 #   sweep-waits-test     ci/sweep/tests/waits-test.sh, where a file under ci/sweep changed: the step waits' own script.
+#   sweep-state-test     ci/sweep/tests/state-test.sh, where a file under ci/sweep changed: the step state's own script.
 #   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
 #                        changed crate, with the real cargo on a small workspace of its own.
 #   clock-test           ci/package/tests/clock-test.sh, where a file under ci/package changed: the check the step clock
@@ -120,11 +128,15 @@
 # port. A missing `restic` fails the step on Linux, and on a Mac, where none is installed with the system, the step says
 # SKIPPED; a missing `sshd` fails it on Linux, and the step's log says why. On a Mac the
 # SFTP tests that cannot start an `sshd` say SKIPPED and pass. p-ledge's login test, in the step test, needs the same
-# `sshd`, `ssh`, `ssh-keygen`, a local TCP port and $USER: on Linux it fails without an `sshd`, on a Mac it says SKIPPED.
+# `sshd`, `ssh`, `ssh-keygen`, a local TCP port and $USER: on Linux it fails without an `sshd`; on a Mac it is not run and says SKIPPED (an `sshd` there would run as the person).
 #
 # The tests run once, under umask 022. ci/linux runs them under 022 (with --full also 002 and 077), and runs the p-act guard
 # (serde_json's preserve_order for the whole build, with pact-tls and toml), which no build here can share.
 cd "$(dirname "$0")/../.." || exit 2
+# Nothing of the account's git reaches a test: no global or system configuration (hooks, templates, signing, a name), so
+# that a repository a test makes asks nobody and runs nobody's script. A test that needs a name sets it itself.
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
 # In the order they run: the quick ones that others need or that fail early first.
 test_steps="holder-tests test reserve-engine mac-apps package-mac-tests release-script-test package-scripts-tests clock-test
 ci-linux-tests sweep-tests flow-tests"
@@ -338,6 +350,7 @@ sweep_tests() {
   run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh
   run sweep-features-test '^(FAIL|STOP)' sh ci/sweep/tests/features-test.sh
   run sweep-waits-test '^(FAIL|STOP)' sh ci/sweep/tests/waits-test.sh
+  run sweep-state-test '^(FAIL|STOP)' sh ci/sweep/tests/state-test.sh
 }
 clock_test() { run clock-test '^(FAIL|STOP)' sh ci/package/tests/clock-test.sh; }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
@@ -436,6 +449,7 @@ crate_features() {
 # The whole workspace, in both forms. The formatter is the one of the cargo that builds and tests here.
 format_check() { run fmt '^Diff in' cargo fmt --all --check; }
 waits_check() { run waits '^(FAIL|red|green)' python3 ci/sweep/waits.py; }
+state_check() { run state '^(FAIL|red|green)' python3 ci/sweep/state.py; }
 clock_check() { run clock '^(FAIL|STOP|error)' sh ci/package/package.sh --check-clock --offline; }
 
 if [ -n "$step" ]; then
@@ -456,6 +470,7 @@ if [ -n "$step" ]; then
 elif [ -z "$since" ]; then
   format_check
   waits_check
+  state_check
   run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"
   clock_check
   run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features "$round_features"
@@ -521,6 +536,7 @@ else
   done
   echo "changed crates:${changed:- none}"
   waits_check
+  state_check
   [ -z "$docs" ] || echo "docs and other files:$docs"
   [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the changed crates and the shell tests of the changed paths only"
   if [ -z "$changed" ] && [ -z "$infra" ]; then
