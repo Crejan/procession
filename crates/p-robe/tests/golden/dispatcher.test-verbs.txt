@@ -87,6 +87,9 @@ $ probe --call 3f2b6c1e-8a57-4d0e-9b1a-5c2e7d9f0a11 --call 3f2b6c1e-8a57-4d0e-9b
 $ probe sys kit --within open,none,none,text -> exit 64   (a flag after the noun)
   stderr: probe: refused: argument starts with -; options are key=value --within
   audit: event=refused reason='argument starts with -; options are key=value --within' identity=jan from=- cmd='sys kit --within open,none,none,text'
+$ probe sys kit, outside sudo and not root, only the audit sink in a file -> exit 64   (a verb outside sudo)
+  stderr: probe: refused: no entrance: not running as root
+  audit: event=refused reason='no entrance: not running as root' identity=jan from=- cmd='sys kit'
 $ probe sys kit, the identity's lock held by another -> exit 75
   stderr: probe: busy (identity-busy): another call is running
   audit: event=busy reason=identity-busy identity=jan from=- cmd='sys kit'

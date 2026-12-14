@@ -50,6 +50,13 @@ fn probe(args: &[&str], sandbox: Option<&Path>) -> Output {
     command.output().unwrap()
 }
 
+/// The program with only its audit lines put into `file` (`PROBE_TEST_AUDIT`, test-verbs): not the sandbox, so the check
+/// that the process is root stays.
+#[cfg(feature = "test-verbs")]
+fn probe_audit_to(args: &[&str], file: &Path) -> Output {
+    Command::new(PROBE).args(args).env_clear().env("SUDO_USER", "jan").env("PROBE_TEST_AUDIT", file).output().unwrap()
+}
+
 // ---- constants that are forms ---------------------------------------------------------------------------------------
 
 #[test]
@@ -224,9 +231,10 @@ fn run_line(out: &mut String, label: &str, args: &[&str], sandbox: Option<&Path>
 #[test]
 fn golden_exit_codes_and_messages_of_the_commands() {
     let mut out = String::new();
-    // Not through sudo, not root: every form of a verb is refused at the entrance (64), in either build.
+    // No verb is run here: a verb outside sudo is refused at the entrance (64) by a call that writes its refusal to the
+    // audit sink, which in a build without test-verbs is the system log. That case is a test of the next section: in
+    // the test-verbs golden with the sink in a file, and in process, for both builds.
     run_line(&mut out, "no arguments: the usage", &[], None);
-    run_line(&mut out, "a verb outside sudo", &["sys", "kit"], None);
     run_line(&mut out, "the usage of serve", &["serve", "--bogus"], None);
     run_line(
         &mut out,
@@ -264,6 +272,29 @@ fn golden_exit_codes_and_messages_of_the_commands() {
         + "\n";
     check("exit-codes.txt", &masked);
     check_catalogue();
+}
+
+/// A verb outside sudo (not root), as the binary meets it: refused at the entrance, exit 64, one line on stderr, one
+/// `event=refused` line in the audit sink. In process, so that the sink is a file in either build: the binary writes
+/// to the system log unless the test-verbs build is told otherwise (the golden of the dispatcher, below, runs it so).
+#[test]
+fn a_verb_outside_sudo_is_refused_at_the_entrance_with_its_exit_code_and_message() {
+    use p_robe::audit::FileAudit;
+    use p_robe::dispatch::{Caller, Dispatcher, RC_REFUSED};
+    let dir = scratch::new("outside-sudo");
+    let audit = FileAudit(dir.join("audit.log"));
+    let dispatcher = Dispatcher::new(&audit, dir.join("locks"));
+    let caller = Caller { euid: 1000, sudo_user: Some("jan".into()), from: None };
+    let argv: Vec<std::ffi::OsString> = ["sys", "kit"].iter().map(Into::into).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let rc = dispatcher.run(&caller, &argv, &mut out, &mut err);
+    assert_eq!(rc, RC_REFUSED);
+    assert_eq!(rc, 64);
+    assert_eq!(text(&err), "probe: refused: no entrance: not running as root\n");
+    assert!(out.is_empty());
+    let written = std::fs::read_to_string(dir.join("audit.log")).unwrap();
+    assert_eq!(written.lines().count(), 1, "{written}");
+    assert!(written.starts_with("event=refused reason='no entrance: not running as root' identity=jan "), "{written}");
 }
 
 fn check_catalogue() {
@@ -373,6 +404,21 @@ fn golden_the_dispatcher_through_the_test_sandbox_exit_codes_audit_lines_and_rec
         for line in std::fs::read_to_string(dir.join("audit.log")).unwrap_or_default().lines() {
             let _ = writeln!(out, "  audit: {}", masked_audit(line));
         }
+    }
+    // Not through sudo, not root, and no sandbox (which would waive the check): the entrance refuses, and the one thing
+    // that moves is the audit sink, into a file, so that the refusal does not go to the system log of whoever runs the test.
+    let file = dir.join("outside.log");
+    let outside = probe_audit_to(&["sys", "kit"], &file);
+    let _ = writeln!(
+        out,
+        "$ probe sys kit, outside sudo and not root, only the audit sink in a file -> exit {}   (a verb outside sudo)",
+        outside.status.code().unwrap_or(-1)
+    );
+    for line in text(&outside.stderr).lines() {
+        let _ = writeln!(out, "  stderr: {line}");
+    }
+    for line in std::fs::read_to_string(&file).unwrap_or_default().lines() {
+        let _ = writeln!(out, "  audit: {}", masked_audit(line));
     }
     // The identity is busy: another call holds its lock (75), and the waiting form that cannot wait (the lock held past its wait).
     let held = p_robe::lock::take(&dir.join("locks"), "jan").unwrap();

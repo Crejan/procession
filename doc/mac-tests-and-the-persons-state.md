@@ -35,7 +35,8 @@ the way `ci/sweep/waits.py` finds them:
 - a call that gives a place the product fixes or takes from the person's account (`Paths::resolve(None, ..)`,
   `Targets::of_this_system`, the user database, `HOME`);
 - a program of the system that acts on the person's account, started by name or by path (`security`, `codesign`,
-  `launchctl`, `sudo`, ...), and a daemon of the system started as the person (`sshd`);
+  `launchctl`, `sudo`, `logger`, ...), a call of the product's writer of the system log (`Syslog::new(`), and a daemon of
+  the system started as the person (`sshd`);
 - `pkill` or `killall` with a name and no variable;
 - a program of the workspace started without the options that tell it where its state is;
 - a Swift test that calls the keychain;
@@ -50,5 +51,23 @@ another file does, a stand-in that is missing, the person's tool caches, the net
 ## What stays open by nature
 
 Whether a Mac asks the person for a firewall or a privacy prompt for a program the test starts, and what a tool of the
-system writes to a log of the system (`/usr/bin/logger` for a refusal of `probe`), cannot be read from a test. They are
-found by reading the product, and by the Mac's own run of step 3.
+system writes to a log of the system, cannot be read from a test. They are found by reading the product, and by the Mac's
+own run of step 3.
+
+One route to the system log is held, and by a count, not by reading. `probe` writes a line to the system log
+(`/usr/bin/logger`, tag `probe`, with the login of `SUDO_USER`) for every call of its dispatcher, a refusal at the entrance
+included, and a line from a test is a false entry in the audit trail of whoever runs it. So no test starts `probe` in a way
+that reaches the system log:
+
+- a call of a verb carries `PROBE_TEST_SANDBOX` (a build with `test-verbs`: the audit lines, the locks and the root check
+  move into a directory of the test), or `PROBE_TEST_AUDIT=<file>` (the same build: only the audit lines move into the file;
+  the root check stays, so only a refusal at the entrance can be had with it);
+- the build a workspace round runs, which has no `test-verbs`, is never run for a verb: what it must not know is checked in
+  its bytes (`a_release_probe_knows_no_test_hook` in `crates/p-robe/tests/cli.rs`: no `PROBE_TEST_`), and a refusal outside sudo
+  is pinned in process, with the audit sink a file (`a_verb_outside_sudo_is_refused_at_the_entrance_with_its_exit_code_and_message`);
+- the step `probe-syslog` of the sweep (`ci/sweep/probe-syslog.sh`; Linux; `no_test_of_probe_writes_to_the_system_log`) runs
+  p-robe's tests in both builds with a stand-in that counts its calls over `/usr/bin/logger` in a mount namespace of its
+  own, and fails on one call. It cannot run the tests that start pledge or check that the system's directories are root's
+  (a namespace without root shows them as nobody's); the script says which. What only a Mac shows is its own `logger` and
+  its log: step 3 there runs the workspace round, which holds the byte check and the in-process test, and the Mac's
+  `/usr/bin/logger` is the path the product starts.

@@ -24,8 +24,10 @@ examples/, `#[cfg(test)]` items; shell and Python: files under tests/ or hand-te
                  names /usr/local; what a program does with such a name is not in the text.)
   system-tool    a program of the system that acts on the person's account, started by name or by its absolute path:
                  security, codesign, launchctl, osascript, open, pbcopy, pbpaste, defaults, tmutil, sudo, spctl, installer,
-                 pkgutil, hdiutil, scutil, systemsetup, networksetup. Shell tests have them as stand-ins first on PATH, so a
-                 line that puts one there (a stand-in's own name) is not a start; an absolute path is.
+                 pkgutil, hdiutil, scutil, systemsetup, networksetup, logger (a line in the system log, which carries
+                 the person's login), and in Rust a call of `Syslog::new(` (the product's writer of that log). Shell
+                 tests have them as stand-ins first on PATH, so a line that puts one there (a stand-in's own name) is not
+                 a start; an absolute path is.
   daemon         a server of the system started as the person (sshd).
   kill-by-name   `pkill` or `killall` with no variable in the line: a name that any program of the person may carry.
   binary-state   a test file that starts one of the workspace's own programs (CARGO_BIN_EXE_<name>) and does not name the
@@ -40,8 +42,11 @@ account.
 WHAT THIS CANNOT SEE, and the list does not cover:
   - what a program does with its own defaults: a test that names `--state-dir` and not another option of the same program
     that has a default place (the table says which options it asks for, no more); a program that reads a file by an
-    absolute path of its own (the product's /etc files, /usr/bin/ssh-keygen, /usr/bin/logger, which writes a line to the
-    system log): those are read in the product, not here;
+    absolute path of its own (the product's /etc files, /usr/bin/ssh-keygen): those are read in the product, not here;
+  - which of a program's calls reach the system log: a test file that starts `probe` is held to the options it names
+    (PROBE_TEST_SANDBOX, env_clear), and a call of it for a verb with neither the sandbox nor PROBE_TEST_AUDIT writes
+    a refusal to the system log by /usr/bin/logger, which this reads nowhere. That route is held by the step
+    probe-syslog of ci/sweep/sweep.sh (ci/sweep/probe-syslog.sh), which counts the calls of logger a run of p-robe's tests makes;
   - what a test reaches through a helper in another file, a shared module or a library of another crate: a helper is seen
     where it is written, and its callers are not;
   - a place put together at run time (a path built from pieces, a program name in a variable), and a system tool started
@@ -88,12 +93,14 @@ BINARY_STATE = {
 # no `$HOME/...` of its: the places are then the test's.
 HOME_OF_ITS_OWN = re.compile(r"(?m)^[^#\n]*\bHOME=(?!\$\{?HOME\b)[^\s]")
 TOOLS = ("security|codesign|launchctl|osascript|open|pbcopy|pbpaste|defaults|tmutil|sudo|spctl|installer|pkgutil|hdiutil|"
-         "scutil|systemsetup|networksetup")
+         "scutil|systemsetup|networksetup|logger")
 
 RUST_CODE = (
     ("fixed-place", re.compile(
         r"\bPaths::resolve\s*\(\s*None\b|\b(?:Targets::of_this_system|state_of_this_system|LibXpc|MacOwner|SystemKnobs)\b|"
         r"\b(?:Env|Machine|SnapshotMachine)::system\s*\(|\b(?:confstr|getpwuid\w*|getpwnam\w*|home_dir)\s*\(|\bdirs::\w+")),
+    # The product's writer of the system log: it starts /usr/bin/logger by absolute path (p-act's audit module).
+    ("system-tool", re.compile(r"\bSyslog::new\s*\(")),
 )
 RUST_TEXT = (
     ("fixed-place", re.compile(r"\benv::var(?:_os)?\s*\(\s*\"(?:HOME|SSH_AUTH_SOCK|XDG_[A-Z_]+)\"")),

@@ -1,6 +1,7 @@
 # Where a test of step 3 can reach the person's own state and the reason it does not, or does harmlessly. Five fields with a
 # tab between them: path, function, kind, line, reason. ci/sweep/state.py holds every place against this list
 # (doc/mac-tests-and-the-persons-state.md); `owed` takes a whole file (function and line `*`) and fails a candidate.
+crates/p-act/src/service/audit.rs	syslog_is_written_with_tag_and_priority_and_the_line_after_two_dashes	system-tool	Syslog::new("probe", "auth.info").argv("event=start"),	builds the writer and asks it for the command line it would run (argv), which is a string; nothing is started, so logger is not called
 crates/p-age/tests/outputs.rs	the_verbs_say_nothing_raw_about_what_the_operator_typed	binary-state	let out = tokio::task::spawn_blocking(|| output(std::process::Command::new(env!("CARGO_BIN_EXE_page")).arg(NASTY)))	an unknown verb: page ends at its argument check, before it reads a configuration or a socket
 crates/p-ledge/tests/real_programs.rs	ssh_logs_in_through_pledge_to_a_local_sshd_or_is_skipped	daemon	let sshd = ["/usr/sbin/sshd", "/usr/bin/sshd"].into_iter().find(|p| Path::new(p).exists());	Linux's: the test returns at its start on a Mac, where sshd would run as the person, through their shell and startup files
 crates/p-reserve/src/site_tests.rs	machine	fixed-place	let mut machine = Machine::system();	opens the Full Disk Access probe (a system file) read-only and closes it unread, then access is None; the helper connects lazily and no test takes a snapshot

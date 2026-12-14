@@ -1,7 +1,8 @@
 //! The `probe` binary, end to end, in a build with `--features test-verbs`
-//! (the test hook that moves the audit and the locks into a directory of the
-//! test's own exists only there). Without the feature the tests that need it
-//! are not compiled; the last one checks what a production build does.
+//! (the test hooks that move the audit and the locks into a directory of the
+//! test's own exist only there). Without the feature the tests that need them
+//! are not compiled; `a_release_probe_knows_no_test_hook` checks what a build
+//! without it carries.
 
 mod scratch;
 
@@ -10,6 +11,7 @@ use std::process::{Command, Output};
 
 const PROBE: &str = env!("CARGO_BIN_EXE_probe");
 
+#[cfg(feature = "test-verbs")]
 fn sandbox(name: &str) -> scratch::Scratch {
     let dir = scratch::new(&format!("cli-{name}"));
     std::fs::create_dir_all(dir.join("locks")).unwrap();
@@ -109,18 +111,29 @@ fn setup_if_due_is_a_no_op_while_the_certificate_is_fresh_and_by_hand_it_renews_
     assert_eq!(probe(&["setup", "--if-due", "--bogus"], None).status.code(), Some(64));
 }
 
+/// Whether a program's bytes carry the name of a test hook: every one of them starts `PROBE_TEST_`.
+fn names_a_test_hook(bytes: &[u8]) -> bool {
+    const PREFIX: &[u8] = b"PROBE_TEST_";
+    bytes.windows(PREFIX.len()).any(|window| window == PREFIX)
+}
+
+/// The built file is read, not run: a run of a build that has no hook would write a refusal to the system log of whoever
+/// runs the test, and would show less (that one hook did not take) than the bytes do (the build knows none).
 #[test]
-fn a_production_build_does_not_know_the_test_hook() {
+fn a_release_probe_knows_no_test_hook() {
     if cfg!(feature = "test-verbs") {
         return;
     }
-    // Not root, so the entrance refuses, whatever PROBE_TEST_SANDBOX says.
-    let dir = sandbox("prod");
-    let out = probe(&["sys", "kit"], Some(&dir));
-    if text(&Command::new("id").arg("-u").output().unwrap().stdout).trim() != "0" {
-        assert!(matches!(out.status.code(), Some(3 | 64)), "{:?}", out.status);
-        assert!(text(&out.stdout).is_empty());
-    }
+    let bytes = std::fs::read(PROBE).unwrap();
+    assert!(!names_a_test_hook(&bytes), "{PROBE} carries the name of a test hook, in a build without test-verbs");
+}
+
+/// The byte check above sees what it is for: the build with `test-verbs` carries the names, and the same function says so.
+#[cfg(feature = "test-verbs")]
+#[test]
+fn the_byte_check_finds_the_hooks_of_a_test_build() {
+    let bytes = std::fs::read(PROBE).unwrap();
+    assert!(names_a_test_hook(&bytes));
 }
 
 #[cfg(feature = "test-verbs")]

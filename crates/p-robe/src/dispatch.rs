@@ -47,10 +47,10 @@ pub fn until_too_far(until: i64, now: i64) -> bool {
 /// How long a call that came through the service (`--call`) waits for the identity's lock.
 pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The directory a test build is pointed at by `PROBE_TEST_SANDBOX`, if it may be: **never for a
-/// process that is root**, which is what a call through sudo is. So even a sudo rule that kept the
-/// variable (`env_keep`, `SETENV`) could not move the audit sink or the lock directory of a dispatcher
-/// that runs as root. (Tests of the test build run as an ordinary user.)
+/// The path a test build is pointed at by `PROBE_TEST_SANDBOX` (a directory) or `PROBE_TEST_AUDIT` (a
+/// file), if it may be: **never for a process that is root**, which is what a call through sudo is. So
+/// even a sudo rule that kept a variable (`env_keep`, `SETENV`) could not move the audit sink or the lock
+/// directory of a dispatcher that runs as root. (Tests of the test build run as an ordinary user.)
 #[cfg(feature = "test-verbs")]
 #[must_use]
 pub fn test_sandbox(variable: Option<OsString>, euid: u32) -> Option<PathBuf> {
@@ -1143,14 +1143,17 @@ mod tests {
             }
         }
         found.sort();
-        // SUDO_USER and SSH_CONNECTION (main.rs and the log only), PROBE_TEST_SANDBOX (main.rs, test build, never as root),
-        // and CARGO_PKG_VERSION / CARGO_MANIFEST_DIR at compile time. Nothing chooses an audit sink or a lock directory.
+        // SUDO_USER and SSH_CONNECTION (main.rs and the log only), PROBE_TEST_SANDBOX, PROBE_TEST_AUDIT and PROBE_TEST_PROVER
+        // (main.rs, test build, never as root), and CARGO_PKG_VERSION / CARGO_MANIFEST_DIR at compile time. In a build
+        // without test-verbs nothing chooses an audit sink or a lock directory; in a test build, run as an ordinary user,
+        // PROBE_TEST_SANDBOX does, and PROBE_TEST_AUDIT chooses the audit sink only.
         for line in &found {
             let ok = [
                 "CARGO_PKG_VERSION",
                 "SUDO_USER",
                 "SSH_CONNECTION",
                 "PROBE_TEST_SANDBOX",
+                "PROBE_TEST_AUDIT",
                 "PROBE_TEST_PROVER",
                 "PROBE_BUILT_FROM",
                 "CARGO_MANIFEST_DIR",

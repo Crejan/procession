@@ -12,6 +12,10 @@ TAB=$(printf '\t')
 # The planted words are put together here, so that the check does not find them in this file.
 SEC=sec
 SEC=${SEC}urity
+LOG=log
+LOG=${LOG}ger
+SYSLOG=Sys
+SYSLOG=${SYSLOG}log::new
 KILL=pk
 KILL=${KILL}ill
 SSHD=ss
@@ -81,6 +85,16 @@ judge 1 "FAIL unlisted place (daemon) crates/c/tests/t.rs:3 in t:"
 script "/usr/bin/$SEC find-identity -v"
 judge 1 "FAIL unlisted place (system-tool) ci/x/tests/a-test.sh:2"
 script "\$T/bin/$SEC find-identity -v"
+judge 0 "green: 0 places"
+
+name=a_line_written_to_the_system_log_is_refused
+rust "std::process::Command::new(\"/usr/bin/$LOG\").arg(\"a line\").status();"
+judge 1 "FAIL unlisted place (system-tool) crates/c/tests/t.rs:3 in t:"
+rust "let sink = $SYSLOG(\"probe\", \"auth.info\");"
+judge 1 "FAIL unlisted place (system-tool) crates/c/tests/t.rs:3 in t:"
+script "/usr/bin/$LOG -t x line"
+judge 1 "FAIL unlisted place (system-tool) ci/x/tests/a-test.sh:2"
+script "\$T/bin/$LOG -t x line"
 judge 0 "green: 0 places"
 
 name=a_kill_by_a_name_is_refused_and_a_kill_by_this_runs_directory_is_not

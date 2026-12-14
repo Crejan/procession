@@ -5,9 +5,6 @@ $ probe  -> exit 64
   stderr:        probe catalog [--format json]       every verb with its rating and whether it can run here
   stderr:        probe serve [--config <file>]       the service for agents (HTTP, one request per connection)
   stderr:        probe setup [--if-due] [--host-key <file>]   the service's key and its certificate: first run and renewal (--if-due: only when due, as the timer runs it)
-$ probe sys kit -> exit 64
-  (a verb outside sudo)
-  stderr: probe: refused: no entrance: not running as root
 $ probe serve --bogus -> exit 64
   (the usage of serve)
   stderr: usage: probe serve [--config <file>]

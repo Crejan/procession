@@ -9,7 +9,8 @@
 #                                          clippy and the clippy sets below, the Linux check, the release's test part
 #                                          on an overlay root as a fresh account (overlay-run), ci/linux's tests, the
 #                                          tests of the Mac package's scripts, every flow test of a hand script and, on
-#                                          Linux, p-robe's run against the real broker. On a Mac the hand session at a
+#                                          Linux, p-robe's run against the real broker and its count of the calls
+#                                          of logger. On a Mac the hand session at a
 #                                          release candidate runs it, last and with nobody (ci/hand-test/session.sh,
 #                                          which reads the line each step prints here)
 #   sh ci/sweep/sweep.sh --since <commit>  the landing check: the steps waits, state and shell-settings, whatever changed, the format check and a
@@ -54,6 +55,11 @@
 # test round leaves off: with it the round would not test the table a release has. It runs last, since it builds `pledge`
 # and `pact` again for itself. It fails where no TCP port can be bound. Elsewhere than on Linux it does not run and says
 # nothing: it shows nothing of a Mac and has not run on one.
+#
+# The step probe-syslog (ci/sweep/probe-syslog.sh; Linux only; with --since where p-robe, p-act or ci/sweep changed) runs p-robe's
+# tests, in the build a workspace round has and in the one with test-verbs, in a mount namespace in which /usr/bin/logger is a
+# stand-in that counts its calls, and fails on one: no test of p-robe writes to the system log of whoever runs it. The script's
+# head says which tests the namespace cannot run. Elsewhere than on Linux it says SKIPPED.
 #
 # With --since, the tests and clippy of a changed crate get the features the workspace test round gives that crate, also
 # those only another crate turns on: built alone it would leave out the tests behind them. The step features asks cargo
@@ -340,6 +346,8 @@ apps_run() {
   )
 }
 
+probe_syslog() { run probe-syslog '^probe-syslog' sh ci/sweep/probe-syslog.sh; }
+
 probe_broker() {
   [ "$(uname -s)" = Linux ] || return 0
   run probe-broker "$tests" env $strict PACT_REQUIRE_TCP=1 cargo test -p p-robe --offline --no-fail-fast \
@@ -499,6 +507,7 @@ elif [ -z "$since" ]; then
   package_mac_tests
   flow_tests ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh
   probe_broker
+  probe_syslog
 else
   git rev-parse --verify --quiet "$since^{commit}" > /dev/null || { echo "--since: $since is not a commit"; exit 2; }
   changed=
@@ -589,6 +598,10 @@ else
     flow_tests $flows
     [ -z "$apps" ] || apps_checks
     case "$changed " in *" p-robe "*) probe_broker ;; esac
+    syslog_due=
+    case "$changed " in *" p-robe "*|*" p-act "*) syslog_due=1 ;; esac
+    [ -z "$sweep_ci" ] || syslog_due=1
+    [ -z "$syslog_due" ] || probe_syslog
     [ -z "$docs" ] || run docslint '' docslint check
   fi
 fi
