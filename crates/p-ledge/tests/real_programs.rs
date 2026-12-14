@@ -194,6 +194,22 @@ fn ssh_add_lists_nothing_then_the_key_pledge_made() {
     assert_eq!(text(&full).trim(), public.trim());
 }
 
+/// What pledge names the program that asks, when the program is the system's `ssh-keygen`.
+///
+/// On Linux it is the connecting process, `ssh-keygen`. On a Mac `ssh-keygen` is Apple's own code, which pledge never
+/// names (a decision about it would be a decision about everything of Apple's that can start it): it names the first
+/// program above it that is not Apple's, which here is the one that started it, this test's own binary, signed ad hoc by
+/// the linker.
+fn assert_named_by_pledge(program: &str, shown: &str) {
+    if cfg!(target_os = "macos") {
+        let me = std::env::current_exe().expect("this test's program");
+        let name = me.file_name().and_then(|n| n.to_str()).expect("a name");
+        assert!(program.starts_with("adhoc:") && program.ends_with(&format!("/{name}")), "{shown}");
+    } else {
+        assert!(program.ends_with("/ssh-keygen"), "{shown}");
+    }
+}
+
 #[test]
 fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_verifies() {
     let mut server = Server::start("sshsig", None);
@@ -204,13 +220,14 @@ fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_
     let data = server._dir.join("data.txt");
     fs::write(&data, "signed by pledge\n").expect("write");
 
-    let mut keygen = server.with_agent("ssh-keygen");
+    // The system's own, at the path pledge itself signs with, whatever else a PATH holds.
+    let mut keygen = server.with_agent(p_act::keygen::KEYGEN_PATH);
     keygen.args(["-Y", "sign", "-n", "git", "-U", "-f"]).arg(&key_file).arg(&data);
     let child = spawn(keygen.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
     // An unknown program: pledge asks about it first, then for the presence check.
     let program_line = server.wait_for("program:");
     let program = program_line.rsplit("program: ").next().expect("program").trim().to_owned();
-    assert!(program.ends_with("ssh-keygen"), "{program_line}");
+    assert_named_by_pledge(&program, &program_line);
     server.answer(&format!("g\n{program}\ny\n"));
     let output = finish("ssh-keygen signing through pledge", child);
     assert!(output.status.success(), "{}", text(&output));
@@ -231,13 +248,19 @@ fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_
     // The same program is admitted now: only the presence check.
     server.answer("y\n");
     fs::write(&data, "second\n").expect("write");
-    let again =
-        run(server.with_agent("ssh-keygen").args(["-Y", "sign", "-n", "file", "-U", "-f"]).arg(&key_file).arg(&data));
+    let again = run(server
+        .with_agent(p_act::keygen::KEYGEN_PATH)
+        .args(["-Y", "sign", "-n", "file", "-U", "-f"])
+        .arg(&key_file)
+        .arg(&data));
     assert!(again.status.success(), "{}", text(&again));
     // Declined: no signature.
     server.answer("n\n");
-    let declined =
-        run(server.with_agent("ssh-keygen").args(["-Y", "sign", "-n", "git", "-U", "-f"]).arg(&key_file).arg(&data));
+    let declined = run(server
+        .with_agent(p_act::keygen::KEYGEN_PATH)
+        .args(["-Y", "sign", "-n", "git", "-U", "-f"])
+        .arg(&key_file)
+        .arg(&data));
     assert!(!declined.status.success(), "{}", text(&declined));
 
     let history = server.history();

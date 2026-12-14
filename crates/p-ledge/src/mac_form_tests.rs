@@ -132,9 +132,13 @@ fn two_holders_each_give_only_the_keys_of_their_own_protection() {
     assert_eq!(listed.len(), 2);
 }
 
+/// The config `serve::run` hands to `choose`, with the socket directory as `run` has made it by then: a holder is
+/// started in a directory below it, and `choose` does not make it.
 fn serve_config(dir: &TestDir, dialogs: Arc<dyn Dialogs>, program_owner: Owner) -> serve::Config {
+    let paths = Paths { state: dir.path().join("state"), sockets: dir.path().join("run") };
+    crate::paths::ensure_socket_dir(&paths.sockets, false).expect("the socket directory");
     serve::Config {
-        paths: Paths { state: dir.path().join("state"), sockets: dir.path().join("run") },
+        paths,
         holder_program: PathBuf::from("/nonexistent/pledge"),
         known_hosts: Vec::new(),
         dialogs,
@@ -155,7 +159,6 @@ fn a_form_that_is_named_and_cannot_be_started_is_refused_and_keys_in_files_never
     std::fs::copy("/usr/bin/true", &own).expect("copy");
     std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let silent = Path::new("/usr/bin/true");
-    crate::paths::ensure_private_dir(&dir.path().join("run")).expect("the socket directory");
     let mut cases = vec![
         ("there is no such program", naming(Path::new("/nonexistent/pledge-key-holder"), None), "cannot be found"),
         ("it speaks no protocol", naming(silent, None), "speaks no version"),

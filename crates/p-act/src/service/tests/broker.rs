@@ -614,8 +614,11 @@ fn cancel_on_a_live_connection_is_sent_and_the_connection_closed() {
     assert_eq!(rig.broker.count_soon("cancel", 1), 1);
 }
 
-/// A wire that counts its writes that failed: the proof that a test reached the state it is about.
-struct Counted(UnixStream, Arc<std::sync::atomic::AtomicUsize>);
+/// A wire whose writes fail from the moment the broker has closed, and that counts those: the proof that a test reached
+/// the state it is about. The failure is set up here and not left to the socket: whether a write to a peer that has just
+/// closed fails at once, or only after the peer's descriptor is gone, is the platform's (Linux fails it at once, a Mac
+/// takes the write), so a test that waited for the kernel's refusal passed on Linux and not on a Mac.
+struct Counted(UnixStream, Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicBool>);
 
 impl Read for Counted {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -625,7 +628,9 @@ impl Read for Counted {
 
 impl Write for Counted {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.write(buf).inspect_err(|_| {
+        let result =
+            if self.2.load(Ordering::SeqCst) { Err(std::io::ErrorKind::BrokenPipe.into()) } else { self.0.write(buf) };
+        result.inspect_err(|_| {
             self.1.fetch_add(1, Ordering::SeqCst);
         })
     }
@@ -658,6 +663,9 @@ fn a_line_the_broker_sent_before_it_closed_is_acted_on_whatever_the_link_was_abo
         (2, Some("superseded"), "unavailable", "no-route:broker-error-superseded"),
     ] {
         let (closed, wait) = std::sync::mpsc::channel();
+        // Set by the broker's script once it has said its line and closed: from then on a write of the link fails.
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let said_and_closed = gone.clone();
         let rig = BrokerRig::new(|_| {
             move |conn: &mut Conn| {
                 // A second submit of the same bytes would find a broker that now says something else.
@@ -673,6 +681,7 @@ fn a_line_the_broker_sent_before_it_closed_is_acted_on_whatever_the_link_was_abo
                     None => say(conn, &raw(&submit.expect("a submit to refuse"), REFUSAL)),
                 }
                 conn.close();
+                said_and_closed.store(true, Ordering::SeqCst);
                 closed.send(()).unwrap();
             }
         });
@@ -689,7 +698,7 @@ fn a_line_the_broker_sent_before_it_closed_is_acted_on_whatever_the_link_was_abo
         let (socket, count) = (rig.broker.socket().to_path_buf(), failed.clone());
         let connector = Box::new(move || {
             UnixStream::connect(&socket)
-                .map(|s| Box::new(Counted(s, count.clone())) as Box<dyn crate::broker_tls::Wire>)
+                .map(|s| Box::new(Counted(s, count.clone(), gone.clone())) as Box<dyn crate::broker_tls::Wire>)
         });
         let Approver::Broker(settled) = rig.settings.approver() else { panic!("broker") };
         let link = BrokerLink::with_connector(settled, connector, times).unwrap().with_monotonic(clock);
