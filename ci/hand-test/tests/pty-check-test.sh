@@ -86,6 +86,9 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 exit 0
 CARGO
 chmod +x "$T/bin/cargo"
+# The record names the version of rustc: here it is the stand-in's, never the one of the machine's toolchain.
+printf '#!/bin/sh\necho "rustc 0.0 (stand-in)"\n' > "$T/bin/rustc"
+chmod +x "$T/bin/rustc"
 
 # go ARGS: runs the script's copy with the stand-in first on PATH, its own HOME and TMPDIR; its output in $T/out, status in RC.
 go() {
@@ -120,6 +123,7 @@ has "pass: says every step as expected" "$T/out" "every step as expected, or to 
 has "pass: the record is the last line" "$T/out" "pty-"
 same "pass: no state file stays" "$(ls "$T/home/procession-archives/hand-checks/" | grep -c state)" 0
 has "pass: the record has the cargo output" "$(record)" "test result: ok. 2 passed"
+has "pass: the record names the stand-in's rustc, not the machine's" "$(record)" "rustc: rustc 0.0 (stand-in)"
 
 echo "== a terminal test that is ignored"
 FAKE=skipped go --commit "$COMMIT" --stall "$HANG_GUARD"
