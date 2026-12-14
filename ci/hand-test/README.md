@@ -217,6 +217,35 @@ and of other checkouts: it matches processes and files by its own directory
 only, or by a stand-in of its own for `pgrep`, never by a name that another test
 or session could carry.
 
+### A setting before a function call
+
+In the `sh` of a Mac (bash 3.2 as `sh`, POSIX mode) a setting before a call of a
+shell function (`STUB_OPEN=1 go ...`) stays set after the call, so a switch
+written for one case of a test reaches every case after it. dash, bash 5 and
+mksh, which the guest has, drop it at the end of the call, so the guest never
+showed it (rc6, 2026-12-13: four flow tests red on a Mac, green in the guest).
+A setting before a program (`PATH=... sh run.sh`) is no such case, and neither
+is one inside `$( )` or `( )`, which end with it. The step `shell-settings` of
+the sweep (`ci/sweep/shell-settings.py`) refuses every script, the tests and the
+hand scripts too, that writes the first kind; its head says what it cannot see.
+Write `with NAME=value fn args` (`with() { ( export "$1"; shift; "$@" ); }`, a
+subshell), or hand the value to the function as an argument.
+
+The guest can show the fault itself: Debian's `ksh93u+m` and `zsh` run as `sh`
+keep such a setting as the Mac's shell does. The flow test `control-run-test.sh` of the
+rc6 candidate (`26eaa6b`) is green under dash and red under ksh93 with the
+failures the Mac showed. Taken from the signed archive into a scratch directory,
+never installed:
+
+    d=$(mktemp -d) && (cd "$d" && apt-get download ksh93u+m \
+      && dpkg-deb -x ksh93u+m_*.deb root) && ls "$d/root/usr/bin/ksh93"
+    # then, from the checkout, with TMPDIR a short directory of your own:
+    "$d/root/usr/bin/ksh93" crates/p-ledge/mac/hand-test/tests/control-run-test.sh
+
+What ksh93 does differently besides is not the Mac's: the exit status of a
+process that a signal ended is 256 plus the signal's number, so a test that waits
+for a child and compares `$?` with 143 fails under it whatever the script does.
+
 ## How a script asks the person
 
 A hand run costs a person's time and attention. A script checks itself whatever

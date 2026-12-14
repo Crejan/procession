@@ -195,6 +195,9 @@ same "step.sh ends the output with the result line, although the command's last 
 has "step.sh joins standard error to standard output" "$T/step.log" "to stderr"
 same "step.sh writes nothing to standard error itself" "$(wc -c < "$T/step.err" | tr -d ' ')" 0
 refuse "step.sh without a command is refused" step_sh demo
+# with NAME=VALUE COMMAND...: the setting holds for that command only. A setting written before a function stays set after the
+# call in the sh of a Mac (bash 3.2 as sh); in a subshell it ends with the command.
+with() { ( export "$1"; shift; "$@" ); }
 # step_clocked LOG COMMAND...: step.sh with the case's clock, its output through a pipe into LOG. It returns only once
 # every process that holds that pipe has ended, the command and what the command started among them.
 step_clocked() {
@@ -221,7 +224,7 @@ same "step.sh past its limit: the log says timeout" "$(timeout_line "$T/step-lat
 has "and why, in words" "$T/step-late.log" "timeout: the step ran past its limit of 1 s"
 kill "$(cat "$CLOCK/below")" 2>/dev/null
 new_clock deaf
-CI_STEP_GRACE=1 step_clocked "$T/step-deaf.log" --timeout 1 demo sh -c 'trap "" TERM; echo > "$CLOCK/tick"; exec cat "$CLOCK/never"'
+with CI_STEP_GRACE=1 step_clocked "$T/step-deaf.log" --timeout 1 demo sh -c 'trap "" TERM; echo > "$CLOCK/tick"; exec cat "$CLOCK/never"'
 same "step.sh: a command that ignores TERM ends after the grace" "$?" 0
 same "step.sh: a command that ignores TERM gets KILL" "$(result_rc "$T/step-deaf.log" demo)" 124
 check "step.sh --stop with no step running" step_sh --stop

@@ -3,7 +3,8 @@
 # TMPDIR: a new directory /tmp/sweep.*, named at the start), exit 1 if any step failed.
 #
 #   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, the check
-#                                          of how tests wait (the step waits), one test
+#                                          of how tests wait (the step waits), the check of what a script sets before a
+#                                          function call (the step shell-settings), one test
 #                                          round over the workspace, the p-reserve engine tests, the checks of mac/apps,
 #                                          clippy and the clippy sets below, the Linux check, the release's test part
 #                                          on an overlay root as a fresh account (overlay-run), ci/linux's tests, the
@@ -11,7 +12,7 @@
 #                                          Linux, p-robe's run against the real broker. On a Mac the hand session at a
 #                                          release candidate runs it, last and with nobody (ci/hand-test/session.sh,
 #                                          which reads the line each step prints here)
-#   sh ci/sweep/sweep.sh --since <commit>  the landing check: the steps waits and state, whatever changed, the format check and a
+#   sh ci/sweep/sweep.sh --since <commit>  the landing check: the steps waits, state and shell-settings, whatever changed, the format check and a
 #                                          workspace build, then tests, clippy
 #                                          and the Linux check of the crates whose files changed since <commit> only, and
 #                                          the shell tests and the checks of mac/apps below by the paths that changed;
@@ -41,6 +42,11 @@
 # ci/sweep/state.list with its reason (doc/mac-tests-and-the-persons-state.md). It reads files only. The script's head says
 # what it cannot see. Whatever a test does, the sweep gives git no configuration of the account (GIT_CONFIG_GLOBAL=/dev/null,
 # GIT_CONFIG_NOSYSTEM=1, below), and the step fails where that is gone.
+# The step shell-settings is ci/sweep/shell-settings.py: no script of the repository writes a setting before a call of a
+# shell function (`NAME=value fn args`), which stays set after the call in the sh of a Mac (bash 3.2 as sh, POSIX mode) and
+# not in dash or bash 5, so that one case's switch reaches every later case there only. It reads files only (python3, a
+# second). The script's head says what it cannot see. Debian's ksh93 and zsh (run as sh) keep such a setting too, which shows
+# the fault in the guest (ci/hand-test/README.md).
 #
 # The step probe-broker (p-robe's tests/stage2_broker.rs; Linux only; with --since where p-robe changed) runs the real
 # `page`, `pledge serve` and `pact` against probe's service over TCP and TLS: an approved and a declined call, and a
@@ -67,6 +73,8 @@
 #   sweep-tests          ci/sweep/tests/mac-apps-test.sh, where a file under ci/sweep changed.
 #   sweep-waits-test     ci/sweep/tests/waits-test.sh, where a file under ci/sweep changed: the step waits' own script.
 #   sweep-state-test     ci/sweep/tests/state-test.sh, where a file under ci/sweep changed: the step state's own script.
+#   sweep-shell-settings-test  ci/sweep/tests/shell-settings-test.sh, where a file under ci/sweep changed: the step
+#                        shell-settings' own script.
 #   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
 #                        changed crate, with the real cargo on a small workspace of its own.
 #   clock-test           ci/package/tests/clock-test.sh, where a file under ci/package changed: the check the step clock
@@ -351,6 +359,7 @@ sweep_tests() {
   run sweep-features-test '^(FAIL|STOP)' sh ci/sweep/tests/features-test.sh
   run sweep-waits-test '^(FAIL|STOP)' sh ci/sweep/tests/waits-test.sh
   run sweep-state-test '^(FAIL|STOP)' sh ci/sweep/tests/state-test.sh
+  run sweep-shell-settings-test '^(FAIL|STOP)' sh ci/sweep/tests/shell-settings-test.sh
 }
 clock_test() { run clock-test '^(FAIL|STOP)' sh ci/package/tests/clock-test.sh; }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
@@ -450,6 +459,7 @@ crate_features() {
 format_check() { run fmt '^Diff in' cargo fmt --all --check; }
 waits_check() { run waits '^(FAIL|red|green)' python3 ci/sweep/waits.py; }
 state_check() { run state '^(FAIL|red|green)' python3 ci/sweep/state.py; }
+shell_settings_check() { run shell-settings '^(FAIL|green)' python3 ci/sweep/shell-settings.py; }
 clock_check() { run clock '^(FAIL|STOP|error)' sh ci/package/package.sh --check-clock --offline; }
 
 if [ -n "$step" ]; then
@@ -471,6 +481,7 @@ elif [ -z "$since" ]; then
   format_check
   waits_check
   state_check
+  shell_settings_check
   run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"
   clock_check
   run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features "$round_features"
@@ -537,6 +548,7 @@ else
   echo "changed crates:${changed:- none}"
   waits_check
   state_check
+  shell_settings_check
   [ -z "$docs" ] || echo "docs and other files:$docs"
   [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the changed crates and the shell tests of the changed paths only"
   if [ -z "$changed" ] && [ -z "$infra" ]; then

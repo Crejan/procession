@@ -37,6 +37,8 @@ echo 'exit 0' > "$d/repo/ci/package/package.sh"
 cp "$sweep" "$d/repo/ci/sweep/sweep.sh" || exit 2
 # The landing check also holds how tests wait: its script, with a list that names nothing.
 cp "${sweep%/*}/waits.py" "$d/repo/ci/sweep/waits.py" && : > "$d/repo/ci/sweep/waits.list" || exit 2
+# And what a script sets before a function call: its script.
+cp "${sweep%/*}/shell-settings.py" "$d/repo/ci/sweep/shell-settings.py" || exit 2
 # And where tests can reach the person's state: its script, with a list that names nothing.
 cp "${sweep%/*}/state.py" "$d/repo/ci/sweep/state.py" && : > "$d/repo/ci/sweep/state.list" || exit 2
 (cd "$d/repo" && cargo generate-lockfile --offline -q) || exit 2

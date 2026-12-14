@@ -90,10 +90,13 @@ chmod +x "$T/bin/cargo"
 printf '#!/bin/sh\necho "rustc 0.0 (stand-in)"\n' > "$T/bin/rustc"
 chmod +x "$T/bin/rustc"
 
-# go ARGS: runs the script's copy with the stand-in first on PATH, its own HOME and TMPDIR; its output in $T/out, status in RC.
+# go FAKE ARGS: runs the script's copy with the stand-in first on PATH, its own HOME and TMPDIR; FAKE says what the stand-in
+# does. Its output in $T/out, status in RC. The switch is an argument, not a setting before the call: in the sh of a Mac a
+# setting before a function stays set after the call.
 go() {
+  fake=$1; shift
   rm -rf "$T/home/procession-archives"
-  PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$TL/tmp" FAKE_ROOT="$T/repo" FAKE="${FAKE:-pass}" SSH_CONNECTION='' SSH_TTY='' \
+  PATH="$T/bin:$PATH" HOME="$T/home" TMPDIR="$TL/tmp" FAKE_ROOT="$T/repo" FAKE="$fake" SSH_CONNECTION='' SSH_TTY='' \
     sh "$RUN" --any-os "$@" > "$T/out" 2>&1
   RC=$?
 }
@@ -103,20 +106,20 @@ echo "== syntax"
 for sh in sh dash bash; do command -v $sh > /dev/null 2>&1 && { $sh -n "$SCRIPT" && ok "$sh -n pty-check.sh" || bad "$sh -n pty-check.sh"; }; done
 
 echo "== refusals before anything runs"
-FAKE=pass go --commit "$COMMIT" --stall 0
+go pass --commit "$COMMIT" --stall 0
 same "--stall 0: exit 2" "$RC" 2
-FAKE=pass go --commit "$COMMIT" --heavy relative.sh
+go pass --commit "$COMMIT" --heavy relative.sh
 same "--heavy not absolute: exit 2" "$RC" 2
-FAKE=pass go --nonsense
+go pass --nonsense
 same "an unknown argument: exit 2" "$RC" 2
 
 echo "== no --commit: the run is for the commit the checkout is on"
-FAKE=pass go --stall "$HANG_GUARD"
+go pass --stall "$HANG_GUARD"
 same "no --commit: exit 0" "$RC" 0
 has "no --commit: names the commit it is for" "$T/out" "this record is for the commit $COMMIT"
 
 echo "== a run that passes"
-FAKE=pass go --commit "$COMMIT" --stall "$HANG_GUARD"
+go pass --commit "$COMMIT" --stall "$HANG_GUARD"
 same "pass: exit 0" "$RC" 0
 has "pass: both terminal tests listed ok" "$T/out" "ok: a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open"
 has "pass: says every step as expected" "$T/out" "every step as expected, or to see"
@@ -126,15 +129,15 @@ has "pass: the record has the cargo output" "$(record)" "test result: ok. 2 pass
 has "pass: the record names the stand-in's rustc, not the machine's" "$(record)" "rustc: rustc 0.0 (stand-in)"
 
 echo "== a terminal test that is ignored"
-FAKE=skipped go --commit "$COMMIT" --stall "$HANG_GUARD"
+go skipped --commit "$COMMIT" --stall "$HANG_GUARD"
 same "ignored: exit 1" "$RC" 1
 has "ignored: names the test" "$T/out" "differs: a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open is not listed as ok"
 
 echo "== a failed test and a pty that does not open"
-FAKE=fail go --commit "$COMMIT" --stall "$HANG_GUARD"
+go fail --commit "$COMMIT" --stall "$HANG_GUARD"
 same "failed: exit 1" "$RC" 1
 has "failed: the failed result line" "$T/out" "differs: a test result line has failed tests"
-FAKE=nopty go --commit "$COMMIT" --stall "$HANG_GUARD"
+go nopty --commit "$COMMIT" --stall "$HANG_GUARD"
 same "no pty: exit 1" "$RC" 1
 has "no pty: says it" "$T/out" "differs: a test names P_ERMIT_REQUIRE_PTY: no pty could be opened"
 
@@ -146,14 +149,14 @@ PLAIN_PATH=$PATH
 PATH=$T/clock:$PATH
 CLOCK=$T/clock
 export CLOCK
-FAKE=hang go --commit "$COMMIT" --stall 4 9> "$T/held"
+go hang --commit "$COMMIT" --stall 4 9> "$T/held"
 PATH=$PLAIN_PATH
 same "hang: exit 1" "$RC" 1
 has "hang: says why" "$T/out" "differs: the run was ended: no output for"
 if await "everything the run started to end" test -e "$T/all-gone"; then ok "hang: nothing of the fake is left"; else bad "hang: nothing of the fake is left"; fi
 
 echo "== a run that leaves a process and a directory"
-FAKE=leave go --commit "$COMMIT" --stall "$HANG_GUARD"
+go leave --commit "$COMMIT" --stall "$HANG_GUARD"
 same "leave: exit 1" "$RC" 1
 has "leave: lists the process" "$T/out" "target/debug/leftover $T/repo/../execd"
 has "leave: lists the directory" "$T/out" "-1-leftover"
@@ -166,19 +169,19 @@ same "leave: the process is gone" "$(ps -axo command= | grep -c "^$T/repo/target
 same "leave: no state file stays" "$(ls "$T/home/procession-archives/hand-checks/" | grep -c state)" 0
 
 echo "== the checkout is not the commit, or is changed"
-FAKE=pass go --commit HEAD~0 --stall "$HANG_GUARD"
+go pass --commit HEAD~0 --stall "$HANG_GUARD"
 same "HEAD names the commit: exit 0" "$RC" 0
 ( cd "$T/repo" && echo b > file2 && git add file2 && git commit -q -m two )
-FAKE=pass go --commit "$COMMIT" --stall "$HANG_GUARD"
+go pass --commit "$COMMIT" --stall "$HANG_GUARD"
 same "another commit: exit 1" "$RC" 1
 has "another commit: says so" "$T/out" "not on $COMMIT"
 COMMIT=$(git -C "$T/repo" rev-parse HEAD)
 echo changed >> "$T/repo/file"
-FAKE=pass go --commit "$COMMIT" --stall "$HANG_GUARD"
+go pass --commit "$COMMIT" --stall "$HANG_GUARD"
 same "changed file: exit 1" "$RC" 1
 has "changed file: says so" "$T/out" "tracked files differ"
 git -C "$T/repo" checkout -q file
-FAKE=pass go --commit nosuchcommit --stall "$HANG_GUARD"
+go pass --commit nosuchcommit --stall "$HANG_GUARD"
 same "unknown commit: exit 1" "$RC" 1
 
 echo "== a state file from an earlier run"

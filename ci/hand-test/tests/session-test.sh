@@ -289,8 +289,8 @@ check "$NAME: and the sweep stays owed" 'listed owed || { cat "$T/out"; false; }
 chosen sweep-int
 : > "$CALLS"
 (ulimit -t 60; ulimit -f 20000
- HOME=$HOME_DIR TMPDIR=$TL/tmp SESSION_TTY=$T/yes SESSION_ROOT=$T/mac SSH_CONNECTION='' SSH_TTY='' \
-   time_limit "$HANG_GUARD" sh "$REPO/ci/hand-test/session.sh" --any-os) < /dev/null > "$T/out" 2>&1
+ export HOME="$HOME_DIR" TMPDIR="$TL/tmp" SESSION_TTY="$T/yes" SESSION_ROOT="$T/mac" SSH_CONNECTION='' SSH_TTY=''
+ time_limit "$HANG_GUARD" sh "$REPO/ci/hand-test/session.sh" --any-os) < /dev/null > "$T/out" 2>&1
 RC=$?
 check "$NAME: a Ctrl-C in it is said at the terminal, its logs are kept and its temporary directory is gone" \
   '[ "$RC" = 1 ] && grep -q "^INTERRUPTED in: the full sweep" "$T/out" && [ -f "$(record)" ] && [ -n "$(its_tmp)" ] && [ ! -e "$(its_tmp)" ] \

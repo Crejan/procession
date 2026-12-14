@@ -264,8 +264,8 @@ go() {
   (
     ulimit -t 60
     ulimit -f 20000
-    PATH="$T/stubs:$PATH" HOME="$T/home" TMPDIR="$T/tmp" STUBS="$T/stubs" SETUP_RUN_TTY="$answers" VPN_RUN_TTY="$answers" \
-      time_limit "$((2 * HANG_GUARD))" sh "$REPO/mac/hand-test/$script" --any-os --pledge "$T/stubs/pledge" "$@" > "$T/out" 2>&1
+    export PATH="$T/stubs:$PATH" HOME="$T/home" TMPDIR="$T/tmp" STUBS="$T/stubs" SETUP_RUN_TTY="$answers" VPN_RUN_TTY="$answers"
+    time_limit "$((2 * HANG_GUARD))" sh "$REPO/mac/hand-test/$script" --any-os --pledge "$T/stubs/pledge" "$@" > "$T/out" 2>&1
   )
   RC=$?
 }
