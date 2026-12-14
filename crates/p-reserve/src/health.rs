@@ -69,6 +69,11 @@ fn parse(args: &[&str]) -> Result<Options, String> {
 
 /// Run the verb; returns the process exit code.
 pub fn run(args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
+    run_from(args, &crate::site::Targets::of_this_system(), out, err)
+}
+
+/// [`run`] for the targets of `from`: where they come from is the system's, so a test gives its own.
+fn run_from(args: &[&str], from: &crate::site::Targets, out: &mut impl Write, err: &mut impl Write) -> u8 {
     let options = match parse(args) {
         Ok(options) => options,
         Err(message) => {
@@ -76,7 +81,7 @@ pub fn run(args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
             return EXIT_USAGE;
         }
     };
-    match health(&options) {
+    match health(&options, from) {
         Ok(health) => {
             let code = health.exit_code();
             let written = if options.json {
@@ -104,10 +109,9 @@ pub fn run(args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
     }
 }
 
-fn health(options: &Options) -> Result<Health, String> {
+fn health(options: &Options, from: &crate::site::Targets) -> Result<Health, String> {
     let explicit = options.config != default_config();
-    let from = crate::site::Targets::of_this_system();
-    let config = match Config::load(&options.config, &from).map_err(|e| e.to_string())? {
+    let config = match Config::load(&options.config, from).map_err(|e| e.to_string())? {
         Some(config) => config,
         None if explicit => return Err(format!("{} does not exist", options.config.display())),
         None => Config { from: from.clone(), ..Config::default() },
@@ -253,5 +257,111 @@ mod tests {
         pledge.says(Err(Without::Unreachable));
         assert_eq!(judged(1), (Level::Warning, vec![Reason::LimitsUnknown]));
         assert_eq!(judged(73), (Level::Critical, vec![Reason::Stale, Reason::LimitsUnknown]));
+    }
+
+    /// A Mac's `preserve health` in this process, with `pledge` standing in for what it asks: the process of the
+    /// same name on a Mac would ask the person's own pledge, and its settings are the Mac's form (a pair's target is
+    /// `site`, the limits are the site's). Linux's form is `tests/health.rs`.
+    struct Mac {
+        dir: tempfile::TempDir,
+        pledge: Model,
+    }
+
+    impl Mac {
+        fn new() -> Mac {
+            Mac { dir: tempfile::tempdir().unwrap(), pledge: Model::new(Ok(answer())) }
+        }
+
+        fn config(&self, text: &str) -> String {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.dir.path().join("p-reserve.toml");
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            path.to_str().unwrap().to_owned()
+        }
+
+        fn ledger(&self, build: impl FnOnce(&mut Ledger)) -> String {
+            let mut ledger = Ledger::default();
+            build(&mut ledger);
+            let path = self.dir.path().join("ledger.prom");
+            p_reserve_core::textfile::Textfile::new(&path, p_reserve_core::textfile::DEFAULT_PREFIX)
+                .unwrap()
+                .save(&ledger)
+                .unwrap();
+            path.to_str().unwrap().to_owned()
+        }
+
+        /// Exit code, stdout and stderr of `preserve health` with `args`, `hours` after the epoch's first 1_700_000_000.
+        fn health(&self, hours: u64, args: &[&str]) -> (u8, String, String) {
+            let from = self.pledge.mac(self.dir.path(), &self.dir.path().join("agent.sock"));
+            let now = (START + hours * 3600).to_string();
+            let mut all = vec!["--now", now.as_str()];
+            all.extend_from_slice(args);
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = run_from(&all, &from, &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        }
+    }
+
+    const START: u64 = 1_700_000_000;
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn on_a_mac_a_fresh_clean_pair_of_the_site_exits_0() {
+        let mac = Mac::new();
+        let ledger = mac.ledger(|l| l.record(Pair::new("home", "site"), Run::stored(1, 0), at(START)));
+        let config = mac.config("[[pair]]\nsource = \"home\"\ntarget = \"site\"\n");
+        let (code, out, err) = mac.health(1, &["--config", &config, "--ledger", &ledger]);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        assert!(out.starts_with("ok\n"), "{out}");
+        assert_eq!(mac.pledge.asked(), 1, "the site is asked for its limits");
+    }
+
+    #[test]
+    fn on_a_mac_a_declared_pair_without_a_record_is_critical_and_without_a_ledger_file_too() {
+        let mac = Mac::new();
+        let config = mac.config("[[pair]]\nsource = \"home\"\ntarget = \"site\"\n");
+        let missing = mac.dir.path().join("none.prom");
+        let (code, out, _) = mac.health(0, &["--config", &config, "--ledger", missing.to_str().unwrap()]);
+        assert_eq!(code, 2, "{out}");
+    }
+
+    #[test]
+    fn on_a_mac_every_pair_is_judged_by_the_sites_limits_and_a_limit_of_its_own_is_refused() {
+        let mac = Mac::new();
+        let ledger = mac.ledger(|l| {
+            l.record(Pair::new("daily", "site"), Run::stored(1, 0), at(START));
+            l.record(Pair::new("weekly", "site"), Run::stored(1, 0), at(START));
+        });
+        let both =
+            "[[pair]]\nsource = \"daily\"\ntarget = \"site\"\n[[pair]]\nsource = \"weekly\"\ntarget = \"site\"\n";
+        let config = mac.config(both);
+        // the answer's limits: fresh within 26 hours, stale after 72
+        let (code, out, _) = mac.health(100, &["--config", &config, "--ledger", &ledger, "--format", "json"]);
+        let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            (code, &json["pairs"][0]["level"], &json["pairs"][1]["level"]),
+            (2, &"critical".into(), &"critical".into())
+        );
+        let own = mac.config(&format!("{both}[pair.freshness]\nfresh_within = \"8days\"\nstale_after = \"14days\"\n"));
+        let (code, out, err) = mac.health(100, &["--config", &own, "--ledger", &ledger]);
+        assert_eq!((code, out.as_str()), (3, ""));
+        assert!(err.contains("are refused on a Mac"), "{err}");
+    }
+
+    #[test]
+    fn on_a_mac_a_pair_name_that_is_an_address_or_a_home_path_is_refused_before_it_could_reach_the_ledger() {
+        let mac = Mac::new();
+        for source in ["alice@host", "/home/alice/docs", "sftp://u:pw@h/p"] {
+            let config = mac.config(&format!("[[pair]]\nsource = \"{source}\"\ntarget = \"site\"\n"));
+            let missing = mac.dir.path().join("none.prom");
+            let (code, _, err) = mac.health(0, &["--config", &config, "--ledger", missing.to_str().unwrap()]);
+            assert_eq!(code, 3, "{source}");
+            assert!(err.contains("[a-z0-9][a-z0-9._-]{0,63}"), "{source}: {err}");
+        }
+        assert_eq!(mac.pledge.asked(), 0, "a refused file asks nobody");
     }
 }

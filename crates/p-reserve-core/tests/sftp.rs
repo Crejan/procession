@@ -113,6 +113,13 @@ impl Server {
         }
     }
 
+    /// The temporary directory by its real name. A backup records the real path of its tree, and a snapshot is read by
+    /// that path: where the temporary directory is reached through a link (`/tmp` and `/var` are links on a Mac), the
+    /// tree named through the directory's own path would not be found in the snapshot.
+    fn real_root(&self) -> PathBuf {
+        self.dir.path().canonicalize().expect("real path of the temporary directory")
+    }
+
     /// Options for a repository in `repo` (a path on this machine, which the server sees too), with the key file.
     fn options(&self, repo: &Path) -> SftpOptions {
         SftpOptions::new(
@@ -151,7 +158,7 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_repository_is_made_written_read_and_restored_over_sftp_with_a_pinned_host_key() {
     let Some(server) = Server::start() else { return };
-    let source = server.dir.path().join("source");
+    let source = server.real_root().join("source");
     fs::create_dir(&source).expect("source");
     fs::write(source.join("small.txt"), b"a small file\n").expect("small");
     // Several megabytes that do not compress away: more than one read of the protocol, so a short read would show.
@@ -347,7 +354,7 @@ fn the_ssh_of_this_machine_reads_the_command_line_as_a_pinned_strict_one() {
 #[test]
 fn a_repository_is_made_and_a_tree_backed_up_over_sftp_and_nothing_is_made_where_absence_is_not_proven() {
     let Some(server) = Server::start() else { return };
-    let source = server.dir.path().join("source");
+    let source = server.real_root().join("source");
     fs::create_dir(&source).expect("source");
     fs::write(source.join("small.txt"), b"a small file\n").expect("small");
     let big: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
