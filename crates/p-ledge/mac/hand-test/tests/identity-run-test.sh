@@ -10,6 +10,9 @@ export LC_ALL
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 SCRIPT=$HERE/../identity-run.sh
+ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
+. "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/identity-run-test.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 

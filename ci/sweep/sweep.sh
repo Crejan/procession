@@ -82,6 +82,8 @@
 #   sweep-state-test     ci/sweep/tests/state-test.sh, where a file under ci/sweep changed: the step state's own script.
 #   sweep-shell-settings-test  ci/sweep/tests/shell-settings-test.sh, where a file under ci/sweep changed: the step
 #                        shell-settings' own script.
+#   sweep-flow-signals-test  ci/sweep/tests/flow-signals-test.sh, where a file under ci/sweep changed: that the flow tests
+#                        start with INT, HUP, QUIT, TERM and PIPE ignored, as under a background job.
 #   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
 #                        changed crate, with the real cargo on a small workspace of its own.
 #   clock-test           ci/package/tests/clock-test.sh, where a file under ci/package changed: the check the step clock
@@ -369,6 +371,7 @@ sweep_tests() {
   run sweep-waits-test '^(FAIL|STOP)' sh ci/sweep/tests/waits-test.sh
   run sweep-state-test '^(FAIL|STOP)' sh ci/sweep/tests/state-test.sh
   run sweep-shell-settings-test '^(FAIL|STOP)' sh ci/sweep/tests/shell-settings-test.sh
+  run sweep-flow-signals-test '^(FAIL|STOP)' sh ci/sweep/tests/flow-signals-test.sh
 }
 clock_test() { run clock-test '^(FAIL|STOP)' sh ci/package/tests/clock-test.sh; }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
@@ -428,13 +431,18 @@ flow_tests() {
     case "$t" in */session-test.sh|*/setup-run-test.sh|*/run-test.sh) first="$first $t" ;; *) rest="$rest $t" ;; esac
   done
   # xargs, not `&`: a shell starts a background command with SIGINT and SIGQUIT ignored, which a script under test cannot
-  # undo, and a Ctrl-C would not end it.
+  # undo, and a Ctrl-C would not end it. Each test starts with INT, HUP, QUIT, TERM and PIPE ignored all the same (the first
+  # three are what a background job or nohup hands on): every flow test begins with signals_default
+  # (ci/hand-test/tests/time-limit.sh), which sets them to their default, and is green either way; one that has not is red
+  # where it signals what it starts (a_flow_test_gives_the_same_result_with_signals_ignored_at_its_start, held by
+  # ci/sweep/tests/flow-signals-test.sh).
   i=0
   for t in $first $rest; do
     i=$((i + 1))
     echo "$i $(flow_name "$t") $t"
   done | xargs -n 3 -P "$flow_jobs" sh -c '
     mkdir "$1/$3" || exit
+    trap "" INT HUP QUIT TERM PIPE
     TMPDIR=$1/$3 sh "$5" > "$2/$4.log" 2>&1 < /dev/null
     echo "$?" > "$2/$4.rc"' sh "$short" "$out"
   for t in "$@"; do

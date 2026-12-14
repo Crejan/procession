@@ -14,6 +14,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 HAND=$(cd "$HERE/.." && pwd -P) || exit 2
 CRATE=$(cd "$HAND/../.." && pwd -P) || exit 2
 . "$CRATE/../../ci/hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 . "$HAND/found.sh" || exit 2
 export HANG_GUARD
 export STANDIN_HELPERS=$HAND/found.sh

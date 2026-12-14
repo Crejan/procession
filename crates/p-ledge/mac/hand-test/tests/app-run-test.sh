@@ -15,6 +15,8 @@ ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
 PLEDGE=${CARGO_TARGET_DIR:-$ROOT/target}/debug/pledge
 case "$PLEDGE" in /*) ;; *) PLEDGE=$ROOT/$PLEDGE ;; esac
 [ -x "$PLEDGE" ] || { echo "STOP: $PLEDGE is not built: cargo build -p p-ledge --bin pledge"; exit 2; }
+. "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/art.XXXXXX") || exit 2
 trap 'pkill -f "${T:?}/" 2> /dev/null; rm -rf "${T:?}"' EXIT
 

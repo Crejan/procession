@@ -13,6 +13,8 @@ export LC_ALL
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 ROOT=$(cd "$HERE/../../.." && pwd -P) || exit 2
+. "$HERE/time-limit.sh" || exit 2
+signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/session-test.XXXXXX") || exit 2
 # T is the directory as the system names it (a Mac names /tmp as /private/tmp; the session names its checkout by what
 # pwd -P says). TL reaches it through a link, as /tmp does on a Mac: the session's TMPDIR is given that way, so its work
@@ -20,7 +22,6 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/session-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
 TL=$T.lnk
 ln -s "$T" "$TL" || exit 2
-. "$HERE/time-limit.sh" || exit 2
 trap 'rm -f "${TL:?}"; rm -rf "${T:?}"' EXIT
 
 FAILS=0

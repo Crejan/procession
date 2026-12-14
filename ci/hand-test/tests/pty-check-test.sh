@@ -10,6 +10,7 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$HERE/../pty-check.sh
 . "$HERE/time-limit.sh" || exit 2
+signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/pty-check-tests.XXXXXX") || { echo "STOP: no directory under ${TMPDIR:-/tmp}"; exit 2; }
 # T is the directory as the system names it (on a Mac /tmp is a link to /private/tmp, and the script names its checkout by
 # what pwd -P says). TL reaches the same directory through a link, as /tmp does on a Mac: the script is started by that

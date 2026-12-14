@@ -20,6 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CI=$(cd "$HERE/.." && pwd)
 . "$CI/lib.sh"
 . "$CI/../hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 export HANG_GUARD
 # step.sh ends every process of the account `builder` with the command it stops: on a machine with such an account, a
 # person's, that must not be this test's. No account has this name.

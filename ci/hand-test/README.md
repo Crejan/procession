@@ -191,6 +191,20 @@ stand-ins and needs nobody. A time limit in one is `time_limit` of
 A change of a page that a test reads (`crates/p-ledge/doc/`) runs none of them
 with `--since`.
 
+A flow test gives the same result however the sweep was started. A shell starts a
+background job with INT and QUIT ignored (and HUP too under `nohup`), and every
+program under it keeps that: a script under test that traps INT never gets the
+signal, one that does not trap it is not ended by it, and a shell script cannot
+set a signal that was ignored at its own start back to its default. Every flow
+test therefore begins with `signals_default "$@"` of
+`ci/hand-test/tests/time-limit.sh`, before it makes anything: where a signal is
+ignored it starts the test again, through `perl` (on a Mac as on Linux, as
+`time_limit` does), with INT, QUIT, HUP, TERM and PIPE at their default. The sweep
+starts each flow test with those five ignored, so that a test without the call
+is red where it signals what it starts
+(`a_flow_test_gives_the_same_result_with_signals_ignored_at_its_start`, held by
+`ci/sweep/tests/flow-signals-test.sh`, step `sweep-tests`).
+
 The selected tests run side by side, three at a time, so that the landing check
 of a hand script change fits one foreground run of 10 minutes. Measured on
 2026-12-07 on the Linux guest (12 CPUs, shared by every build there), with a

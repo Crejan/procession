@@ -1,6 +1,20 @@
 # Sourced by the tests of the scripts under ci/ and by the flow tests of the hand scripts: the hang guard, the wait for
-# what no event announces, and a time limit with what macOS and Linux both have (sh and perl). Stock macOS has no
-# `timeout`.
+# what no event announces, a time limit and the default of the signals a test sends, with what macOS and Linux both have
+# (sh and perl). Stock macOS has no `timeout`.
+
+# signals_default "$@": the first call of a test that sends a signal to what it starts, before it makes anything. A shell
+# starts a background job with INT and QUIT ignored (HUP too, under nohup), and every program under it keeps that: a script
+# that traps INT never gets the signal, and one that does not trap it is not ended by it. The result of such a test would
+# then depend on how it was started. Where it was started so, it starts again, with INT, QUIT, HUP, TERM and PIPE at their
+# default. sh cannot do that for a signal ignored at its own start; perl can, and it is on a Mac as on Linux. The start
+# again is an exec, so $$ stays: SIGNALS_DEFAULT_PID holds the pid it was done for, and a program under the test, which
+# has another pid, is no mark of it.
+signals_default() {
+  [ "${SIGNALS_DEFAULT_PID-}" != "$$" ] || return 0
+  SIGNALS_DEFAULT_PID=$$
+  export SIGNALS_DEFAULT_PID
+  exec perl -e '$SIG{$_} = "DEFAULT" for qw(INT QUIT HUP TERM PIPE); exec { $ARGV[0] } @ARGV; die "signals_default: $ARGV[0]: $!\n"' sh "$0" "$@"
+}
 
 # The hang guard of the shell tests, in seconds: the one ceiling on a wait for what must come. It only turns a wait that
 # never ends into a failure that names what was waited for.

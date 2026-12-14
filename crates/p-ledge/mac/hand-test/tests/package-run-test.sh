@@ -11,6 +11,9 @@ LC_ALL=C
 export LC_ALL
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
+. "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/package-run-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
 trap 'rm -rf "${T:?}"' EXIT

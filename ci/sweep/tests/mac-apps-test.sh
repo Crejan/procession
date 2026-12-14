@@ -4,6 +4,8 @@
 # SwiftPM writes a lock file under TMPDIR (without it /tmp) and its configuration where XDG_CONFIG_HOME says (without
 # it in the account's home, whatever HOME is), and `pledge serve` is in a process group of its own and goes on when the
 # checks end. Prints `ok` or `FAIL` for each thing left, exit 1 if anything was. Needs git, perl, pgrep and pkill.
+. "$(dirname "$0")/../../hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 cd "$(dirname "$0")/../../.." || exit 2
 sweep="$PWD/ci/sweep/sweep.sh"
 d=$(mktemp -d "${TMPDIR:-/tmp}/mac-apps-test.XXXXXX") || exit 2

@@ -12,6 +12,9 @@ unset CDPATH
 
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 HAND=$(cd "$HERE/.." && pwd -P) || exit 2
+ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
+. "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/helper-run-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
 trap 'pkill -9 -f "$T/" 2> /dev/null; rm -rf "${T:?}"' EXIT

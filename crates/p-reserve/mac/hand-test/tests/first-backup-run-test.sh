@@ -25,6 +25,7 @@ SHELL_UNDER_TEST=${FIRST_TEST_SH:-sh}
 HANG_GUARD=120
 export HANG_GUARD
 . "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 T=$(mktemp -d /tmp/first-backup-test.XXXXXX) || exit 2
 DAEMON=''
 export SHELL_UNDER_TEST

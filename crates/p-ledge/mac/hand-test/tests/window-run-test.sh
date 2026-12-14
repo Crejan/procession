@@ -16,6 +16,9 @@ HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 export HANG_GUARD
 export STANDIN_HELPERS=$HERE/../found.sh
 SCRIPT=$HERE/../window-run.sh
+ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
+. "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
+signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/window-run-test.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 
