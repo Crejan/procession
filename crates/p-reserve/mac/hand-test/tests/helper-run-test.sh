@@ -57,14 +57,20 @@ case ${0##*/}:$2 in
   drive-preserve:hold)
     if [ ! -e "$STUBS/hold" ]; then seen; echo "hold refused"; exit 3; fi
     echo "hold ok hold=1 path=$STUBS/nowhere"
-    while [ -d "$STUBS" ]; do sleep 1; done ;;
+    # It stays as a program whose command line starts with the run's bin directory, as a copy of the run's has it on a Mac: a
+    # copy of sleep there, which the run's removal of that directory takes away.
+    bin=$TMPDIR/preserve-helper-hand-test/bin
+    cp "$STUBS/stay" "$bin/stay-$$" && exec "$bin/stay-$$" 600 ;;
   *) echo "not answered"; exit 3 ;;
 esac
 STUB
-# preserve: its daemon listens until it is ended, and answers nobody.
+ln -s "$(command -v sleep)" "$STUBS/stay" || exit 2
+# preserve: its daemon listens until it is ended, and answers nobody. Its command line starts with its path, as a program's
+# does on a Mac (a script's would start with the interpreter).
 cat > "$STUBS/preserve" <<'STUB'
 #!/usr/bin/perl
 use strict; use warnings; use IO::Socket::UNIX;
+$0 = join(" ", $0, @ARGV);
 exit 3 unless @ARGV && $ARGV[0] eq "serve";
 my ($dir) = grep { $ARGV[$_ - 1] eq "--socket-dir" } 1 .. $#ARGV;
 mkdir $ARGV[$dir];
@@ -93,7 +99,7 @@ tool sudo <<'STUB'
 . "$STUBS/lib.sh"
 case "$*" in
   "-u nobody ls "*) if [ -e "$STUBS/signal" ]; then seen; send "$(cat "$STUBS/signal")"; fi ;;
-  "pkill "*) seen; kill "$(cat "$TMPDIR/preserve-helper-hand-test/hold2.pid")" ;;
+  "pkill "*) : > "$STUBS/pkill-called"; seen; kill "$(cat "$TMPDIR/preserve-helper-hand-test/hold2.pid")" ;;
 esac
 exit 0
 STUB
@@ -105,13 +111,19 @@ tool uname <<'STUB'
 #!/bin/sh
 echo Darwin
 STUB
-for name in sw_vers mount; do printf '#!/bin/sh\nexit 0\n' > "$STUBS/bin/$name"; chmod 755 "$STUBS/bin/$name"; done
+printf '#!/bin/sh\nexit 0\n' > "$STUBS/bin/sw_vers"; chmod 755 "$STUBS/bin/sw_vers"
+# mount: the helper's run directory holds a mount of another program where "$STUBS/foreign-hold" is.
+tool mount <<'STUB'
+#!/bin/sh
+[ ! -e "$STUBS/foreign-hold" ] || echo "/dev/disk3s5 on /private/var/run/de.c-it-work.procession.preserve.helper/501/hold-of-another (apfs, local, read-only, nobrowse)"
+exit 0
+STUB
 PATH=$STUBS/bin:$PATH
 export PATH
 
 # go: one run under limits of the kernel, in the foreground so that INT reaches it; RC, its output in $T/out.
 go() {
-  rm -f "$STUBS/copies-then" "$STUBS/script.pid"
+  rm -f "$STUBS/copies-then" "$STUBS/script.pid" "$STUBS/pkill-called"
   (ulimit -t 60; ulimit -f 20000
    HELPER_TEST_ROOT=$SYS TMPDIR=$T/tmp sh -c 'echo $$ > "$STUBS/script.pid"; exec sh "$@"' sh "$REPO/mac/hand-test/helper-run.sh" \
      --commit "$COMMIT" --team ABCDE12345 --identity 0000000000000000000000000000000000000000 --log "$T/log") \
@@ -122,7 +134,17 @@ undo() {
   (ulimit -t 60; ulimit -f 20000; TMPDIR=$T/tmp sh "$REPO/mac/hand-test/helper-run.sh" --undo --log "$T/log") > "$T/out" 2>&1
   RC=$?
 }
+# undo_at DIR: --undo with a --work of its own.
+undo_at() {
+  (ulimit -t 60; ulimit -f 20000; TMPDIR=$T/tmp sh "$REPO/mac/hand-test/helper-run.sh" --undo --work "$1" --log "$T/log") > "$T/out" 2>&1
+  RC=$?
+}
 said() { grep -qF -- "$1" "$T/out"; }
+# A program that runs, under that path, as a run's copy does: a copy of sleep, so that the command line starts with the path.
+program_at() {
+  mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || cp "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
+}
+alive() { pgrep -f "^$1" > /dev/null 2>&1; }
 # The two copies under preserve's identifier were there while the run was under way.
 were_there() { grep -qx preserve "$STUBS/copies-then" && grep -qx drive-preserve "$STUBS/copies-then"; }
 # The hang guard, in seconds. The script does not wait for what it kills: that is gone in a moment, and one that stays is
@@ -155,10 +177,40 @@ done
 
 rm "$STUBS/signal"
 go
-check "$NAME: a run that goes to its end" '[ "$RC" = 1 ] && said "a check differed; the log is" && were_there && no_copy_left'
+check "$NAME: a run that goes to its end" '[ "$RC" = 1 ] && said "a check differed; the log is" && were_there && no_copy_left && [ -e "$STUBS/pkill-called" ]'
 undo
 check "--undo after the end" '[ "$RC" = 0 ] && [ ! -e "$W" ]'
 
+
+# --undo ends and removes only what the run made: nothing under a --work that the script did not make, and of a --work that it
+# made only the programs that start from its bin directory.
+NAME=a_hand_run_ends_and_removes_only_what_it_made
+FOREIGN=$T/persons/preserve-helper-hand-test
+program_at "$FOREIGN/bin/their-program"
+undo_at "$FOREIGN"
+check "$NAME: a --work that the script did not make is left alone, and what runs under it with it" \
+  '[ "$RC" = 1 ] && said "was not made by this script" && alive "$FOREIGN/bin/their-program" && [ -e "$FOREIGN/bin/their-program" ]'
+rm -rf "${FOREIGN:?}.gone"
+pkill -9 -f "^$FOREIGN/" 2> /dev/null
+
+mkdir -p "$W/bin"
+: > "$W/.made-by-helper-run"
+program_at "$W/bin/drive-preserve"
+echo note > "$W/note"
+(tail -f "$W/note" > /dev/null 2>&1 &)
+undo
+check "$NAME: --undo ends the program that starts from the run's bin directory and removes WORK" \
+  '[ "$RC" = 0 ] && [ ! -e "$W" ] && ! alive "$W/bin/"'
+check "$NAME: a process that only names WORK in an argument is not the run's and stays" 'pgrep -f "^tail -f $W/note" > /dev/null'
+pkill -f "^tail -f $W/note" 2> /dev/null
+
+# The helper's own holds of another program stay: a kill of the helper (H7) is refused while one is mounted.
+touch "$STUBS/foreign-hold"
+go
+check "$NAME: a hold of the installed helper that the run did not make stops the run before the helper is killed" \
+  '[ "$RC" = 1 ] && said "STOP: the installed helper holds a snapshot that this run did not make" && [ ! -e "$STUBS/pkill-called" ] && no_copy_left'
+undo
+rm -f "$STUBS/foreign-hold"
 if [ "$FAILS" = 0 ]; then echo "helper-run-test: all as expected"; exit 0; fi
 echo "helper-run-test: $FAILS failed"
 exit 1

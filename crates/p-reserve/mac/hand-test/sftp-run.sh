@@ -80,10 +80,17 @@ short_dir() {
 daemons_of() { printf 'preserve serve .*--socket-dir %s/' "$1"; }
 
 if [ "$UNDO" = 1 ]; then
+  # Before anything is ended: a WORK that this script did not make (--work is free) has nothing of the run in it.
+  if [ -d "$WORK" ] && [ ! -f "$WORK/.made-by-sftp-run" ]; then
+    echo "$WORK exists and was not made by this script; left alone" >&2
+    exit 1
+  fi
   # Only what runs from under WORK: the test's sshd and ssh-agent have WORK in their command line.
-  pkill -f "$WORK_RE" 2>/dev/null
-  sleep 1
-  pkill -9 -f "$WORK_RE" 2>/dev/null
+  if [ -d "$WORK" ]; then
+    pkill -f "$WORK_RE" 2>/dev/null
+    sleep 1
+    pkill -9 -f "$WORK_RE" 2>/dev/null
+  fi
   # the daemons of this run's tests, and what a stopped test left in the run's short directory
   SHORT=$(short_dir)
   if [ -n "$SHORT" ]; then
@@ -95,10 +102,6 @@ if [ "$UNDO" = 1 ]; then
       echo "something is left of $SHORT" >&2
       exit 1
     fi
-  fi
-  if [ -d "$WORK" ] && [ ! -f "$WORK/.made-by-sftp-run" ]; then
-    echo "$WORK exists and was not made by this script; left alone" >&2
-    exit 1
   fi
   rm -rf "$WORK"
   if [ -e "$WORK" ] || pgrep -f "$WORK_RE" >/dev/null 2>&1; then

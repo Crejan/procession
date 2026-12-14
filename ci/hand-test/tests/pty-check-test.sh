@@ -156,6 +156,13 @@ has "hang: says why" "$T/out" "differs: the run was ended: no output for"
 if await "everything the run started to end" test -e "$T/all-gone"; then ok "hang: nothing of the fake is left"; else bad "hang: nothing of the fake is left"; fi
 
 echo "== a run that leaves a process and a directory"
+# A program that the person started from the same target/ before the run: not the run's, so it is neither listed nor ended.
+mkdir -p "$T/repo/target/debug"
+mkfifo "$T/execd2" "$T/never2" || exit 2
+ln -sf "$(command -v cat)" "$T/repo/target/debug/theirs"
+"$T/repo/target/debug/theirs" "$T/execd2" "$T/never2" > /dev/null 2>&1 &
+THEIRS=$!
+time_limit "$HANG_GUARD" sh -c ': > "$1"' sh "$T/execd2" || bad "the person's program never ran"
 go leave --commit "$COMMIT" --stall "$HANG_GUARD"
 same "leave: exit 1" "$RC" 1
 has "leave: lists the process" "$T/out" "target/debug/leftover $T/repo/../execd"
@@ -167,6 +174,10 @@ hasnot "leave: another run's directory is not listed" "$T/out" "of-another-run"
 rm -rf "$T/tmp/pl-it-2-of-another-run" "$T/tmp/pl-r1-3-of-another-run"
 same "leave: the process is gone" "$(ps -axo command= | grep -c "^$T/repo/target/debug/leftover")" 0
 same "leave: no state file stays" "$(ls "$T/home/procession-archives/hand-checks/" | grep -c state)" 0
+has "leave: a program that ran before the run is said at the start" "$T/out" "running before the run"
+if grep -qE "^  P [0-9]+ .*target/debug/theirs" "$T/out"; then bad "leave: a program that ran before the run is not listed as left"; else ok "leave: a program that ran before the run is not listed as left"; fi
+same "leave: a program of the person's from the same target/ is not ended by the run or its undo" "$(kill -0 $THEIRS 2> /dev/null && echo alive || echo gone)" alive
+kill $THEIRS 2> /dev/null
 
 echo "== the checkout is not the commit, or is changed"
 go pass --commit HEAD~0 --stall "$HANG_GUARD"

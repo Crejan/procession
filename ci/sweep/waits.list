@@ -72,7 +72,6 @@ crates/p-layer/tests/service.rs	-	duration	tick: Duration::from_millis(10),	how 
 crates/p-layer/tests/service.rs	-	duration	pause: Duration::from_millis(50),	how often the link pings, looks and tries again; its limits beside this are the hang guard
 crates/p-orter/tests/city.rs	drop	sleep	std::thread::sleep(Duration::from_millis(100));	cleanup: gc's and dolt's processes are not the test's children and give no event; no verdict
 crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	-	sleep	while [ -d "$T" ]; do sleep 1; done	how often a stand-in looks or stays; no verdict depends on it
-crates/p-reserve/mac/hand-test/tests/helper-run-test.sh	-	sleep	while [ -d "$STUBS" ]; do sleep 1; done ;;	how often a stand-in looks or stays; no verdict depends on it
 crates/p-reserve/src/config.rs	keys_parse_and_a_pair_may_set_its_own_limits	duration	assert_eq!(declared[0].1.fresh_within, Duration::from_secs(5400));	a value that is parsed, computed with or compared; nothing waits
 crates/p-reserve/src/config.rs	keys_parse_and_a_pair_may_set_its_own_limits	duration	assert_eq!(declared[1].1.fresh_within, Duration::from_secs(8 * 86_400));	a value that is parsed, computed with or compared; nothing waits
 crates/p-reserve/src/health.rs	on_a_mac_the_sites_limits_judge_the_last_backup_and_without_them_no_pair_is_ok	duration	assess_declared(&config, &ledger, done + Duration::from_secs(after * 3600), config.from.limits())	a value that is parsed, computed with or compared; nothing waits

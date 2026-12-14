@@ -117,7 +117,7 @@ HJ.silent no version reply within 10 s
 HJ.never version 1
 HJ.again codesign --force --options runtime --timestamp --entitlements $HENT --sign $IDENTITY $HAPP
 HJ.kill launchctl kill SIGTERM $AGENT
-HK.run sleep 2; pgrep -fl pledge-key-holder
+HK.run sleep 2; pgrep -fl "^$H"
 HK.print launchctl print $AGENT
 H9.run $S list
 H9.version version 1, asks: true
@@ -136,7 +136,7 @@ H13.secret security find-generic-password -s pledge-key-holder.secret -a own
 H13.none The specified item could not be found in the keychain.
 H14.run $S sign $A --times 3
 H14.done done, a signature of
-H15.run pgrep -fl pledge-key-holder
+H15.run pgrep -fl "^$H"
 H16.run $S sign $C
 H16.prompt pledge (approval): check the key holder by hand
 H16.done done, a signature of
@@ -194,7 +194,7 @@ H41.run $S list
 H41.version version 1, asks: true
 H44.run launchctl bootout $AGENT
 H45.print launchctl print $AGENT
-H45.pgrep pgrep -fl pledge-key-holder
+H45.pgrep pgrep -fl "^$H"
 H46.run make clean; rm -r $T
 P1.run cargo build --release -p p-ledge --bins --examples
 P1.says Finished
@@ -228,7 +228,7 @@ P12.directories pledge: use these directories with every command:
 P12.notice pledge: the keys are held by the key holder that config.json names, and a presence check is its prompt.
 P12.serving pledge: serving. SSH agent socket:
 P12.installed pledge: the keys are held by the key holder built into this release, and a presence check is its prompt.
-P13.run pgrep -fl pledge-key-holder
+P13.run pgrep -fl "^$H"
 P13.log tail -n 2 $LOG
 P13.passed serving a caller that passed as pledge
 P14.run $P status --state-dir $R/state --socket-dir $R/run
@@ -289,7 +289,7 @@ P28.run ask_pledge --rating internal --deadline 20
 P28.says expired
 P29.run ask_pledge --rating internal --deadline 60
 P29.kill pkill -f pledge-first-approval/pledge-dialog
-P29.installed pkill -f libexec/pledge/pledge-dialog
+P29.installed pkill -P $(pgrep -f "serve --state-dir $R/state ") -f libexec/pledge/pledge-dialog
 P29.says refused: unavailable
 P29.ended pledge: the dialog program ended without an answer
 P30.run sleep 5; ask_pledge --rating internal --deadline 60
@@ -312,7 +312,7 @@ P32.delegation pledge (delegation): retire the key
 P32.approval pledge (approval): retire the key
 P32.confirm pledge (confirm): retire the key
 P33.run $P keys list --state-dir $R/state --socket-dir $R/run
-P34.run pgrep -fl pledge-key-holder
+P34.run pgrep -fl "^$H"
 P35.asking launchctl bootout gui/$(id -u)/$HOLDER_ID.asking
 P35.automatic launchctl bootout gui/$(id -u)/$HOLDER_ID.automatic
 P35.print1 launchctl print gui/$(id -u)/$HOLDER_ID.asking
@@ -441,6 +441,11 @@ while [ "$#" -gt 0 ]; do
     *) usage >&2; refuse "an argument this script does not have: $1" ;;
   esac
 done
+# The release's identifier: a run under it would boot out the package's services and end its key holder.
+RELEASE_CALLER_ID=de.c-it-work.procession.pledge
+is_the_release() { [ "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" = "$RELEASE_CALLER_ID" ]; }
+[ -z "$CALLER_ID" ] || ! is_the_release "$CALLER_ID" \
+  || refuse "CALLER_ID $CALLER_ID is the release's: its key holder and its services are the person's own, not a hand check's. Take the identifier of the App ID for hand checks"
 if [ -n "$STEPS" ]; then
   [ "$MODE" = installed ] || refuse "--steps goes with --installed"
   chosen=''
@@ -517,6 +522,8 @@ save() {
       eval "value=\${$name}"
       printf "%s='%s'\n" "$name" "$value"
     done
+    # The checkout whose build the run made: an undo from another one ends and removes nothing of it.
+    printf "MAC_SAVED='%s'\n" "$MAC"
   } > "$STATE"
 }
 
@@ -692,10 +699,14 @@ new() {
 }
 newly() { grep -qF -- "$1" "$WORK/new"; }
 logged() { tr '\n' ';' < "$WORK/new"; }
+# Any key holder of the account: the run's, another checkout's, the installed package's.
 holder_runs() { pgrep -f pledge-key-holder > /dev/null 2>&1; }
-# end_holder LINE: the page's kill, only if a holder shows.
+# The program of the run's own holder, as a pattern for the start of a command line (the dots of the path escaped).
+own_holder_pattern() { printf '^%s' "$(printf '%s' "$HOLDER_PROGRAM" | sed 's/[.+]/\\&/g')"; }
+own_holder_runs() { pgrep -f "$(own_holder_pattern)" > /dev/null 2>&1; }
+# end_holder LINE: the page's kill, only if a holder of this run shows.
 end_holder() {
-  run "pgrep -fl pledge-key-holder"
+  run "pgrep -fl \"^\$H\""
   if [ "$RC" = 0 ]; then
     run "$1"
     sleep 1
@@ -1436,6 +1447,9 @@ s_P37() {
 
 # -- the undo -----------------------------------------------------------------------------------------------------------------
 loaded() { launchctl print "gui/$(id -u)/$HOLDER_ID.$1" > /dev/null 2>&1; }
+# The program a loaded service runs, as launchd says it. The run's own services run the program of its build.
+agent_program() { launchctl print "gui/$(id -u)/$HOLDER_ID.$1" 2> /dev/null | sed -n 's/^[[:space:]]*program = //p' | head -n 1; }
+agent_is_the_runs() { loaded "$1" && [ "$(agent_program "$1")" = "$HOLDER_PROGRAM" ]; }
 load() { loaded "$1" || run "launchctl bootstrap gui/\$(id -u) $MAC/build/$HOLDER_ID.$1.plist"; }
 
 # The keys pledge made: through pledge serve, which alone retires them.
@@ -1510,16 +1524,20 @@ undo() {
   [ "$KEYS_H" = 0 ] || undo_tool_keys
   unplant
   for role in asking automatic; do
-    # A holder left stopped takes no signal to end until it goes on.
-    if loaded "$role"; then
+    # Only a service that runs the run's own program: by its label alone it might be the package's.
+    if agent_is_the_runs "$role"; then
+      # A holder left stopped takes no signal to end until it goes on.
       launchctl kill SIGCONT "gui/$(id -u)/$HOLDER_ID.$role" > /dev/null 2>&1
       run "launchctl bootout gui/\$(id -u)/\$HOLDER_ID.$role"
+    elif loaded "$role"; then
+      say "the service $HOLDER_ID.$role is loaded and runs $(agent_program "$role"), not the run's program $HOLDER_PROGRAM: it is not the run's and stays as it is"
     fi
   done
   sleep 1
-  if holder_runs; then
-    run "pgrep -fl pledge-key-holder"
-    run "pkill -f pledge-key-holder.app/Contents/MacOS"
+  if own_holder_runs; then
+    # The run's own program alone, by its path; a holder of the package or of another checkout has another path.
+    run "pgrep -fl '$(own_holder_pattern)'"
+    run "pkill -f '$(own_holder_pattern)'"
     sleep 1
   fi
   quote_log
@@ -1541,8 +1559,8 @@ undo() {
   fi
   [ "$LIB_MADE" = 0 ] || LEFT="$LEFT $LIB;"
   [ "$PLANT_ACCOUNT$PLANT_KEY" = 00 ] || LEFT="$LEFT an item the steps planted in the login keychain;"
-  for role in asking automatic; do ! loaded "$role" || LEFT="$LEFT the agent $HOLDER_ID.$role;"; done
-  ! holder_runs || LEFT="$LEFT a process of the holder;"
+  for role in asking automatic; do ! agent_is_the_runs "$role" || LEFT="$LEFT the agent $HOLDER_ID.$role;"; done
+  ! own_holder_runs || LEFT="$LEFT a process of the run's holder ($HOLDER_PROGRAM);"
   STEP=''
   if [ -z "$LEFT" ]; then
     rm -f "$STATE"
@@ -1802,7 +1820,7 @@ ask_values() {
     say ""
     say "macOS may ask now whether Terminal may access the Downloads folder."
     # The profile for hand checks: this team's, for a holder that is not the release's, and CALLER_ID's if it is given.
-    downloaded_profiles | awk -v team="$TEAM." -v release="$TEAM.de.c-it-work.procession.pledge.holder" \
+    downloaded_profiles | awk -v team="$TEAM." -v release="$TEAM.$RELEASE_CALLER_ID.holder" \
       -v want="${CALLER_ID:+$TEAM.$CALLER_ID.holder}" \
       'index($1, team) == 1 && $1 ~ /\.holder$/ && $1 != release && (want == "" || $1 == want)' > "$WORK/profiles"
     if pick "$WORK/profiles" "profiles for hand checks in Downloads" <&3; then
@@ -1824,6 +1842,7 @@ ask_values() {
     CALLER_ID=$ANSWER
   fi
   is_identifier "$CALLER_ID" || stop "CALLER_ID takes letters, digits, dots and hyphens, with a dot: $CALLER_ID"
+  ! is_the_release "$CALLER_ID" || stop "CALLER_ID $CALLER_ID is the release's: its key holder and its services are the person's own, not a hand check's. Take the identifier of the App ID for hand checks"
   if [ -z "$PROFILE" ]; then
     say ""
     say "PROFILE: the Developer ID profile for the App ID $CALLER_ID.holder, downloaded from developer.apple.com."
@@ -1844,7 +1863,10 @@ nothing_left() {
   for role in asking automatic; do
     ! loaded "$role" || stop "the agent $HOLDER_ID.$role is loaded: launchctl bootout gui/$(id -u)/$HOLDER_ID.$role"
   done
-  ! holder_runs || stop "a process named pledge-key-holder runs: pgrep -fl pledge-key-holder"
+  # Any holder spoils the steps that expect none. It may be the installed package's: its program lies under
+  # /usr/local/libexec/pledge, and launchctl print gui/$(id -u)/de.c-it-work.procession.pledge.holder.asking shows that
+  # service. This run ends the holder of its own build only, never that one.
+  ! holder_runs || stop "a process named pledge-key-holder runs: pgrep -fl pledge-key-holder. It may be the installed package's (its program is /usr/local/libexec/pledge/pledge-key-holder.app/Contents/MacOS/pledge-key-holder; launchctl print gui/$(id -u)/de.c-it-work.procession.pledge.holder.asking shows its service): in that case use the package's own uninstall or stop it yourself, this script ends only a holder of its own build"
   [ ! -e "$LIB" ] || stop "$LIB is there: sudo rm -r $LIB"
   for service in key handle ended secret; do
     if security find-generic-password -s "pledge-key-holder.$service" > "$WORK/find" 2>&1; then
@@ -1871,6 +1893,7 @@ names() {
   A=$ROOT/target/release/examples/ask-pledge
   S=$MAC/build/pledge-key-holder-drive-signed
   LOG=$MAC/build/pledge-key-holder.log
+  HOLDER_PROGRAM=$MAC/build/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
 }
 
 # -- the run ------------------------------------------------------------------------------------------------------------------
@@ -1905,6 +1928,8 @@ if [ "$MODE" = undo ]; then
   fi
   . "$STATE"
   names
+  [ -z "${MAC_SAVED:-}" ] || [ "$MAC_SAVED" = "$MAC" ] \
+    || stop "this run was made in $MAC_SAVED: its build and its services are that checkout's. In $MAC_SAVED: sh hand-test/run.sh --undo"
   T=${T:-}
   PROFILE=''
   trap '' HUP INT TERM

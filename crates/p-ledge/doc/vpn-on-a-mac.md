@@ -182,7 +182,7 @@ not register `pact` with it.
 | 32 | `$PLEDGE keys list --state-dir $R/state --socket-dir $R/run` | no key of this run is listed and no `vpn` line |
 | 33 | `ls -A $R/state/vpn` | no output (the directory stays, empty) or `No such file or directory`. Any file named is something pledge kept for the VPN key and left, and the run stops with the directory kept |
 | 34 | `security remove-trusted-cert $R/tls-root.pem`, `openssl x509 -in $R/tls-root.pem -noout -fingerprint -sha1`, then `security delete-certificate -Z $ROOTHASH $KEYCHAIN` | only where this run gave the trust (step 12 or 19): the trust for IPsec is taken away and the site's root certificate, which `add-trusted-cert` put into the login keychain, is deleted. Where the root was trusted before the run: nothing is touched |
-| 35 | `sleep 2; pgrep -fl pledge-key-holder` | the script has ended `pledge serve` first. Then no line: a holder ends when the last connection to it ends. **To see**: any line left; with the package installed its launch agent's `pledge serve` holds both holders' connections, so the two lines of `asking` and `automatic` are that one's |
+| 35 | `sleep 2; pgrep -fl pledge-key-holder` (any holder of the account, the package's included, not only this run's) | the script has ended `pledge serve` first. Then no line: a holder ends when the last connection to it ends. **To see**: any line left; with the package installed its launch agent's `pledge serve` holds both holders' connections, so the two lines of `asking` and `automatic` are that one's |
 | 36 | `rm -r $R` | no output |
 
 ## What it leaves

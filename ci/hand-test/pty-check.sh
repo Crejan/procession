@@ -23,9 +23,11 @@
 #     a_dialog_on_the_terminal_of_pledge_serve_takes_the_line_typed_while_it_is_open in p-ledge) listed as ok, not ignored;
 #     no line that names P_ERMIT_REQUIRE_PTY (that is a test that could not open a pty); how long after its last output
 #     the run ended (to see)
-#   6 what is left: no process of a program under $ROOT/target and no directory of this run in TMPDIR or /tmp: RUN is "r"
-#     and this script's process number, which the tests of p-ledge put into the names of their directories
-#     (crates/p-ledge/src/testing/short_dir.rs). Directories of another run are neither listed nor removed
+#   6 what is left: no process of a program under $ROOT/target that was not running when the run began (a program that the
+#     person started from the same target/ before is theirs: it is recorded at the start, left out here and never ended by
+#     --undo), and no directory of this run in TMPDIR or /tmp: RUN is "r" and this script's process number, which the
+#     tests of p-ledge put into the names of their directories (crates/p-ledge/src/testing/short_dir.rs). Directories of
+#     another run are neither listed nor removed
 # With --heavy PATH the two cargo lines run as "sh PATH env ...", the operator's lock for heavy commands; it may wait for a
 # long time without output, so give --stall a larger value then.
 # WHAT THIS DOES NOT SHOW: a test that returns early where no pty opens says nothing; P_ERMIT_REQUIRE_PTY=1 turns that into a
@@ -123,6 +125,8 @@ see() { say "to see: $*"; printf '%s: to see: %s\n' "$STEP" "$*" >> "$WORK/verdi
 procs() {
   ps -axo pid=,command= | awk -v p="$ROOT/target/" '{ pid = $1; sub(/^ *[0-9]+ +/, ""); if (index($0, p) == 1) print pid " " $0 }'
 }
+# run_procs: what procs lists now, without what ran when the run began (the person's own, from the same target/).
+run_procs() { procs | grep -vxF -f "$WORK/procs.before"; }
 # pl_dirs: the directories in TMPDIR and /tmp that the tests of p-ledge made in this run, one a line. Never every pl-*:
 # other runs make and use theirs at the same time.
 pl_dirs() {
@@ -137,7 +141,8 @@ save() {
 }
 
 # undo: takes away what the state file names as left (a process whose command is still what it was, a directory made after
-# the run began and owned by this account), and says what is still there.
+# the run began and owned by this account), and says what is still there. The state names only what the run found left, never
+# a program that ran before it.
 undo() {
   STEP=undo
   [ -f "$STATE" ] || { say "no earlier run left a state file"; return 0; }
@@ -259,7 +264,7 @@ at_exit() { if [ "$STARTED" = 1 ]; then stop "the script ended by itself, which 
 # collect_left: writes what is left since the run began into $WORK/left and the state file, says it.
 collect_left() {
   : > "$WORK/left"
-  procs | sed 's/^/P /' >> "$WORK/left"
+  run_procs | sed 's/^/P /' >> "$WORK/left"
   pl_dirs | while IFS= read -r d; do
     grep -qxF "$d" "$WORK/dirs.before" 2> /dev/null || printf 'D %s\n' "$d"
   done >> "$WORK/left"
@@ -292,6 +297,11 @@ trap interrupted HUP INT TERM
 } | while IFS= read -r line; do say "$line"; done
 
 pl_dirs > "$WORK/dirs.before"
+procs > "$WORK/procs.before"
+if [ -s "$WORK/procs.before" ]; then
+  say "running before the run, under $ROOT/target/ (the person's own: left out of step 6, never ended by --undo):"
+  while IFS= read -r line; do say "  $line"; done < "$WORK/procs.before"
+fi
 STARTED=1
 save
 

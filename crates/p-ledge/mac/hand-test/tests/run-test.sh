@@ -32,7 +32,7 @@ moved "$HERE/../../../doc/holder-for-a-mac.md" "$TREE/doc/holder-for-a-mac.md"
 cp "$HERE/../found.sh" "$TREE/mac/hand-test/found.sh"
 . "$HERE/../found.sh"
 export STANDIN_HELPERS=$HERE/../found.sh
-echo target/ > "$T/repo/.gitignore"
+printf 'target/\nbuild/\n' > "$T/repo/.gitignore"
 (
   cd "$T/repo" && git init -q . && git config user.email t@example.org && git config user.name t \
     && git add -A && git commit -q -m one
@@ -64,9 +64,17 @@ for name in xcrun swiftc curl; do
 exit 0
 S
 done
-stub launchctl <<'S'
+# launchd: every call is written down. A service of a hand check (de.example.*) is loaded where $F/agent.LABEL names the program
+# it runs; any other label is the package's, loaded, and runs the package's holder.
+stub launchctl <<S
 #!/bin/sh
-case "$2" in */de.example.*) exit 113 ;; esac
+echo "\$*" >> "$F/launchctl.log"
+label=\${2##*/}
+case "\$1:\$label" in
+  print:de.example.*) [ -e "$F/agent.\$label" ] || exit 113; printf '\tprogram = %s\n' "\$(cat "$F/agent.\$label")"; exit 0 ;;
+  print:*) printf '\tprogram = %s\n' "$SYS/usr/local/libexec/pledge/pledge-key-holder.app/Contents/MacOS/pledge-key-holder"; exit 0 ;;
+  bootout:de.example.*) rm -f "$F/agent.\$label"; exit 0 ;;
+esac
 exit 0
 S
 stub security <<'S'
@@ -77,15 +85,26 @@ case "$1" in
   *) echo "The specified item could not be found in the keychain."; exit 44 ;;
 esac
 S
-# No key holder of the stand-ins is a process. A real pgrep would take another test's or session's command line that names
-# one for it.
+# No key holder of the stand-ins is a process unless the test starts one. A real pgrep would take another test's or
+# session's command line that names one for it.
+# A pattern that names this test's directory goes to the real pgrep. The broad one of the check before a run sees the key
+# holders that run under the test's directory, the package's stand-in among them, and no other of the account.
 stub pgrep <<S
 #!/bin/sh
-case "\$*" in
-  *pledge-key-holder*) exit 1 ;;
+plain=\$(printf '%s' "\$*" | tr -d '\\\\')
+case "\$plain" in
+  *pledge-key-holder*)
+    case "\$plain" in *"$T/"*) exec /usr/bin/pgrep "\$@" ;; esac
+    exec /usr/bin/pgrep -f "^$T/.*pledge-key-holder" ;;
   *pledge-dialog*) [ -e "$F/window" ] ;;
   *) exec /usr/bin/pgrep "\$@" ;;
 esac
+S
+# make: only `make -C DIR clean`, which takes DIR's build away.
+stub make <<'S'
+#!/bin/sh
+[ "$1 $3" != "-C clean" ] || rm -rf "${2:?}/build"
+exit 0
 S
 # The real pkill is reached only by a pattern that names this test's own directory (a stand-in serving there; the script
 # escapes the dots of the path for the pattern, which the test sets aside to compare). Any other pattern (the person's key
@@ -144,6 +163,7 @@ while [ "\$#" -gt 0 ]; do [ "\$1" != --state-dir ] || state=\$2; shift; done
 set -- \$words
 case "\$1 \$2" in
   "serve "*)
+    echo "\$\$" > "$F/serve.pid"
     echo "pledge: use these directories with every command:"
     if [ "\${STUB_FILES:-0}" = 0 ]; then echo "pledge: the keys are held by the key holder built into this release, and a presence check is its prompt."
     else echo "pledge: WARNING: keys in files"; fi
@@ -219,7 +239,8 @@ check "step 24 is asked about while the request waits, and the touch comes after
   'grep -q "^Now touch" "$T/out" && ! grep -q "ended before the questions" "$T/out"'
 check "nothing is signed or installed, and only ask-pledge is built" \
   '! test -e "$F/sudo.log" && ! test -e "$F/codesign.log" && test "$(cat "$F/cargo.log")" = "build --release -p p-ledge --example ask-pledge"'
-check "the window's program of the package is the one ended" 'grep -q "libexec/pledge/pledge-dialog" "$F/killed"'
+check "the window's program of the package is the one ended, and only a child of the run's own pledge serve" \
+  'test "$(cat "$F/killed")" = "-P $(cat "$F/serve.pid") -f libexec/pledge/pledge-dialog"'
 check "the three keys of the run are retired and the person's is not" 'test "$(retired)" = "$ALL_OWN" && persons_stays'
 check "nothing is left: no state, no directory, no pledge serve" '! test -e "$STATE" && no_directory && no_serve'
 
@@ -270,6 +291,84 @@ profile TESTTEAM00.de.example.hand.holder "$T/home/Downloads/hand checks.provisi
 fresh; with STUB_NO_BUILD=1 go; rc=$?
 check "a whole run finds the commit, the identity, CALLER_ID and the profile of the hand checks" \
   'test "$rc" -eq 1 && grep -q "^CALLER_ID: de.example.hand\$" "$T/out" && grep -q "^team: TESTTEAM00" "$T/out" && grep -q "provisioning profile: .*hand checks.provisionprofile" "$T/out" && grep -q "pledge does not build" "$T/out" && ! grep -q "^Type " "$T/out"'
+
+
+# -- the undo of a whole run, and what a run refuses: it ends and removes only what it made ---------------------------------
+# A key holder that runs: a copy of sleep under that path, so that its command line starts with the path, as a holder
+# that launchd started has it. The trap at the top ends every such process under this test's directory.
+holder_at() {
+  mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || cp "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
+}
+holder_alive() { /usr/bin/pgrep -f "^$1" > /dev/null 2>&1; }
+OWN_HOLDER=$TREE/mac/build/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
+RELEASE_HOLDER=$SYS/usr/local/libexec/pledge/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
+WHOLE_STATE=$RECORDS/first-approval.state
+# What a whole run that stopped has written down. A later undo reads it.
+whole_state() {
+  mkdir -p "$RECORDS"
+  {
+    printf "CALLER_ID='%s'\nTEAM='TESTTEAM00'\nIDENTITY='0123456789ABCDEF0123456789ABCDEF01234567'\n" "$1"
+    printf "R=''\nT=''\nACCOUNT=''\nPLANTED=''\nKEYS_H='0'\nKEYS_P='0'\nPLANT_ACCOUNT='0'\nPLANT_KEY='0'\n"
+    printf "LIB_MADE='0'\nLIBEXEC_WAS='1'\nPART='the first signed run'\nMAC_SAVED='%s'\n" "$2"
+  } > "$WHOLE_STATE"
+}
+loaded_as() { echo "$2" > "$F/agent.$1.holder.$3"; }
+ended_services() { grep -c '^bootout .*de\.example\.hand\.holder' "$F/launchctl.log" 2> /dev/null; }
+MAC_OF_TEST=$(cd "$TREE/mac" && pwd -P)
+
+# A holder of the release's path runs, and so does the run's own, from the build of the checkout. The undo ends the run's and
+# its two services, and leaves the release's.
+fresh; holder_at "$OWN_HOLDER"; holder_at "$RELEASE_HOLDER"
+loaded_as de.example.hand "$OWN_HOLDER" asking; loaded_as de.example.hand "$OWN_HOLDER" automatic
+whole_state de.example.hand "$MAC_OF_TEST"
+go --undo; rc=$?
+NAME=a_hand_run_ends_and_removes_only_what_it_made
+check "$NAME: the undo ends the holder of the run's build and a holder of the release's path survives it" \
+  'test "$rc" -eq 0 && ! holder_alive "$OWN_HOLDER" && holder_alive "$RELEASE_HOLDER" && ! test -e "$WHOLE_STATE"'
+check "$NAME: only a pattern that names the run's build is given to pkill" \
+  '! test -e "$F/pkill-refused" && ! test -d "$TREE/mac/build"'
+check "$NAME: both services of the run are booted out" 'test "$(ended_services)" = 2'
+
+# The state names a service whose label is the release's: the service is the package's, it runs the package's program, and
+# the undo neither boots it out nor calls anything of the run's.
+fresh; holder_at "$RELEASE_HOLDER"
+whole_state de.c-it-work.procession.pledge "$MAC_OF_TEST"
+go --undo; rc=$?
+check "$NAME: a service with the release's label that runs the package's program is not booted out" \
+  'test "$rc" -eq 0 && ! grep -q "^bootout" "$F/launchctl.log" && holder_alive "$RELEASE_HOLDER" && grep -q "stays as it is" "$T/out"'
+
+# An undo from another checkout of what this one made ends nothing.
+fresh; holder_at "$OWN_HOLDER"; loaded_as de.example.hand "$OWN_HOLDER" asking
+whole_state de.example.hand "$T/another/checkout/crates/p-ledge/mac"
+go --undo; rc=$?
+check "$NAME: an undo from another checkout than the run's is refused and ends nothing" \
+  'test "$rc" -eq 1 && grep -q "this run was made in $T/another/checkout" "$T/out" && holder_alive "$OWN_HOLDER" && test -e "$F/agent.de.example.hand.holder.asking" && test -e "$WHOLE_STATE"'
+holder_stop() { /usr/bin/pkill -f "^$1" > /dev/null 2>&1; }
+holder_stop "$OWN_HOLDER"
+rm -f "$WHOLE_STATE"
+
+# A holder runs when a run is begun: it may be the package's, and the message says so.
+fresh; holder_at "$RELEASE_HOLDER"
+with STUB_NO_BUILD=1 go; rc=$?
+check "a run is refused while any holder runs, and the message says that it may be the package's and how to see that" \
+  'test "$rc" -eq 1 && grep -q "may be the installed package" "$T/out" && grep -q "launchctl print gui/.*de.c-it-work.procession.pledge.holder.asking" "$T/out" && holder_alive "$RELEASE_HOLDER"'
+holder_stop "$RELEASE_HOLDER"
+
+# CALLER_ID of the release: refused at the argument, in the environment and at the prompt, before anything is made.
+fresh
+go --caller-id de.c-it-work.procession.pledge; rc=$?
+check "$NAME: --caller-id of the release is refused before anything is made" \
+  'test "$rc" -eq 2 && grep -q "is the release.s" "$T/out" && ! test -e "$WHOLE_STATE" && ! test -e "$F/launchctl.log"'
+fresh
+with CALLER_ID=DE.c-it-work.procession.Pledge go; rc=$?
+check "$NAME: CALLER_ID of the release in the environment is refused, in any case" 'test "$rc" -eq 2 && grep -q "is the release.s" "$T/out"'
+fresh
+n=0; { echo de.c-it-work.procession.pledge; while [ "$n" -lt 60 ]; do echo y; n=$((n + 1)); done; } > "$T/answers.release"
+asked() { HOME=$T/home TMPDIR=$T/tmp SSH_CONNECTION='' PATH="$T/stubs:$PATH" sh "$RUN" "$@" > "$T/out" 2>&1 < /dev/null; }
+cp "$T/answers.release" "$T/answers"
+asked --profile "$T/home/Downloads/hand checks.provisionprofile" --team TESTTEAM00 --identity 0123456789ABCDEF0123456789ABCDEF01234567; rc=$?
+check "$NAME: CALLER_ID of the release typed at the prompt is refused" \
+  'test "$rc" -eq 1 && grep -q "is the release.s" "$T/out" && grep -q "NOT DONE: nothing was run" "$T/out" && ! grep -q "^CALLER_ID: de\\." "$T/out"'
 
 if [ "$FAILS" -eq 0 ]; then echo "all checks passed"; exit 0; fi
 echo "$FAILS checks failed"

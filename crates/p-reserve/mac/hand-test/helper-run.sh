@@ -8,7 +8,10 @@
 # Application identity of the same team in your keychain (it signs copies of the test's programs under other identifiers; if the
 # keychain asks, answer Allow, never Always Allow; the script works the same if it does not ask); the Rust toolchain; and a
 # Terminal in your own login session. It asks for sudo once (the checks that need another account or root) and twice for you
-# to click in System Settings. A quiet machine is not needed. The first run builds preserve and a drive tool (several minutes).
+# to click in System Settings. The first run builds preserve and a drive tool (several minutes). H3 and H7 restart the installed
+# helper (a kickstart, a kill): a hold of it that the run did not make (a backup of your own preserve serve) would lose its
+# snapshot. The script looks for such a hold, a mount under $RUN_DIR that is not its own, before each, and stops with a line
+# that names it; it finds no backup that has not begun to hold yet, so start none while it runs.
 #
 # On the Mac, in Terminal, from the root of a checkout of the commit under test. TEAM is your team identifier and IDENTITY the
 # hash of the Developer ID Application identity (`security find-identity -v -p codesigning`):
@@ -86,6 +89,18 @@ is_date() { # a local snapshot's date as tmutil names it, and nothing else
   esac
 }
 
+# The programs of the run's copies, as a pattern for the start of a command line: WORK/bin/ with what a pattern reads as more
+# than itself escaped (a Mac's $TMPDIR can hold a `+`). The run's processes start from there; a process that only names WORK
+# in an argument is not the run's.
+bin_pattern() { printf '^%s' "$(printf '%s' "$WORK/bin/" | sed 's/[][\\.*^$+?(){}|]/\\&/g')"; }
+
+# Holds of the installed helper that this run did not make, one mount to a line: a mount under its run directory that is not
+# one of the paths given. A kickstart or a kill of the helper ends them, and whoever holds one (the backup of the person's own
+# preserve serve) loses its snapshot.
+others_holds() {
+  mount | sed -n "s| on \\($RUN_DIR/[^ ]*\\) (.*|\\1|p" | grep -vxF -e "${1:-/none}" -e "${2:-/none}"
+}
+
 # Removes the socket's directory that WORK records. Only a name this script makes, a directory of this user, counts.
 remove_short_dir() {
   [ -f "$WORK/short.dir" ] || return 0
@@ -100,16 +115,21 @@ remove_short_dir() {
 
 if [ "$UNDO" = 1 ]; then
   left=0
-  # What runs from under WORK: the drive tool's holds, the daemon of H8 and the build.
-  pkill -f "$WORK/" 2>/dev/null
-  sleep 1
-  pkill -9 -f "$WORK/" 2>/dev/null
-  # A kill is not waited for by the system: what is still there at the end of this wait is told below.
-  n=0
-  while pgrep -f "$WORK/" >/dev/null 2>&1 && [ "$n" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done
+  # Before anything is ended: a WORK that this script did not make (--work is free) has nothing of the run in it.
   if [ -d "$WORK" ] && [ ! -f "$WORK/.made-by-helper-run" ]; then
     echo "$WORK exists and was not made by this script; left alone" >&2
     exit 1
+  fi
+  if [ -d "$WORK" ]; then
+    # The run started its copies by the path pwd -P gives, which on a Mac is not the one of $TMPDIR (/var is a link).
+    WORK=$(cd "$WORK" && pwd -P) || exit 2
+    # What runs from the run's copies: the drive tool's holds and the daemon of H8.
+    pkill -f "$(bin_pattern)" 2>/dev/null
+    sleep 1
+    pkill -9 -f "$(bin_pattern)" 2>/dev/null
+    # A kill is not waited for by the system: what is still there at the end of this wait is told below.
+    n=0
+    while pgrep -f "$(bin_pattern)" >/dev/null 2>&1 && [ "$n" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done
   fi
   # The snapshot the run made for H7, by its exact name, and the directory of another user's file.
   if [ -f "$WORK/theirs.date" ]; then
@@ -133,7 +153,7 @@ if [ "$UNDO" = 1 ]; then
   fi
   if ! remove_short_dir; then echo "$(cat "$WORK/short.dir") is still there" >&2; left=1; fi
   rm -rf "$WORK"
-  if [ -e "$WORK" ] || pgrep -f "$WORK/" >/dev/null 2>&1; then
+  if [ -e "$WORK" ] || pgrep -f "$(bin_pattern)" >/dev/null 2>&1; then
     echo "something is left under $WORK" >&2
     left=1
   fi
@@ -159,8 +179,8 @@ mkdir -p "$WORK/tmp" "$WORK/bin" || exit 2
 WORK=$(cd "$WORK" && pwd -P) || exit 2
 [ -n "$TARGET" ] || TARGET=$WORK/target
 : >"$WORK/.made-by-helper-run"
-# $WORK/bin/ as pkill reads it, an extended regular expression: a Mac's $TMPDIR can hold a `+`.
-BIN_RE=$(printf '%s' "$WORK/bin/" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
+# The run's copies as pkill reads them, an extended regular expression.
+BIN_RE=$(bin_pattern)
 # The end of every run: no signed copy outlives it. What runs from them ends first (a hold, the daemon of H8); a second
 # signal does not break this off.
 remove_copies() {
@@ -312,6 +332,7 @@ if printf '%s' "$out" | grep -q 'refused helper-needs-full-disk-access'; then
   say "Grant it: System Settings, Privacy and Security, Full Disk Access, + , add $HELPER (Cmd-Shift-G to type the path), switch it on."
   say "Then press Return here."
   read -r _ </dev/tty || stop "no terminal to wait on"
+  [ -z "$(others_holds)" ] || stop "the installed helper holds a snapshot that this run did not make ($(others_holds | tr '\n' ' ')): a backup of your own preserve runs. A kickstart would end it; let it end, then sh $0 --undo and start again"
   sudo launchctl kickstart -k "system/$HELPER_ID" >>"$LOG" 2>&1
   out=$("$WORK/bin/drive-preserve" "$TEAM" take 2>&1); r=$?
   note "H3 after the grant: exit $r: $out"
@@ -363,6 +384,7 @@ THEIRS=$(printf '%s' "$out" | sed -n 's/.*date: //p' | head -n 1)
 if is_date "$THEIRS"; then echo "$THEIRS" >"$WORK/theirs.date"; else stop "tmutil localsnapshot said: $out"; fi
 hold_start hold2 drive-preserve 600 || stop "no hold: $(cat "$WORK/hold2.out")"
 P2=$(hold_path hold2)
+[ -z "$(others_holds "$P2")" ] || stop "the installed helper holds a snapshot that this run did not make ($(others_holds "$P2" | tr '\n' ' ')): a backup of your own preserve runs. Killing the helper would end it; let it end, then sh $0 --undo and start again"
 sudo pkill -9 -f "$HELPER" >>"$LOG" 2>&1
 wait "$(cat "$WORK/hold2.pid")" 2>/dev/null
 note "after the kill: $(mount | grep " on $P2 " | head -n 1)"
