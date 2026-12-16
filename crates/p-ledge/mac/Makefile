@@ -43,11 +43,18 @@ INSTALLED_PROGRAM ?=
 SERVE_ID ?=
 PLEDGE_PROGRAM ?=
 
+# The SDK, named to xcrun: swiftc without -sdk asks for the default SDK, which is the one of the selected Command Line Tools and
+# which Xcode's tools refuse where Xcode is only given as DEVELOPER_DIR. SDK=path takes another; where xcrun is not there the
+# compiler's own default stands.
+ifndef SDK
+SDK := $(shell xcrun --sdk macosx --show-sdk-path 2>/dev/null)
+endif
+
 B = build
 # Every warning is an error but a deprecation: a newer SDK deprecates calls without notice, and nothing builds this on
 # a Mac before a person does.
 FLAGS = -swift-version 5 -warnings-as-errors -Wwarning DeprecatedDeclaration \
-	-module-cache-path $(CURDIR)/$(B)/module-cache $(SWIFTFLAGS)
+	-module-cache-path $(CURDIR)/$(B)/module-cache $(if $(SDK),-sdk $(SDK)) $(SWIFTFLAGS)
 
 # Absolute, so that a test finds its files through #filePath wherever it is started.
 SRC = $(CURDIR)/src

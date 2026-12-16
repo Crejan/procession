@@ -605,6 +605,10 @@ and the directory is there, `/Applications/Xcode.app/Contents/Developer`. If
 Xcode still does not answer it stops and prints what the operator runs for
 the licence: `sudo env DEVELOPER_DIR=<that directory> xcodebuild -license accept`.
 
+**The SDK.** Every question the script asks of the SDK names it (`xcrun --sdk macosx ...`), because an unnamed one takes the SDK
+of the selected Command Line Tools, which Xcode's tools refuse where Xcode is only given as `DEVELOPER_DIR`. The path it
+learns is exported as `SDKROOT` for `swiftc` and `swift build`. `xcrun --find` asks for no SDK and stays as it is.
+
 It stops, with a STOP line and a NOT DONE line, at:
 
 - no value or a misshapen one ("The values the Mac scripts find"); a `TAG`
@@ -837,6 +841,16 @@ owner 0/0; both digest files checked; `BUILD-INFO` had the darwin lines and
 no `keys:` line; the binaries were arm64 Mach-O with the linker's ad-hoc
 signature; the archive's `preserve catalog --format json` marked
 `snapshots`, `ls` and `restore` as not implemented.
+
+On the Mac as darwin, on 2026-12-16 (macOS 27.2.1, Xcode 27.3 with only the MacOSX27.3 SDK, Command Line Tools 27.2
+selected, Xcode given as `DEVELOPER_DIR`), the run of candidate ee6f3e2 stopped in `package.sh`: `xcrun --show-sdk-version` named no SDK
+and answered `SDK /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk cannot be located`, while `xcrun --sdk macosx
+--show-sdk-version` answered 27.3. Selecting Xcode with `xcode-select -s` did not change the default of the unnamed
+question. Since then `package.sh` names the SDK in every question it asks (`--sdk macosx`) and gives `swiftc` and `swift build`
+that SDK's path as `SDKROOT`; `crates/p-ledge/mac/Makefile` passes it to `swiftc` with `-sdk`. Not shown: that the case "Xcode
+present, Command Line Tools selected" has passed on a Mac since, and that `swiftc` and `swift build` take that SDK there. It is
+shown at the next candidate, that step only. The stand-in of `scripts-test.sh` (`the_mac_build_names_the_sdk_it_asks_about`)
+refuses an unnamed question as the Mac did; it models no other behaviour of Apple's tools.
 
 Run since: the choice of the release's tag, its own function on a repository
 made for it (`ci/linux/tests/run-tests.sh`).

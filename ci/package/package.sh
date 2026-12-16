@@ -290,8 +290,13 @@ if [ "$SYSTEM" = darwin ]; then
   fact MACOS_BUILD sw_vers -buildVersion
   # Fails where only the Command Line Tools are selected (xcode-select -p).
   fact XCODE_SAYS xcodebuild -version
-  fact SDK_VERSION xcrun --show-sdk-version
-  fact SDK_BUILD xcrun --show-sdk-build-version
+  # The SDK is named: without a name xcrun takes the SDK of the selected Command Line Tools, which Xcode's xcodebuild refuses
+  # where Xcode is only given as DEVELOPER_DIR (seen on 2026-12-16). swiftc and swift build take SDKROOT, a path, instead.
+  fact SDK_VERSION xcrun --sdk macosx --show-sdk-version
+  fact SDK_BUILD xcrun --sdk macosx --show-sdk-build-version
+  fact SDK_PATH xcrun --sdk macosx --show-sdk-path
+  SDKROOT=$SDK_PATH
+  export SDKROOT
   fact TARGET_SAYS rustc --print deployment-target
   XCODE_VERSION=$(printf '%s\n' "$XCODE_SAYS" | sed -n '1p')
   XCODE_BUILD=$(printf '%s\n' "$XCODE_SAYS" | sed -n 's/^Build version //p')

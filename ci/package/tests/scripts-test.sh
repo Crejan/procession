@@ -10,6 +10,9 @@
 # takes pledge's app alone, and a bundle of that name that is another's stays. preserve serve is loaded after
 # pledge serve, ended before the helper, and removed with its property list. WHAT THIS DOES NOT TEST: that
 # launchctl on a Mac takes these arguments and loads what the property lists name; that is the hand run, hand-test/package-run.sh.
+# And, as the_mac_build_names_the_sdk_it_asks_about, that package.sh names the SDK in each question it asks of xcrun (a stand-in for
+# xcrun refuses an unnamed one where Xcode is given as DEVELOPER_DIR and the Command Line Tools are selected); that the Mac
+# then builds is the next candidate's run.
 # Nor the removal of the snapshots a helper's record names: the hand checks of the helper's record.
 # Each script runs as a copy in which the paths of the system (the PATH line, /Applications, /Library, /usr/local, /private/var) lie in a
 # directory of its own; it writes only there, in a directory under $TMPDIR that it removes at the end.
@@ -130,6 +133,43 @@ same "a preserve.app that is another's stays, and the removal goes on" "$RC $(ls
 prepare; CONSOLE_USER=0; export CONSOLE_USER; run uninstall.sh
 same "with nobody at the console the property lists still go and nothing of a person is ended" "$RC $(ls "$MODEL/LaunchAgents" | wc -l | tr -d ' ') [$(calls | tr ';' '\n' | grep 'bootout gui')]" "0 0 []"
 unset CONSOLE_USER
+
+echo "== the_mac_build_names_the_sdk_it_asks_about"
+# package.sh as darwin, up to the line where it stops for an untracked file, which lies after every question it asks of Xcode and
+# the SDK. The stand-in xcrun refuses a --show-sdk-* question that names no SDK where DEVELOPER_DIR is set and is not the
+# selected directory, as the Mac did on 2026-12-16 (Xcode in /Applications, the Command Line Tools selected).
+PK=$T/pk; PKB=$T/pkbin
+mkdir -p "$PK/ci/package" "$PKB" "$T/xcode" || exit 2
+cp "$HERE/../package.sh" "$PK/ci/package/package.sh" || exit 2
+: > "$PK/Cargo.lock"
+( cd "$PK" && git init -q . && git add . && git -c user.name=t -c user.email=t@example.org commit -q -m start && : > stray ) || exit 2
+printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) echo Darwin ;; esac\n' > "$PKB/uname"
+printf '#!/bin/sh\necho 27.2.1\n' > "$PKB/sw_vers"
+printf '#!/bin/sh\necho "Xcode 27.3"; echo "Build version 26C57"\n' > "$PKB/xcodebuild"
+printf '#!/bin/sh\necho MACOSX_DEPLOYMENT_TARGET=11.0\n' > "$PKB/rustc"
+printf '#!/bin/sh\nexit 1\n' > "$PKB/cargo"
+cat > "$PKB/xcrun" <<'FAKE'
+#!/bin/sh
+echo "xcrun $*" >> "$MODEL/xcrun-calls"
+named=no
+for a in "$@"; do [ "$a" = --sdk ] && named=yes; done
+case "$*" in
+  *--show-sdk-*)
+    if [ "$named" = no ] && [ -z "${SDKROOT:-}" ] && [ -n "${DEVELOPER_DIR:-}" ] && [ "$DEVELOPER_DIR" != "$SELECTED_DIR" ]; then
+      echo "xcodebuild: error: SDK /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk cannot be located" >&2
+      echo "xcrun: error: unable to lookup item SDKVersion in that SDK" >&2
+      exit 1
+    fi
+    case "$*" in *--show-sdk-path*) echo /stand-in/MacOSX.sdk ;; *--show-sdk-build-version*) echo 26C57 ;; *) echo 27.3 ;; esac ;;
+  *) exit 1 ;;
+esac
+FAKE
+chmod 0755 "$PKB"/* || exit 2
+prepare; : > "$MODEL/xcrun-calls"
+( cd "$PK" && env -u SDKROOT PATH="$PKB:$PATH" DEVELOPER_DIR="$T/xcode" SELECTED_DIR=/Library/Developer/CommandLineTools MODEL="$MODEL" \
+    sh ci/package/package.sh pledge > "$MODEL/out" 2>&1 < /dev/null )
+same "with Xcode given and the Command Line Tools selected package.sh gets past its questions about the SDK, to the next check" \
+  "$(sed -n 's/^STOP: \(there are untracked files\).*/\1/p' "$MODEL/out")" "there are untracked files"
 
 if [ "$FAILED" = 0 ]; then echo "all as expected"; exit 0; fi
 echo "something differs"
