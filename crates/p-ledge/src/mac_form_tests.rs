@@ -415,6 +415,44 @@ mod swift {
         Some((crate::holder::mac_tests::program()?, crate::dialog_process::tests::swift::scripted()?))
     }
 
+    /// The dialogs `config.json` chose, with the one step the scripted dialog program cannot take by itself: the
+    /// delegation key asks, so `agents start` puts its question to the dialog program as a window with one button
+    /// (`go_on`), and the scripted program answers by the last word of the title, in brackets, holding where there is
+    /// none (the person's name, a login, cannot carry one). The question is shown with the press of its button added
+    /// to the title; every other question is put as it comes.
+    struct Presses(Arc<dyn Dialogs>);
+
+    impl Dialogs for Presses {
+        fn ask_admission(
+            &self,
+            program: &str,
+            what: &Description,
+            general: bool,
+            wait: &Wait<'_>,
+        ) -> Outcome<Admission> {
+            self.0.ask_admission(program, what, general, wait)
+        }
+        fn presence(&self, program: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+            self.0.presence(program, what, wait)
+        }
+        fn confirm(&self, question: &str, wait: &Wait<'_>) -> Outcome<bool> {
+            self.0.confirm(question, wait)
+        }
+        fn go_on(&self, question: &str, what: &Description, wait: &Wait<'_>) -> Outcome<bool> {
+            let pressed = Description { title: format!("{} [choose 0]", what.title), fields: what.fields.clone() };
+            self.0.go_on(question, &pressed, wait)
+        }
+        fn answers_by_click(&self) -> bool {
+            self.0.answers_by_click()
+        }
+        fn show_request(&self, what: &Description, wait: &Wait<'_>, shown: &(dyn Fn() + Sync)) -> Outcome<bool> {
+            self.0.show_request(what, wait, shown)
+        }
+        fn tell(&self, text: &str) {
+            self.0.tell(text);
+        }
+    }
+
     /// The two holders and the dialogs that `config.json` would choose, for programs of this account's own
     /// making, and the scripted dialogs that stand in for pledge's terminal.
     fn chosen(holder: &Path, dialog: &Path) -> Lab {
@@ -427,7 +465,7 @@ mod swift {
         assert!(!dir.path().join("state").exists(), "no holder in files beside it");
         lab_on(chosen.holders, |scripted| {
             terminal.to(scripted);
-            chosen.dialogs
+            Arc::new(Presses(chosen.dialogs))
         })
     }
 
@@ -441,7 +479,8 @@ mod swift {
         for key in lab.rig.shared.keys.read().expect("keys").iter() {
             assert!(key.own && key.public_line().starts_with("ecdsa-sha2-nistp256 "), "{}", key.public_line());
         }
-        // The question of `agents start` is the terminal's; the delegation key's prompt follows it.
+        // The question of `agents start` is the dialog program's (the delegation key asks); the delegation key's prompt
+        // follows it.
         let agent = lab.default_agent();
         // The request is shown by the dialog program, which holds; the fake's prompt is answered with yes.
         let (request, sig) = lab.make(&agent, &["pid=4711"], INTERNAL);

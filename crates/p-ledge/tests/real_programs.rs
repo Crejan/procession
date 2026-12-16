@@ -211,8 +211,34 @@ fn assert_named_by_pledge(program: &str, shown: &str) {
     }
 }
 
+/// Whether pledge can admit this test's program generally, and the chain it reads the answer from.
+///
+/// On a Mac "admit generally" is possible only where the walk by parents from the connecting process ends at `launchd`
+/// unbroken (`Chain::reaches_launchd`): which depends on the processes above the test, the runner's, and not on the
+/// test. The walk from `ssh-keygen` is this test's own walk plus `ssh-keygen`, so the test reads its own with the code
+/// `pledge serve` uses, and says what it saw when a run goes differently. Elsewhere a program is its path and every
+/// answer may be given.
+#[cfg(target_os = "macos")]
+fn general_admission_here() -> (bool, String) {
+    let chain = p_ledge::code_identity::chain_of(i32::try_from(std::process::id()).expect("a process id"));
+    let walk: Vec<String> = chain
+        .hops
+        .iter()
+        .map(|hop| {
+            format!("{} {}", hop.pid, hop.link.as_ref().map_or("unreadable", |l| l.path.as_deref().unwrap_or("?")))
+        })
+        .collect();
+    (chain.reaches_launchd, format!("the walk by parents from this test: {}", walk.join(" < ")))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn general_admission_here() -> (bool, String) {
+    (true, String::new())
+}
+
 #[test]
 fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_verifies() {
+    let (general, walk) = general_admission_here();
     let mut server = Server::start("sshsig", None);
     server.answer("y\n");
     let public = server.ok(&["keys", "create", "shared"]);
@@ -246,17 +272,19 @@ fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_
     let verify = finish("ssh-keygen checking the signature", verify);
     assert!(verify.status.success() && text(&verify).contains("Good \"git\" signature"), "{}", text(&verify));
 
-    // The same program is admitted now: only the presence check.
-    server.answer("y\n");
+    // Admitted generally, the same program is asked only for the presence check. Where the chain of parents is broken
+    // pledge admitted it once, as it says, and asks about it again: admitted once more, then declined.
+    let (second, third) = if general { ("y\n", "n\n") } else { ("o\ny\n", "d\n") };
+    server.answer(second);
     fs::write(&data, "second\n").expect("write");
     let again = run(server
         .with_agent(p_act::keygen::KEYGEN_PATH)
         .args(["-Y", "sign", "-n", "file", "-U", "-f"])
         .arg(&key_file)
         .arg(&data));
-    assert!(again.status.success(), "{}", text(&again));
+    assert!(again.status.success(), "general admission {general}; {walk}: {}", text(&again));
     // Declined: no signature.
-    server.answer("n\n");
+    server.answer(third);
     let declined = run(server
         .with_agent(p_act::keygen::KEYGEN_PATH)
         .args(["-Y", "sign", "-n", "git", "-U", "-f"])
@@ -272,8 +300,9 @@ fn ssh_keygen_signs_through_pledge_after_the_person_admits_it_and_the_signature_
         .collect();
     assert_eq!(results, [("approved", "git"), ("approved", "file"), ("declined", "git")]);
     assert!(history.iter().all(|e| e["type"] != "signing-request" || e["program"].as_str() == Some(program.as_str())));
-    // programs list shows the decision, and a restart's file has it.
-    assert!(server.ok(&["programs", "list"]).contains(&format!("admitted {program}")));
+    // programs list shows the decision, and a restart's file has it: a program admitted once is not in it.
+    let kept = server.ok(&["programs", "list"]).contains(&format!("admitted {program}"));
+    assert_eq!(kept, general, "{walk}");
 }
 
 #[test]

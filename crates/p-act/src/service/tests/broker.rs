@@ -618,6 +618,11 @@ fn cancel_on_a_live_connection_is_sent_and_the_connection_closed() {
 /// the state it is about. The failure is set up here and not left to the socket: whether a write to a peer that has just
 /// closed fails at once, or only after the peer's descriptor is gone, is the platform's (Linux fails it at once, a Mac
 /// takes the write), so a test that waited for the kernel's refusal passed on Linux and not on a Mac.
+///
+/// A write of the link begins with setting the write timeout, and that is a step the platform may refuse for a closed
+/// peer (a Mac answers `EINVAL`; the link's read says as much), after which the write itself is never reached. So the
+/// refusal is set up there too, and every refusal is counted wherever it comes from: the count then says that the link
+/// tried to write after the close, which is the state the test is about, and not through which call the failure came.
 struct Counted(UnixStream, Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicBool>);
 
 impl Read for Counted {
@@ -646,7 +651,14 @@ impl crate::broker_tls::Wire for Counted {
     }
 
     fn set_write_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
-        self.0.set_write_timeout(timeout)
+        let result = if self.2.load(Ordering::SeqCst) {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        } else {
+            self.0.set_write_timeout(timeout)
+        };
+        result.inspect_err(|_| {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        })
     }
 }
 
