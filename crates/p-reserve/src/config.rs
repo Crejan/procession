@@ -348,10 +348,8 @@ impl RetentionConfig {
 
 /// The rules of a retention and a check, wherever they are written.
 fn check_keeping(retention: Option<&RetentionConfig>, check: Option<&CheckConfig>) -> Result<(), String> {
-    if let Some(retention) = retention {
-        if !retention.sound() {
-            return Err("a target's retention sets at least one rule, and none of them to 0".to_owned());
-        }
+    if retention.is_some_and(|retention| !retention.sound()) {
+        return Err("a target's retention sets at least one rule, and none of them to 0".to_owned());
     }
     if check.is_some_and(|check| check.read_groups == Some(0)) {
         return Err("check.read_groups is at least 1".to_owned());
