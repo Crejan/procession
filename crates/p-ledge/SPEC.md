@@ -250,7 +250,8 @@ first match wins:
 
 An answer "block" is recorded as a decline of that signing request, because
 the person said no to it, and the block itself as an event; later signing
-requests of that program are refused, reason blocked.
+requests of that program are refused, reason blocked; so is one that waits at its
+presence check when the block is set, which is looked at again after the check.
 
 What the person can answer about an unknown program:
 
@@ -407,7 +408,7 @@ never signed with the automatic approval key: pledge does not let an automatic c
 does not honour one it finds.
 
 A "no" at the presence check is a decline: it counts toward muting and uses
-the call's identifier. When the same request is submitted on several
+the call's identifier. A mute refuses new requests; those already waiting stay. When the same request is submitted on several
 connections, there is one dialog, and it closes when the last submitter of
 those bytes has gone. The same bytes submitted after that, or after the
 broker's request was closed because the broker cannot clear (section 4), are
@@ -603,10 +604,16 @@ name.
 
 Withdrawing: pledge stops signing for that delegation at once and tells the
 broker. A request that waits under it is refused `delegation-withdrawn` and
-its dialog closes. Once a request has passed the first checks, a withdrawal, a
+its dialog closes. A request that came through the broker is refused by the
+broker in the same step (`delegation`, also for a block of the delegation key),
+and the service hears the first of the two refusals; pledge's record has its own
+reason (`delegation-withdrawn`, `blocked`), or `cancelled` where the broker took
+the request back first. Once a request has passed the first checks, a withdrawal, a
 block or the delegation's end can still arrive: pledge looks again before it
 asks, before it signs and as it records an approval, and a signature made
-meanwhile is thrown away. An approval recorded before the withdrawal stands.
+meanwhile is thrown away. An approval recorded before the withdrawal stands, and
+so does a yes that a cancel, or the broker turning not-ready, crosses: the yes is
+for exactly these bytes.
 The broker's answer says whether it stored the withdrawal. pledge
 writes that into the record with the withdrawal; while it is in force but
 not stored, pledge sends it again at every sign-in and at most once a minute
@@ -698,7 +705,9 @@ of each host and name.
 - **It is judged again at every use**, by pledge's own clock: the host's
   certificate is valid, and `at` is not more than the tolerance ahead. One that
   lapsed is not used and not offered. It stays, because its `at` keeps an older
-  entry out; nothing takes an entry out of the store.
+  entry out; nothing takes an entry out of the store. A request is judged against
+  the entry in force as it arrives: a newer entry that replaces the host's key
+  while the request waits does not touch it.
 - **The store**, `services.json` in the state directory: atomic, synced, 0600,
   refused whole if it cannot be read or breaks its form (pledge then does not
   start, as with its other state files: it could let an older entry in). It

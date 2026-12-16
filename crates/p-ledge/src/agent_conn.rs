@@ -282,10 +282,17 @@ fn decide(
         (SignContent::Userauth(_), None) => return End::Refused("host-not-verified"),
     };
     let key_name = key.map_or("?", |key| key.fingerprint.as_str());
-    let verdict = {
-        let Ok(policy) = shared.policy.lock() else { return End::Refused("unavailable") };
-        policy.decide(&SigningRequest { program: program.to_owned(), key: key_name.to_owned(), use_: Some(use_) })
+    let verdict_now = || {
+        let policy = shared.policy.lock().ok()?;
+        Some(policy.decide(&SigningRequest {
+            program: program.to_owned(),
+            key: key_name.to_owned(),
+            use_: Some(use_.clone()),
+        }))
     };
+    let Some(verdict) = verdict_now() else { return End::Refused("unavailable") };
+    // A block set while a signature waits (at a question, a presence check or the key's touch) refuses it.
+    let blocked_meanwhile = || verdict_now().is_none_or(|v| v == Verdict::Refuse(Reason::Blocked));
     let wait = Wait::up_to(shared.dialog_timeout);
     // Where the key asks, its prompt is the presence check (adr/a-plan-keeps-two-steps-as-a-delegation-does.md).
     let key_asks = key.is_some_and(|key| key.protection == Protection::Presence);
@@ -328,9 +335,13 @@ fn decide(
     if let Some(end) = proceed {
         return end;
     }
+    if blocked_meanwhile() {
+        return End::Refused("blocked");
+    }
     let words = prompt_words(content, verified_host);
     let ask = Ask { words: &words, wait: &wait };
     match shared.sign(key_blob, data, &ask) {
+        Ending::Done(_) if blocked_meanwhile() => End::Refused("blocked"),
         Ending::Done(signature) => End::Approved(signature),
         Ending::Declined => declined(shared, program),
         Ending::Closed(Closed::Deadline) => End::Expired,
@@ -721,6 +732,23 @@ mod tests {
         let record = rig.record();
         let last = record.iter().rfind(|e| e["type"] == "signing-request").expect("entry");
         assert_eq!(result_of(last), ("refused", Some("muted")));
+    }
+
+    #[test]
+    fn a_block_set_while_a_signature_waits_at_its_presence_check_refuses_it() {
+        let rig = Rig::new([admit(Admission::AdmitGenerally), yes(), yes()]);
+        let key = rig.shared_key();
+        let data = sshsig("git");
+        let mut git = rig.connect("/usr/bin/git");
+        assert_eq!(exchange(&mut git, &sign_message(&key, &data)).0, SIGN_RESPONSE);
+        let shared = Arc::clone(&rig.shared);
+        rig.dialogs.meanwhile(move || {
+            shared.policy.lock().expect("lock").admit("/usr/bin/git", Admission::Block);
+        });
+        assert_eq!(exchange(&mut git, &sign_message(&key, &data)).0, message::FAILURE);
+        let record = rig.record();
+        let last = record.iter().rfind(|e| e["type"] == "signing-request").expect("entry");
+        assert_eq!(result_of(last), ("refused", Some("blocked")));
     }
 
     #[test]

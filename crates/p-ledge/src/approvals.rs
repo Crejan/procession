@@ -7,8 +7,9 @@
 //! (`answers.rs`); a verdict, an approval and a decline are kept, a passing
 //! condition (`limit`, `muted`, `unavailable`, `blocked`, `presence-failed`) is not. A call's identifier is
 //! used once pledge approved or the person declined; a different request under
-//! it is refused `call-used`. A request that was cancelled is over: the same
-//! bytes submitted again, even before its dialog has closed, are a new request.
+//! it is refused `call-used`. A request that was cancelled before the person's yes is over: the same
+//! bytes submitted again, even before its dialog has closed, are a new request. A yes that a cancel, or the broker
+//! turning not-ready, crosses stands: it is for exactly these bytes.
 //!
 //! A request from the broker is judged after the services' entries that came before it on its connection are verified.
 //!
@@ -97,8 +98,9 @@ struct Inflight {
     /// Set with `cancelled` when the request is refused for a reason that arrived while it waited (a block, a
     /// withdrawal): the dialog closes and the answer is `refused` with it.
     refused: Arc<Mutex<Option<PledgeReason>>>,
-    /// Set with `cancelled` when the broker cannot clear right now: the dialog closes, nothing is answered or stored, the
-    /// broker sends the request again with its next standing. The words say why.
+    /// Set with `cancelled` when the broker cannot clear right now: the dialog closes, nothing is answered or stored
+    /// (unless the person's yes came first: it stands), the broker sends the request again with its next standing.
+    /// The words say why.
     released: Arc<Mutex<Option<&'static str>>>,
     /// How many services' entries came before it, on the connection it was last submitted on.
     entries: Arc<AtomicU64>,

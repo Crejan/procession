@@ -142,13 +142,17 @@ fn url_host(url: &str) -> &str {
     url.split_once("://").map_or("", |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
 }
 
-/// A delegation key the broker blocks issues nothing: said to the person, in the record.
-fn not_blocked(shared: &Shared, issuer: &KeyInfo) -> Result<(), Code> {
-    if !shared.broker_state.is_key_blocked(&issuer.fingerprint) {
+/// A person the broker blocks, and a delegation key it blocks, issue nothing: said to the person, in the record.
+fn not_blocked(shared: &Shared, issuer: Option<&KeyInfo>) -> Result<(), Code> {
+    let why = if shared.broker_state.is_blocked() {
+        "the person is blocked by the broker"
+    } else if issuer.is_some_and(|key| shared.broker_state.is_key_blocked(&key.fingerprint)) {
+        "the delegation key is blocked by the broker"
+    } else {
         return Ok(());
-    }
-    eprintln!("pledge: the delegation key is blocked by the broker: nothing issued");
-    shared.event("issuing-refused", json!({"why": "the delegation key is blocked by the broker"}));
+    };
+    eprintln!("pledge: {why}: nothing issued");
+    shared.event("issuing-refused", json!({"why": why}));
     Err(Code::Refused)
 }
 
@@ -168,9 +172,7 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         eprintln!("pledge: the broker cannot be reached (or has not sent its standing yet): nothing issued");
         return Err(Code::BrokerUnavailable);
     }
-    if let Some(key) = shared.key_with_purpose("delegation") {
-        not_blocked(shared, &key)?;
-    }
+    not_blocked(shared, shared.key_with_purpose("delegation").as_ref())?;
     let mut groups = args.groups;
     if !groups.iter().all(|g| is_group_name(g)) {
         return Err(Code::BadArguments);
@@ -272,7 +274,7 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
         Outcome::Unavailable | Outcome::Cancelled => return Err(Code::Unavailable),
     }
     // A block that arrived while the question was up.
-    not_blocked(shared, &issuer)?;
+    not_blocked(shared, Some(&issuer))?;
     let now = shared.now();
     // The grant just confirmed, fixed in the certificate the delegation key signs.
     let (automatic, ask) = (RatingWords::of(automatic), RatingWords::of(ask));

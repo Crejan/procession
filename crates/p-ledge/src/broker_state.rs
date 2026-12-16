@@ -127,6 +127,8 @@ pub struct Changes {
     pub newly_withdrawn: Vec<String>,
     /// Keys newly blocked.
     pub newly_blocked_keys: Vec<String>,
+    /// Why the file could not be written, if it could not. The restrictions are in memory and in force all the same.
+    pub unsaved: Option<String>,
 }
 
 /// The broker's word as pledge holds it, in memory and in `broker-state.json`.
@@ -252,9 +254,12 @@ impl BrokerState {
     /// Replaces the restrictions, the certificates and the groups with those of a verified standing: a
     /// restriction that is absent lifts. Certificates are kept only if `verify` accepts them.
     ///
+    /// A standing that cannot be saved is in force in memory all the same: the changes come back with the reason in
+    /// [`Changes::unsaved`], so that what waits is refused.
+    ///
     /// # Errors
     ///
-    /// [`Error::Io`] if it cannot be saved.
+    /// [`Error::Refused`] if the state is poisoned; nothing was applied then.
     pub fn apply(&self, standing: &Applied<'_>, verify: &dyn Fn(&str) -> Option<String>) -> Result<Changes> {
         let Applied { blocked, blocked_keys, withdrawn, certificates, groups, now, at } = *standing;
         let kept: Vec<Cert> =
@@ -265,6 +270,7 @@ impl BrokerState {
                 newly_blocked: blocked && !p.blocked,
                 newly_withdrawn: withdrawn.iter().filter(|d| !p.withdrawn.contains(d)).cloned().collect(),
                 newly_blocked_keys: blocked_keys.iter().filter(|k| !p.blocked_keys.contains(k)).cloned().collect(),
+                unsaved: None,
             };
             p.blocked = blocked;
             p.blocked_keys = blocked_keys.to_vec();
@@ -275,8 +281,8 @@ impl BrokerState {
             p.standing_at = at.map(str::to_owned);
             changes
         };
-        self.save()?;
-        Ok(changes)
+        let unsaved = self.save().err().map(|e| e.to_string());
+        Ok(Changes { unsaved, ..changes })
     }
 
     /// Keeps the release a verified standing pins. Whether the person is to be told: it is not this pledge's (`own`), and
@@ -388,7 +394,8 @@ mod tests {
             Changes {
                 newly_blocked: true,
                 newly_withdrawn: strings(&["SHA256:d"]),
-                newly_blocked_keys: strings(&["SHA256:k"])
+                newly_blocked_keys: strings(&["SHA256:k"]),
+                unsaved: None,
             }
         );
         assert!(s.is_blocked() && s.is_key_blocked("SHA256:k") && s.is_withdrawn("SHA256:d"));

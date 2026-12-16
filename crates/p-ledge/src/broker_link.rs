@@ -34,7 +34,7 @@ use p_act::sign::{Fingerprint, Namespace, PublicKey};
 use serde_json::json;
 
 use crate::approvals::Responder;
-use crate::broker_state::{Applied, Withdrawal};
+use crate::broker_state::{Applied, Changes, Withdrawal};
 use crate::setup_client::pin_notice;
 use crate::shared::Shared;
 use crate::version;
@@ -609,11 +609,20 @@ impl Session {
             Ok(changes) => changes,
             Err(e) => return ignored(&format!("it could not be kept: {e}")),
         };
+        // What is waiting is refused now, with the reason that fits; a standing that could not be saved is in force in
+        // memory, so it refuses what waits all the same.
+        self.refuse_waiting(&changes);
+        if let Some(why) = &changes.unsaved {
+            return ignored(&format!("it could not be kept: {why}"));
+        }
         self.link.standing.store(true, Ordering::SeqCst);
         self.not_ready = None;
         self.shared.event("standing-accepted", json!({"n": content.n}));
         self.pinned(content.client_release.as_ref().map(ClientRelease::tag));
-        // What is waiting is refused now, with the reason that fits.
+    }
+
+    /// What is waiting, refused for what a standing newly restricted.
+    fn refuse_waiting(&self, changes: &Changes) {
         if changes.newly_blocked {
             self.shared.approvals.refuse_waiting(|_| true, PledgeReason::Blocked);
         }

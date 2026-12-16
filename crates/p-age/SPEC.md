@@ -109,7 +109,10 @@ signature over the same request, with the time) and both go to the service.
 A refusal or a decline goes back as it is. At the deadline the broker
 forgets the request. **No clearance is given for a person who is not enabled
 at that moment** (`directory.json` can change while a request waits): the answer
-is `refused` `person`, logged `refused:person`.
+is `refused` `person`, logged `refused:person`. The checks of a held answer given
+again (below) are run for an approval that comes back as well, so that a
+delegation that has ended meanwhile refuses it `delegation`, logged
+`approval-lost:delegation`.
 
 **A clearance that cannot be signed.** When `ssh-keygen` fails to sign a
 clearance, the approval stays held and nothing is said to the service. The

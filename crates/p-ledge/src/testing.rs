@@ -343,6 +343,11 @@ mod rig {
             self.stands_at.store(unix, std::sync::atomic::Ordering::SeqCst);
         }
 
+        /// What [`clock_at`](Self::clock_at) sets, for a closure that moves the clock while a dialog is open.
+        pub fn clock_hand(&self) -> Arc<std::sync::atomic::AtomicI64> {
+            Arc::clone(&self.stands_at)
+        }
+
         /// Lets pledge's clock go as it did before [`clock_at`](Self::clock_at).
         pub fn clock_goes(&self) {
             self.clock_at(0);

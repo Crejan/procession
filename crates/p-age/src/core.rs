@@ -1327,18 +1327,14 @@ impl Core {
                     // An approval that comes late is worthless.
                     return self.finish(hash, Outcome::Expired(By::Broker), "expired", now);
                 }
-                if let Some(reason) = self.not_ready(now) {
-                    return self.approval_lost(hash, person, reason, now);
-                }
-                // No clearance for a person who is not active at this moment: the view may have changed since the
-                // request was put to them.
-                if !self.enabled(person) {
-                    return self.finish(
-                        hash,
-                        Outcome::Refused(Refused::Broker(BrokerReason::Person)),
-                        "refused:person",
-                        now,
-                    );
+                // The checks of the first time, again, as for a held answer given again: the view may have changed since
+                // the request was put to the person (the delegation's end, the broker's state, the person's standing).
+                if let Err(reason) = self.recheck(&hash, approved.approval(), now) {
+                    let result = match reason {
+                        BrokerReason::Person => "refused:person".to_owned(),
+                        other => format!("approval-lost:{}", other.wire()),
+                    };
+                    return self.finish(hash, Outcome::Refused(Refused::Broker(reason)), &result, now);
                 }
                 self.sign_and_deliver(hash, approved.approval(), Some("approval-returned"), now)
             }
@@ -1354,21 +1350,6 @@ impl Core {
             Outcome::Expired(_) => self.finish(hash, Outcome::Expired(By::Pledge), "expired", now),
             Outcome::Unknown => self.ignore(now, Some(person), hash, "answer"),
         }
-    }
-
-    /// An approval came back while the broker cannot vouch for anything: the service is answered `refused`
-    /// `not-ready`, there is no clearance, and the broker logs that a person's approval was lost to its own state.
-    fn approval_lost(
-        &mut self,
-        hash: DocumentHash,
-        person: &str,
-        reason: NotReadyReason,
-        now: SystemTime,
-    ) -> Vec<Effect> {
-        let code = reason_for_service(reason);
-        eprintln!("page: an approval by {person} was lost: the broker is not ready ({})", code.wire());
-        // The answer is held, and given again to a service that comes back, like any other.
-        self.finish(hash, Outcome::Refused(Refused::Broker(code)), &format!("approval-lost:{}", code.wire()), now)
     }
 
     fn clearance_for(&self, hash: DocumentHash, approval: &str, now: SystemTime) -> Result<Outcome, ()> {
@@ -2101,6 +2082,18 @@ mod tests {
         f.core.withdraw("jan", PLEDGE, &fp, now(0));
         let v = vetted("jan", AGENT_B, 2, 120);
         assert_eq!(refusal_of(&f.core.submit(SVC, v, now(0))), Some(BrokerReason::Delegation));
+    }
+
+    #[test]
+    fn an_approval_that_comes_back_after_the_delegations_end_is_refused_as_a_delegation() {
+        let mut f = fixture(5);
+        sign_in(&mut f.core, "jan", PLEDGE);
+        // held a minute before the delegation's end, with a deadline well after it
+        let v = vetted("jan", AGENT_A, 1, 8 * 3600 + 300);
+        let hash = v.submit.hash();
+        assert_eq!(refusal_of(&f.core.submit(SVC, v, now(8 * 3600 - 60))), None);
+        let fx = f.core.pledge_answer("jan", answer(hash, approved()), now(8 * 3600 + 10));
+        assert_eq!(refusal_of(&fx), Some(BrokerReason::Delegation));
     }
 
     #[test]

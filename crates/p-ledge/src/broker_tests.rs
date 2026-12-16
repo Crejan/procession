@@ -481,6 +481,41 @@ fn a_block_of_the_delegation_key_refuses_what_waits_under_its_delegations() {
 }
 
 #[test]
+fn a_standing_that_cannot_be_saved_refuses_what_waits() {
+    let mut w = W::new();
+    let agent = w.agent();
+    w.ready();
+    w.lab.rig.dialogs.push(hold());
+    let (waiting, waiting_sig) = w.lab.make(&agent, &["w"], crate::approvals_tests::INTERNAL);
+    let mut svc: Svc = w.lab.connect();
+    svc.submit(&waiting, &waiting_sig);
+    settle(|| dialogs(&w.lab) == 1);
+    // The file cannot be written: its temporary name is taken by a directory.
+    std::fs::create_dir(w.lab.rig.shared.state_dir().join("broker-state.json.new")).expect("dir");
+    let mut withdrawn = w.content();
+    withdrawn.certificates = vec![w.certificate("confirmed"), w.certificate("automatic")];
+    withdrawn.withdrawn = vec![agent.id.parse().expect("fingerprint")];
+    w.send_standing(&withdrawn);
+    assert_eq!(refusal(&svc.answer()), PledgeReason::DelegationWithdrawn, "refused, its dialog closed");
+    assert_eq!(w.events("standing-ignored").len(), 1, "and said that it could not be kept");
+}
+
+#[test]
+fn a_blocked_person_starts_no_agent_and_is_not_asked() {
+    let mut w = W::new();
+    w.ready();
+    let mut blocked = w.content();
+    blocked.certificates = vec![w.certificate("confirmed"), w.certificate("automatic")];
+    blocked.blocked = true;
+    w.send_standing(&blocked);
+    let shown = w.lab.rig.shown().len();
+    w.lab.rig.dialogs.push(yes());
+    let started = crate::agents::start(&w.lab.rig.shared, Lab::start_args(&[], None, None, None));
+    assert_eq!(started.err(), Some(Code::Refused));
+    assert_eq!(w.lab.rig.shown().len(), shown, "no question");
+}
+
+#[test]
 fn a_request_from_the_broker_is_answered_on_the_connection_and_cancel_closes_its_dialog() {
     let mut w = W::new();
     let agent = w.agent();

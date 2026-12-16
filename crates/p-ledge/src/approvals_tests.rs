@@ -803,6 +803,22 @@ fn a_yes_given_as_the_delegation_is_withdrawn_signs_nothing() {
 }
 
 #[test]
+fn a_yes_given_after_the_delegations_end_signs_nothing() {
+    let mut lab = Lab::new();
+    let agent = lab.agent(&["admins"], words("open", "none", "none"), words("secret", "lasting", "outage"), 60);
+    let signatures = crate::testing::count_signatures(&lab.rig.shared);
+    let (call, call_sig) = lab.call(&agent, &[], 300);
+    let (request, sig) = lab.request(&call, &call_sig, INTERNAL, "svc");
+    let end = lab.rig.shared.approvals.delegations.get(&agent.id).expect("delegation").valid_until;
+    let clock = lab.rig.clock_hand();
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.push(yes());
+    lab.rig.dialogs.meanwhile(move || clock.store(end + 1, std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(refusal(&lab.connect().ask(&request, &sig)), PledgeReason::DelegationEnded);
+    assert_eq!(signatures.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
 fn a_withdrawal_after_the_check_and_before_the_request_waits_asks_nobody() {
     let mut lab = Lab::new();
     let agent = lab.default_agent();
