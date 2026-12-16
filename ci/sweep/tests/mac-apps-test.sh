@@ -52,6 +52,7 @@ EOF
 chmod +x "$d/bin/cargo" "$d/bin/docslint" "$d/front-checks" "$d/swift/usr/libexec/swift/bin/swift"
 
 cp "$sweep" "$d/repo/ci/sweep/sweep.sh" || exit 2
+cp "${sweep%/*}/tmpdir-check.sh" "$d/repo/ci/sweep/tmpdir-check.sh" || exit 2
 echo one > "$d/repo/mac/apps/source"
 g() { git -C "$d/repo" -c user.name=test -c user.email=test@example.invalid -c core.hooksPath=/dev/null "$@"; }
 g init -q && g add . && g commit -qm start || exit 2

@@ -32,6 +32,7 @@ crate p-layer '[features]' 'service-tests = []'
 # The sweep's step clock runs the package script, which here has no release to check (ci/package/tests/clock-test.sh).
 echo 'exit 0' > "$d/repo/ci/package/package.sh"
 cp "$sweep" "$d/repo/ci/sweep/sweep.sh" || exit 2
+cp "${sweep%/*}/tmpdir-check.sh" "$d/repo/ci/sweep/tmpdir-check.sh" || exit 2
 cp "${sweep%/*}/dependents.py" "$d/repo/ci/sweep/dependents.py" || exit 2
 # The landing check also holds how tests wait, what a script sets before a function call and where tests can reach the
 # person's state: their scripts, with lists that name nothing.

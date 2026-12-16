@@ -18,6 +18,7 @@ failed=0
 R=$d/repo
 mkdir -p "$R/ci/sweep" "$R/ci/hand-test/tests" "$R/crates/c/mac/hand-test/tests" "$d/tmp" || exit 2
 cp "$sweep" "$R/ci/sweep/sweep.sh" || exit 2
+cp "${sweep%/*}/tmpdir-check.sh" "$R/ci/sweep/tmpdir-check.sh" || exit 2
 cp "$helper" "$R/ci/hand-test/tests/time-limit.sh" || exit 2
 # The program under test looks at what INT was set to when it started: perl says IGNORE for a signal that was ignored at its
 # start and nothing for the default. A signal sent to a child of the test is no sign of it: a shell that sees its child die of

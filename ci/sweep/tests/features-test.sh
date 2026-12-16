@@ -35,6 +35,7 @@ printf '%s\n' '#[test]' 'fn in_its_own_target() {}' > "$d/repo/crates/guarded/te
 # The sweep's step clock runs the package script, which here has no release to check (ci/package/tests/clock-test.sh).
 echo 'exit 0' > "$d/repo/ci/package/package.sh"
 cp "$sweep" "$d/repo/ci/sweep/sweep.sh" || exit 2
+cp "${sweep%/*}/tmpdir-check.sh" "$d/repo/ci/sweep/tmpdir-check.sh" || exit 2
 cp "${sweep%/*}/dependents.py" "$d/repo/ci/sweep/dependents.py" || exit 2
 # The landing check also holds how tests wait: its script, with a list that names nothing.
 cp "${sweep%/*}/waits.py" "$d/repo/ci/sweep/waits.py" && : > "$d/repo/ci/sweep/waits.list" || exit 2

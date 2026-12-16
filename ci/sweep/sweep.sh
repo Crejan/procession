@@ -45,6 +45,11 @@
 # dependencies. It runs in the full set and with --since wherever cargo's steps run, whatever changed. It asks for every
 # target, offline: a machine that has not run `cargo fetch --locked` may lack another system's crates and fails it.
 #
+# Before any step, ci/sweep/tmpdir-check.sh looks at the directory the tests work under (TMPDIR, else /tmp): where it or a directory
+# above it can be written by group or others and is not sticky (a TMPDIR made under umask 002), p-act's keygen tests would refuse
+# their program, and the run stops there with one line naming the directory and its mode, exit 2. Every entry that runs the
+# tests (release.sh, hand-test/session.sh, linux/overlay-run.sh) makes its own directory (mode 0700) under /tmp, which passes.
+#
 # The step waits is ci/sweep/waits.py: every real-time wait in test code and test scripts is the hang guard or is named in
 # ci/sweep/waits.list (doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md). It reads files only (python3, a few
 # seconds). The script's head says what it cannot see.
@@ -89,6 +94,8 @@
 #   sweep-state-test     ci/sweep/tests/state-test.sh, where a file under ci/sweep changed: the step state's own script.
 #   sweep-shell-settings-test  ci/sweep/tests/shell-settings-test.sh, where a file under ci/sweep changed: the step
 #                        shell-settings' own script.
+#   sweep-tmpdir-test    ci/sweep/tests/tmpdir-test.sh, where a file under ci/sweep changed: that a group-writable temporary directory
+#                        stops the sweep before any step, naming it (ci/sweep/tmpdir-check.sh).
 #   sweep-flow-signals-test  ci/sweep/tests/flow-signals-test.sh, where a file under ci/sweep changed: that the flow tests
 #                        start with INT, HUP, QUIT, TERM and PIPE ignored, as under a background job.
 #   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
@@ -178,6 +185,8 @@ case "$1" in
     printf '%s\n' $test_steps | grep -qxF -- "$step" || usage ;;
   *) usage ;;
 esac
+# What the tests work under must be a directory p-act's keygen tests accept (ci/sweep/tmpdir-check.sh): else stop here, naming it.
+sh ci/sweep/tmpdir-check.sh "${TMPDIR:-/tmp}" || exit 2
 if [ -n "$TMPDIR" ]; then
   out="$TMPDIR/sweep"
   mkdir -p "$out" || exit 2
@@ -376,6 +385,7 @@ sweep_tests() {
   run sweep-state-test '^(FAIL|STOP)' sh ci/sweep/tests/state-test.sh
   run sweep-shell-settings-test '^(FAIL|STOP)' sh ci/sweep/tests/shell-settings-test.sh
   run sweep-flow-signals-test '^(FAIL|STOP)' sh ci/sweep/tests/flow-signals-test.sh
+  run sweep-tmpdir-test '^(FAIL|STOP)' sh ci/sweep/tests/tmpdir-test.sh
 }
 clock_test() { run clock-test '^(FAIL|STOP)' sh ci/package/tests/clock-test.sh; }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }
