@@ -521,7 +521,7 @@ offered.
 sh ci/linux/overlay-run.sh                       # HEAD of this checkout, once, on 4 CPUs (GitHub's runner has 4)
 sh ci/linux/overlay-run.sh --cpus 2 --times 3    # three runs in a row, on 2 CPUs
 sh ci/linux/overlay-run.sh COMMIT                # any commit of this checkout
-sh ci/linux/overlay-run.sh --candidate           # 20 repeats of the tests on 2 busy CPUs: before a release candidate
+sh ci/linux/overlay-run.sh --candidate           # one run of the tests on 2 busy CPUs: at a release candidate
 sh ci/linux/overlay-run.sh --summarize LOG       # the verdict of a log again
 sh ci/linux/overlay-run.sh --help
 ```
@@ -557,16 +557,18 @@ after a SIGKILL `rm -rf` the `run.*` directory):
 
 The two cargo commands in `overlay-run.sh` are the same text as in `ci/package/build-in-container.sh`; the check
 `overlay_run_runs_the_test_commands_of_build_in_container_in_its_order` in `ci/linux/tests/run-tests.sh` holds them together.
-The full sweep (`ci/sweep/sweep.sh`) has the step `overlay-run`: one run on 4 CPUs. The landing check does not run it.
+Neither the full sweep (`ci/sweep/sweep.sh`) nor the landing check runs it: a release candidate runs it once (`--candidate`, below).
 
 ### Repeats on busy CPUs
 
 A test that waits on the clock fails once in many runs, and only where the machine is slow. Runs with idle CPUs beside them
-do not find it: eight such runs of one commit were green, and the same commit failed on GitHub's runner.
+do not find it: eight such runs of one commit were green, and the same commit failed on GitHub's runner. Since the decision
+of 2026-12-15 (below), such a fault is mended by its cause and kept out by the check of how tests wait, and the candidate
+does not repeat; the repeats stay as a tool for measuring the rate of a fault that is known.
 
 ```
-sh ci/linux/overlay-run.sh --candidate                             # --cpus 2 --repeat 20 --jobs 4 --load 1
-sh ci/linux/overlay-run.sh --repeat 10 --cpus 4 --jobs 2 --load 1  # the same on 4 CPUs, 10 repeats
+sh ci/linux/overlay-run.sh --candidate                             # --cpus 2 --repeat 1 --jobs 1 --load 1
+sh ci/linux/overlay-run.sh --repeat 10 --cpus 4 --jobs 2 --load 1  # 10 repeats on 4 CPUs, for a rate
 ```
 
 `--repeat N` builds the test programs once, in a root of its own (`cargo test --no-run` with the features of each of the two
@@ -583,23 +585,30 @@ about once a second. The script starts and ends both; each also ends by itself w
 
 The verdict has one line `FAILED binary test: in K of N: file:line: message` for every test that failed, with the first panic
 of its first failure, then the `RESULT` line. With `--candidate` the line before it is
-`the_release_test_set_stays_green_over_twenty_repeats_on_two_busy_cpus: PASS` or `FAIL`.
+`the_release_test_set_stays_green_as_a_fresh_account_on_two_busy_cpus: PASS` or `FAIL`.
 
-**The condition of a release candidate.** `--candidate` is green on the commit that is to be tagged. It takes about
-50 minutes: the build some 2 minutes, then 5 repeats of about 9 minutes in each of the 4 roots (measured on the guest with
-12 CPUs, 8 of them used here, and other builders running). It needs some 30 GB of free disk. It runs longer than one
-foreground call of an agent may: start it in the background and wait for it in calls of under 600 s.
+**The condition of a release candidate.** `--candidate` is green on the commit that is to be tagged: one run, on 2 CPUs
+with one busy loop on each. It is the only place the test part runs as a fresh account on an overlay root; the full sweep
+and the landing check do not run it. It needs some 30 GB of free disk. It takes the build (some 2 minutes) and one pass of
+the two test commands on 2 busy CPUs (about 9 minutes in the series of 2026-12-14, 4 roots at once); that is about 11
+minutes in all (an estimate from those two figures, not a run of the one-run form). It runs longer than one foreground call
+of an agent may: start it in the background and wait for it in calls of under 600 s.
 
-**What a green series does not show.** A test that passed 20 times may still fail in up to about 1 run of 7 (95% confidence),
-and a rarer fault passes most series. The first series run this way was green 20 of 20 on a commit that had just failed on
-GitHub's runner: that fault needed a writer held up for tens of milliseconds between two steps of one write, which this
-load did not do. So the series finds waits that are too short for a slow machine, not a race with a narrow window; for that,
-read the test, or hold up one side of it on purpose. Nor does it show what is listed below under what only GitHub's runner
+**Decision of 2026-12-15 (the operator).** At a candidate the run as a fresh account happens once instead of 20 times, and
+the full check no longer runs it. It follows the decision of 2026-12-11 linked below: a test whose result depends on the machine's speed is mended by its cause, not by repetitions, and the check of how tests wait enforces the cause at every landing.
+What it replaces, as measured: the step `overlay-run` of the full sweep took 361 s of that sweep's 829 s (commit ee6f3e2,
+2026-12-15, load on the 12 CPUs of the guest about 21), and ran the same 2559 tests again as a fresh account; the 20
+repeats of `--candidate` took about 40 minutes (2026-12-14, 19:57 to 20:38). In that record the repeats found no defect of
+the product.
+
+**What a green run does not show.** One green run says little about a rate: a fault that shows in 1 run of 10 passes it most
+of the time. The 20 repeats did not show every such fault either: they were green 20 of 20 on a commit that had just failed on GitHub's
+runner, because that fault needed a writer held up for tens of milliseconds between two steps of one write. Such a fault is found by reading the
+test, or by holding up one side of it on purpose. Nor does the run show what is listed below under what only GitHub's runner
 shows: docker's limits, the runner's kernel and disk.
 
-The full sweep keeps its one run on 4 CPUs; the repeats are not part of it (they are the step before a candidate, not before
-every rollout), and not part of the landing check. On a red repeat the test is mended by its cause, never by a longer
-limit: [a test waits for an event or moves its own clock](../../doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md).
+On a red run the test is mended by its cause, never by a longer limit:
+[a test waits for an event or moves its own clock](../../doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md).
 `--candidate` also runs `ci/sweep/waits.py --candidate` on the commit before anything is built, and is red where a wait
 is unlisted or a file is still to be mended.
 

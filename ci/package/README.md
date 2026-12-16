@@ -488,8 +488,8 @@ sees them, preserve's snapshot helper and first backup), the terminal tests
 with a pseudo-terminal required (`pty-check.sh`; the same tests run in `test`
 without requiring one), preserve over Apple's `ssh` as a run of its own
 (`sftp-run.sh`; its tests run in `test` and `reserve-engine`), and the lints and
-source checks of the full sweep. Run on no Mac: the sweep's `overlay-run` and
-`probe-broker`, which are Linux only.
+source checks of the full sweep. Run on no Mac: the sweep's `probe-broker`,
+which is Linux only.
 
 How long the tests take on a Mac is not measured. The log's line
 `step 3: green (N min M s)` says it.

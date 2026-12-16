@@ -9,7 +9,7 @@
 # the guest", for what this run shows and what only GitHub's runner shows.
 #
 #   sh ci/linux/overlay-run.sh [--cpus N] [--times N] [COMMIT]
-#   sh ci/linux/overlay-run.sh --candidate [COMMIT]  the condition of a release candidate: 20 repeats of the tests on 2 busy CPUs
+#   sh ci/linux/overlay-run.sh --candidate [COMMIT]  the condition of a release candidate: one run of the tests on 2 busy CPUs
 #   sh ci/linux/overlay-run.sh --repeat N [--jobs J] [--load K] [--cpus N] [COMMIT]
 #   sh ci/linux/overlay-run.sh --summarize LOG       the verdict of a log this script wrote, in its words
 #   sh ci/linux/overlay-run.sh --help
@@ -381,7 +381,7 @@ usage: sh ci/linux/overlay-run.sh [--cpus N | --cpu-list LIST] [--times N] [--st
        sh ci/linux/overlay-run.sh --candidate [COMMIT]
        sh ci/linux/overlay-run.sh --repeat N [--jobs J] [--load K] [--cpus N] [--step-limit SECONDS] [COMMIT]
        sh ci/linux/overlay-run.sh --summarize LOG
-  --candidate       --cpus 2 --repeat 20 --jobs 4 --load 1: what a release candidate has to pass
+  --candidate       --cpus 2 --repeat 1 --jobs 1 --load 1: what a release candidate has to pass (one run)
   --repeat N        build once, then run the two test commands N times without building again; a red one does not end it
   --jobs J          spread the repeats over J roots at once, each on CPUs of its own (default 1)
   --load K          K busy loops on every CPU of the runs, and a writer on the disk of the state directory (default 0)
@@ -412,7 +412,7 @@ while [ $# -gt 0 ]; do
     --restic) [ $# -ge 2 ] || stop "--restic wants a file"; RESTIC=$2; shift 2 ;;
     --limit) [ $# -ge 2 ] || stop "--limit wants a number of seconds"; LIMIT=$2; shift 2 ;;
     --repo) [ $# -ge 2 ] || stop "--repo wants a directory"; REPO=$2; shift 2 ;;
-    --candidate) CANDIDATE=1 CPUS=2 REPEAT=20 JOBS=4 LOAD=1; shift ;;
+    --candidate) CANDIDATE=1 CPUS=2 REPEAT=1 JOBS=1 LOAD=1; shift ;;
     --repeat) [ $# -ge 2 ] || stop "--repeat wants a number"; REPEAT=$2; shift 2 ;;
     --jobs) [ $# -ge 2 ] || stop "--jobs wants a number"; JOBS=$2; shift 2 ;;
     --load) [ $# -ge 2 ] || stop "--load wants a number"; LOAD=$2; shift 2 ;;
@@ -663,7 +663,7 @@ vrc=$?
   if [ -n "$CANDIDATE" ]; then
     verdict=FAIL
     [ "$vrc" != 0 ] || verdict=PASS
-    echo "the_release_test_set_stays_green_over_twenty_repeats_on_two_busy_cpus: $verdict"
+    echo "the_release_test_set_stays_green_as_a_fresh_account_on_two_busy_cpus: $verdict"
   fi
   tail -n 1 "$LOG.verdict"
 } | tee -a "$LOG"
