@@ -16,6 +16,10 @@ use crate::schedule::Hold;
 /// (`verify::check_part`).
 pub const MAINTENANCE_EVERY: Duration = Duration::from_secs(30 * 86_400);
 
+/// The daemon's prune after a scheduled backup is due this long after the last one that succeeded (Atticus: at most every
+/// 24 hours), where the backups come every 45 minutes.
+pub const PRUNE_EVERY: Duration = Duration::from_secs(86_400);
+
 /// The jobs that keep a repository in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -39,6 +43,14 @@ impl Maintenance {
 
     pub fn from_name(name: &str) -> Option<Maintenance> {
         Maintenance::ALL.into_iter().find(|task| task.name() == name)
+    }
+
+    /// How long after a success the daemon's own job of this kind is due again.
+    pub fn every(self) -> Duration {
+        match self {
+            Maintenance::Prune => PRUNE_EVERY,
+            Maintenance::Check | Maintenance::Verify => MAINTENANCE_EVERY,
+        }
     }
 }
 
@@ -146,11 +158,12 @@ pub struct MaintenanceEntry {
     pub cause: Option<MaintenanceCause>,
 }
 
-/// Whether a check or a restore test with `entry` on record is due at `now`: none on record, the last one did not end
-/// `ok`, or its success is [`MAINTENANCE_EVERY`] old, or dated after now (a clock that was set back).
-pub fn due(entry: Option<&MaintenanceEntry>, now: SystemTime) -> bool {
+/// Whether the daemon's own job of kind `task` with `entry` on record is due at `now`: none on record, the last one did
+/// not end `ok` (it failed or was skipped), or its success is [`Maintenance::every`] old, or dated after now (a clock
+/// that was set back). A person's job counts as any: it is in the ledger as the daemon's is.
+pub fn due(task: Maintenance, entry: Option<&MaintenanceEntry>, now: SystemTime) -> bool {
     let Some(entry) = entry.filter(|e| e.result == MaintenanceResult::Ok) else { return true };
-    entry.last_success.and_then(|at| now.duration_since(at).ok()).is_none_or(|age| age >= MAINTENANCE_EVERY)
+    entry.last_success.and_then(|at| now.duration_since(at).ok()).is_none_or(|age| age >= task.every())
 }
 
 #[cfg(test)]
@@ -213,19 +226,27 @@ mod tests {
     }
 
     #[test]
-    fn a_check_and_a_restore_test_are_due_a_month_after_a_success_and_at_once_after_anything_else() {
+    fn a_check_and_a_restore_test_are_due_a_month_after_a_success_a_prune_a_day_after_and_at_once_after_anything_else()
+    {
         let ok = MaintenanceEntry {
             last_run: t(100),
             last_success: Some(t(100)),
             result: MaintenanceResult::Ok,
             cause: None,
         };
-        assert!(due(None, t(100)));
-        assert!(!due(Some(&ok), t(129)));
-        assert!(due(Some(&ok), t(130)));
-        assert!(due(Some(&ok), t(99)), "a clock set back");
-        for result in [MaintenanceResult::Failed, MaintenanceResult::Skipped] {
-            assert!(due(Some(&MaintenanceEntry { result, ..ok }), t(101)), "{result:?}");
+        assert!(due(Maintenance::Check, None, t(100)));
+        assert!(!due(Maintenance::Check, Some(&ok), t(129)));
+        assert!(due(Maintenance::Check, Some(&ok), t(130)));
+        assert!(due(Maintenance::Check, Some(&ok), t(99)), "a clock set back");
+        // a prune is due a day after its success, not a month
+        let hours = |h: u64| t(100) + Duration::from_secs(h * 3600);
+        assert!(!due(Maintenance::Prune, Some(&ok), hours(23)));
+        assert!(due(Maintenance::Prune, Some(&ok), hours(24)));
+        assert!(due(Maintenance::Prune, None, t(100)));
+        for task in [Maintenance::Check, Maintenance::Prune] {
+            for result in [MaintenanceResult::Failed, MaintenanceResult::Skipped] {
+                assert!(due(task, Some(&MaintenanceEntry { result, ..ok }), hours(1)), "{task:?} {result:?}");
+            }
         }
     }
 }

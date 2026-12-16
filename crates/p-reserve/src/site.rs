@@ -354,6 +354,9 @@ pub(crate) struct Site {
     pub(crate) pledge: Box<dyn Pledge>,
     /// preserve's state directory; `None` where the user database names no home.
     pub(crate) state: Option<PathBuf>,
+    /// The home of the running user by the user database; `None` where it names none. It is where the source `home`
+    /// is and where pledge's default state directory lies.
+    pub(crate) home: Option<PathBuf>,
     /// How `ssh` reaches the login's key; `None` where this preserve has no way to it, and then no link is made.
     pub(crate) login: Option<Login>,
 }
@@ -387,6 +390,7 @@ fn site_of(
     own: OwnTeam,
     temporary: Option<PathBuf>,
     state: Option<PathBuf>,
+    home: Option<PathBuf>,
     system: Arc<dyn relay::System>,
 ) -> Site {
     // Without a temporary directory nothing is found there and no socket can be made: both are said where they are used.
@@ -396,6 +400,7 @@ fn site_of(
         login: login(&form, &temporary.unwrap_or_default(), &sockets, Arc::clone(&system)),
         pledge: answerer(&form, &sockets, system),
         state,
+        home,
     }
 }
 
@@ -428,7 +433,23 @@ pub(crate) enum NotTaken {
 
 static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
+/// Where pledge's state lies in a home, as its default is.
+const PLEDGE_STATE: &str = "Library/Application Support/pledge";
+
 impl Site {
+    /// What no backup of a Mac stores, whatever any file says: preserve's state directory, which holds the repository
+    /// password (the person alone holds it, and a copy in every snapshot would be one), and pledge's default state
+    /// directory, which holds the VPN key in the clear (a copy would outlive its revocation and restores to no use).
+    /// Both are named by the user database's home, as the state directory is, never by `HOME`.
+    pub(crate) fn always_left_out(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self.state.iter().cloned().collect();
+        if let Some(home) = &self.home {
+            paths.push(home.join(PLEDGE_STATE));
+            paths.push(home.join("Library/Application Support/p-reserve"));
+        }
+        paths
+    }
+
     pub(crate) fn password_file(&self) -> PathBuf {
         self.state.as_ref().map_or_else(PathBuf::new, |state| state.join(PASSWORD_FILE))
     }
@@ -619,6 +640,7 @@ mod mac {
             p_ermit::xpc::own_team(),
             temporary_directory(),
             state,
+            super::home(),
             Arc::new(LibXpc),
         )
     }
@@ -746,11 +768,17 @@ pub(crate) mod model {
             self.asked.load(Ordering::SeqCst)
         }
 
-        /// A Mac whose pledge this is, with preserve's state in `state`.
+        /// A Mac whose pledge this is, with preserve's state in `state` and no home the user database names.
         pub(crate) fn mac(&self, state: &Path, agent_socket: &Path) -> Targets {
+            self.mac_at(None, state, agent_socket)
+        }
+
+        /// A Mac as [`Model::mac`], whose user's home is `home`.
+        pub(crate) fn mac_at(&self, home: Option<&Path>, state: &Path, agent_socket: &Path) -> Targets {
             Targets::Site(Arc::new(Site {
                 pledge: Box::new(self.clone()),
                 state: Some(state.to_owned()),
+                home: home.map(Path::to_owned),
                 login: Some(Login::Agent(agent_socket.to_owned())),
             }))
         }
@@ -990,7 +1018,7 @@ mod tests {
         let state = dir.path().join("state");
         let of = |release, own| {
             let system = Arc::clone(&session) as Arc<dyn relay::System>;
-            site_of(release, own, Some(dir.path().to_owned()), Some(state.clone()), system)
+            site_of(release, own, Some(dir.path().to_owned()), Some(state.clone()), None, system)
         };
         let unread = || OwnTeam::NotRead("SecCodeCopySelf gave no result, status -1".to_owned());
         for (release, own) in

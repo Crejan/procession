@@ -27,9 +27,10 @@ use rustic_core::{
 };
 
 use crate::engine::{
-    BackupSummary, BrowseError, CheckSummary, Engine, EngineError, Node, NodeKind, PruneSummary, RestoreStep,
+    BackupSummary, BrowseError, CheckSummary, Engine, EngineError, Keep, Node, NodeKind, PruneSummary, RestoreStep,
     RestoreSummary, Retention, Slice, Snapshot, check_destination,
 };
+use crate::leave_out;
 use crate::outcome::Outcome;
 use crate::sftp::{SftpBackend, SftpFailure, SftpOptions};
 
@@ -256,6 +257,7 @@ impl RusticEngine {
         kind: Kind,
         recorded_as: &Path,
         tags: &[String],
+        leave_out: &[String],
     ) -> Result<BackupSummary, EngineError> {
         if self.backed_up.load(Ordering::Relaxed) {
             return Err(fail(
@@ -279,6 +281,10 @@ impl RusticEngine {
             Err(e) => return Err(fail(Outcome::Failed, format!("cannot look at the tree: {e}"))),
         }
         let text = tree.to_str().ok_or_else(|| fail(Outcome::Failed, "the tree is not UTF-8"))?;
+        // Before anything is stored, and without the pattern in the words: it is the person's.
+        let globs = leave_out::globs(tree, leave_out).map_err(|number| {
+            fail(Outcome::Failed, format!("pattern {number} of what the backup leaves out cannot be read"))
+        })?;
         let paths = PathList::from_string(text)
             .map_err(|e| named(&e))?
             .sanitize()
@@ -291,6 +297,7 @@ impl RusticEngine {
         // set before the backup, not after: one that fails half-way has stored blobs this index lacks as well
         self.backed_up.store(true, Ordering::Relaxed);
         let mut backup_options = BackupOptions::default();
+        backup_options.excludes.globs = globs;
         if recorded_as != tree {
             backup_options.as_path = Some(recorded_as.to_path_buf());
         }
@@ -427,12 +434,18 @@ impl Engine for RusticEngine {
         self.write_out(&node, destination, go_on)
     }
 
-    fn backup_as(&self, tree: &Path, recorded_as: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
-        self.store(tree, Kind::Tree, recorded_as, tags)
+    fn backup_as(
+        &self,
+        tree: &Path,
+        recorded_as: &Path,
+        tags: &[String],
+        leave_out: &[String],
+    ) -> Result<BackupSummary, EngineError> {
+        self.store(tree, Kind::Tree, recorded_as, tags, leave_out)
     }
 
     fn backup_file(&self, file: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
-        self.store(file, Kind::File, file, tags)
+        self.store(file, Kind::File, file, tags, &[])
     }
 
     fn prune(&self, retention: &Retention, dry_run: bool) -> Result<PruneSummary, EngineError> {
@@ -502,7 +515,12 @@ impl Engine for RusticEngine {
 
 /// The rules of a policy as rustic's `KeepOptions`.
 fn keep_options(retention: &Retention) -> Result<KeepOptions, EngineError> {
-    let count = |n: Option<u32>| n.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
+    let count = |n: Option<Keep>| {
+        n.map(|keep| match keep {
+            Keep::Count(n) => i32::try_from(n).unwrap_or(i32::MAX),
+            Keep::Unlimited => -1,
+        })
+    };
     let mut keep = KeepOptions::default()
         .keep_last(count(retention.keep_last))
         .keep_hourly(count(retention.keep_hourly))
@@ -510,9 +528,14 @@ fn keep_options(retention: &Retention) -> Result<KeepOptions, EngineError> {
         .keep_weekly(count(retention.keep_weekly))
         .keep_monthly(count(retention.keep_monthly))
         .keep_yearly(count(retention.keep_yearly));
-    if let Some(days) = retention.keep_within_days {
-        let span = Span::new().try_days(i64::from(days)).map_err(|e| fail(Outcome::Failed, e.to_string()))?;
-        keep = keep.keep_within(Some(span));
+    match retention.keep_within_days {
+        Some(Keep::Count(days)) => {
+            let span = Span::new().try_days(i64::from(days)).map_err(|e| fail(Outcome::Failed, e.to_string()))?;
+            keep = keep.keep_within(Some(span));
+        }
+        // every snapshot made within no limit of the newest is every snapshot
+        Some(Keep::Unlimited) => keep = keep.keep_last(Some(-1)),
+        None => {}
     }
     Ok(keep)
 }
@@ -1058,7 +1081,7 @@ mod tests {
             .collect();
         put(mount.join("big.bin"), &big).unwrap();
 
-        let first = engine.backup_as(&mount, recorded, &["home".to_owned()]).unwrap();
+        let first = engine.backup_as(&mount, recorded, &["home".to_owned()], &[]).unwrap();
         assert_eq!(first.files, 1);
         let snapshots = engine.snapshots().unwrap();
         assert_eq!(snapshots[0].paths, vec!["/Users/a".to_owned()], "never the mount's path");
@@ -1067,7 +1090,7 @@ mod tests {
         let mount2 = root.join("mount2/Users/a");
         mkdir_all(&mount2).unwrap();
         put(mount2.join("big.bin"), &big).unwrap();
-        let again = open().backup_as(&mount2, recorded, &[]).unwrap();
+        let again = open().backup_as(&mount2, recorded, &[], &[]).unwrap();
         assert!(again.added_bytes < 50_000, "the first snapshot is the parent: {again:?}");
 
         let reopened = open();
@@ -1075,8 +1098,67 @@ mod tests {
         reopened.restore("latest", "/Users/a", &into).unwrap();
         assert!(fs::read(into.join("big.bin")).unwrap() == big);
         for bad in ["relative", "/Users/../etc"] {
-            assert_eq!(open().backup_as(&mount, Path::new(bad), &[]).unwrap_err().outcome, Outcome::Failed, "{bad}");
+            assert_eq!(
+                open().backup_as(&mount, Path::new(bad), &[], &[]).unwrap_err().outcome,
+                Outcome::Failed,
+                "{bad}"
+            );
         }
+    }
+
+    #[test]
+    fn what_a_backup_is_told_to_leave_out_is_left_out_as_restics_exclude_would_and_a_pattern_it_cannot_read_stores_nothing()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, _) = made(&root);
+        // a tree whose path holds what a glob reads specially
+        let tree = root.join("mount [1] {x}/Users/a");
+        for file in [
+            "a.txt",
+            "only-top.txt",
+            "sub/only-top.txt",
+            "sub/keep.txt",
+            "Downloads/x",
+            "sub/Downloads/y",
+            "movie.iso",
+            "deep/er/movie.iso",
+            "Library/Caches/c",
+            "sub/Library/Caches/c2",
+            "Library/other",
+            "Application Support/pledge/key",
+        ] {
+            mkdir_all(tree.join(file).parent().unwrap()).unwrap();
+            put(tree.join(file), file).unwrap();
+        }
+        let patterns: Vec<String> =
+            ["Downloads", "*.iso", "Library/Caches", "/only-top.txt", "/Application Support/pledge"]
+                .map(str::to_owned)
+                .into();
+        let open = || RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap();
+        for bad in ["[a", "a**b", "{a"] {
+            let err = open().backup_as(&tree, Path::new("/Users/a"), &[], &[bad.to_owned()]).unwrap_err();
+            assert_eq!(err.outcome, Outcome::Failed, "{bad}");
+            assert!(!err.detail.contains(bad), "the person's pattern is not in the words");
+        }
+        assert!(open().snapshots().unwrap().is_empty(), "nothing was stored");
+
+        let stored = open().backup_as(&tree, Path::new("/Users/a"), &[], &patterns).unwrap();
+        let reopened = open();
+        let mut found = Vec::new();
+        let mut walk = vec![String::new()];
+        while let Some(at) = walk.pop() {
+            for node in reopened.list("latest", &format!("/Users/a/{at}")).unwrap() {
+                let name = format!("{at}{}", String::from_utf8(node.name).unwrap());
+                match node.kind {
+                    NodeKind::Dir => walk.push(format!("{name}/")),
+                    _ => found.push(name),
+                }
+            }
+        }
+        found.sort();
+        assert_eq!(found, ["Library/other", "a.txt", "sub/keep.txt", "sub/only-top.txt"]);
+        assert_eq!(stored.files, 4);
     }
 
     #[test]
@@ -1183,17 +1265,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let (repo, source, ids) = history(&root, 4);
-        let policy = Retention { keep_last: Some(2), ..Retention::default() };
+        let policy = Retention { keep_last: Some(Keep::Count(2)), ..Retention::default() };
 
         // a policy that is none, or keeps nothing of a rule, changes nothing
         let before = tree_listing(&repo);
-        for refused in [Retention::default(), Retention { keep_daily: Some(0), ..policy }] {
+        for refused in [Retention::default(), Retention { keep_daily: Some(Keep::Count(0)), ..policy }] {
             assert_eq!(reopen(&repo).prune(&refused, false).unwrap_err().outcome, Outcome::Failed);
         }
         // and a dry run says what it would do and changes nothing
         let dry = reopen(&repo).prune(&policy, true).unwrap();
         assert_eq!((dry.forgotten.clone(), dry.kept, dry.dry_run), (ids[..2].to_vec(), 2, true));
         assert_eq!(tree_listing(&repo), before);
+        // "unlimited" keeps every snapshot, whichever rule says it
+        for keeps in [
+            Retention { keep_last: Some(Keep::Unlimited), ..Retention::default() },
+            Retention { keep_within_days: Some(Keep::Unlimited), ..Retention::default() },
+        ] {
+            let all = reopen(&repo).prune(&keeps, true).unwrap();
+            assert_eq!((all.forgotten.len(), all.kept), (0, 4), "{keeps:?}");
+        }
 
         let done = reopen(&repo).prune(&policy, false).unwrap();
         assert_eq!(done.forgotten, ids[..2].to_vec());
@@ -1229,7 +1319,8 @@ mod tests {
                 newest.push(reopen(&repo).backup(&tree, &[name.to_owned()]).unwrap().snapshot);
             }
         }
-        let done = reopen(&repo).prune(&Retention { keep_last: Some(1), ..Retention::default() }, false).unwrap();
+        let done =
+            reopen(&repo).prune(&Retention { keep_last: Some(Keep::Count(1)), ..Retention::default() }, false).unwrap();
         assert_eq!((done.forgotten.len(), done.kept), (4, 2));
         let left: Vec<String> = reopen(&repo).snapshots().unwrap().into_iter().map(|s| s.id).collect();
         assert!(left.contains(&newest[2]) && left.contains(&newest[5]) && left.len() == 2, "{left:?}");

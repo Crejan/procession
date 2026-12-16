@@ -153,26 +153,56 @@ impl BackupSummary {
     }
 }
 
+/// What one retention rule keeps: the newest N snapshots of its kind (N at least 1), or every one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    Count(u32),
+    /// Every snapshot of the rule's kind (restic's word; rustic's -1). In a file: `"unlimited"`.
+    Unlimited,
+}
+
+impl<'de> Deserialize<'de> for Keep {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Keep, D::Error> {
+        struct Words;
+        impl serde::de::Visitor<'_> for Words {
+            type Value = Keep;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a number of at least 1, or \"unlimited\"")
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<Keep, E> {
+                u32::try_from(n).map(Keep::Count).map_err(|_| E::custom("a number that is too large"))
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<Keep, E> {
+                u64::try_from(n).map_err(|_| E::custom("a number of at least 1")).and_then(|n| self.visit_u64(n))
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Keep, E> {
+                (text == "unlimited").then_some(Keep::Unlimited).ok_or_else(|| E::custom("not \"unlimited\""))
+            }
+        }
+        deserializer.deserialize_any(Words)
+    }
+}
+
 /// How many snapshots to keep: the retention policy of a target. A snapshot is kept if any rule keeps it; the
 /// rules apply per group of snapshots of one host and path, and the newest snapshot of a group is always kept. A
 /// rule that is not set keeps nothing of its own. No rule at all is no policy, and nothing is forgotten without one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Retention {
     /// The newest N snapshots.
-    pub keep_last: Option<u32>,
+    pub keep_last: Option<Keep>,
     /// The newest snapshot of each of the last N hours, days, weeks, months and years.
-    pub keep_hourly: Option<u32>,
-    pub keep_daily: Option<u32>,
-    pub keep_weekly: Option<u32>,
-    pub keep_monthly: Option<u32>,
-    pub keep_yearly: Option<u32>,
+    pub keep_hourly: Option<Keep>,
+    pub keep_daily: Option<Keep>,
+    pub keep_weekly: Option<Keep>,
+    pub keep_monthly: Option<Keep>,
+    pub keep_yearly: Option<Keep>,
     /// Every snapshot made within N days of the newest one.
-    pub keep_within_days: Option<u32>,
+    pub keep_within_days: Option<Keep>,
 }
 
 impl Retention {
     /// The rules that are set.
-    fn rules(&self) -> [Option<u32>; 7] {
+    fn rules(&self) -> [Option<Keep>; 7] {
         [
             self.keep_last,
             self.keep_hourly,
@@ -192,7 +222,7 @@ impl Retention {
     /// Whether a rule is set to 0, which would keep none of what it governs: refused, as a policy that keeps
     /// nothing is not one.
     pub fn has_zero(&self) -> bool {
-        self.rules().contains(&Some(0))
+        self.rules().contains(&Some(Keep::Count(0)))
     }
 }
 
@@ -288,14 +318,25 @@ pub trait Engine {
     /// through an engine is read, and another backup is made, only after the repository is opened again. An
     /// engine that has made a backup refuses another (`failed`).
     fn backup(&self, tree: &Path, tags: &[String]) -> Result<BackupSummary, EngineError> {
-        self.backup_as(tree, tree, tags)
+        self.backup_as(tree, tree, tags, &[])
     }
 
     /// As [`Engine::backup`], for a `tree` that is read from another place than the one it is recorded under: the
     /// snapshot holds `recorded_as` as its path, and its parent is the latest snapshot of that path. A snapshot of a
     /// Mac's volume is read from a mount and recorded under the files' own paths. `recorded_as` is absolute and has
     /// no `..`.
-    fn backup_as(&self, tree: &Path, recorded_as: &Path, tags: &[String]) -> Result<BackupSummary, EngineError>;
+    ///
+    /// `leave_out` are patterns of what the snapshot does not hold, in the form of restic's `--exclude` (see
+    /// [`crate::leave_out`]): `*` and `?` within a name, `**` across directories; a pattern that does not start with `/`
+    /// matches at any depth below `tree`, one that starts with `/` names a path from `tree`'s root. A directory that
+    /// matches is left out with all it holds. A pattern the engine cannot read is a `failed` backup that stores nothing.
+    fn backup_as(
+        &self,
+        tree: &Path,
+        recorded_as: &Path,
+        tags: &[String],
+        leave_out: &[String],
+    ) -> Result<BackupSummary, EngineError>;
 
     /// As [`Engine::backup`], for one regular file in place of a tree: a dump that is a file. It is recorded under its
     /// own path.

@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use p_reserve_core::books::Books;
 use p_reserve_core::dump::{self, Dump};
 use p_reserve_core::engine::BackupSummary;
+use p_reserve_core::leave_out;
 use p_reserve_core::lock::Locks;
 use p_reserve_core::marker::{Job, JobKind};
 use p_reserve_core::snapshot::fda::{self, Access};
@@ -155,7 +156,7 @@ impl Session {
         from: &Targets,
         ledger: Option<&std::path::Path>,
     ) -> Result<Session, Failure> {
-        let config = Config::load(config, from)
+        let config = Config::load_or_empty(config, from)
             .map_err(|e| plain(e.to_string()))?
             .ok_or_else(|| plain(format!("{} does not exist", config.display())))?;
         let books = open_books(&config, ledger)?;
@@ -276,13 +277,22 @@ pub(crate) fn back_up(config: &Config, pair: &Pair, machine: &Machine) -> Result
     if let Some(dump) = &source.dump {
         return back_up_dump(config, &source.name, dump, target, &password);
     }
+    // What a Mac leaves out, read now and refused before anything is opened or stored: a person's file that cannot be
+    // used is no reason to take the default list in its place.
+    let leave_out = match &config.from {
+        Targets::Site(site) => {
+            leave_out::list(source.root(), &site.always_left_out(), source.name == crate::config::HOME_SOURCE)
+                .map_err(|why| Stopped { run: Run::failed_because(Cause::ExcludesRefused), detail: why.to_string() })?
+        }
+        Targets::Configured => Vec::new(),
+    };
     let engine = crate::repo::engine(&at, &password)?;
     // After the repository is open, so that the snapshot is as fresh as the backup that reads it.
     let (reading, fallback) =
         source::plan(source.root(), source.mode(), &machine.volume, &machine.mounts, &*machine.helper)
             .map_err(|why| Stopped { run: Run::failed_because(why.cause()), detail: why.to_string() })?;
     let mut note = fallback.map(|why| format!("{why}; the tree is read live, as its configuration allows"));
-    let stored = engine.backup_as(&reading.tree, source.root(), std::slice::from_ref(&source.name));
+    let stored = engine.backup_as(&reading.tree, source.root(), std::slice::from_ref(&source.name), &leave_out);
     if let Some(hold) = &reading.hold
         && let Err(why) = machine.helper.release(hold)
     {

@@ -17,6 +17,7 @@ pub mod freshness;
 pub mod guard;
 pub mod health;
 pub mod instance;
+pub mod leave_out;
 pub mod ledger;
 pub mod lock;
 pub mod maintenance;

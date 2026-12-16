@@ -1444,6 +1444,7 @@ mod tests {
             _: &std::path::Path,
             _: &std::path::Path,
             _: &[String],
+            _: &[String],
         ) -> Result<BackupSummary, EngineError> {
             unreachable!("a backup opens its own")
         }
@@ -2399,7 +2400,10 @@ mod tests {
         let (mut w, machine) = scheduled();
         let config = &mut Arc::get_mut(&mut w.daemon).unwrap().config;
         config.pair.truncate(1);
-        config.target[0].retention = Some(crate::config::RetentionConfig { keep_last: Some(3), ..Default::default() });
+        config.target[0].retention = Some(crate::config::RetentionConfig {
+            keep_last: Some(p_reserve_core::engine::Keep::Count(3)),
+            ..Default::default()
+        });
         (w, machine)
     }
 
@@ -2428,6 +2432,13 @@ mod tests {
     fn ends(jobs: &[Value]) -> Vec<(String, String, String)> {
         let word = |job: &Value, member: &str| job[member].as_str().unwrap_or("").to_owned();
         jobs.iter().map(|job| (word(job, "kind"), word(job, "outcome"), word(job, "cause"))).collect()
+    }
+
+    /// The last prune of target `a` is on record as one that ended `days` days ago (the ledger takes the clock of the
+    /// day, which a test does not move).
+    fn age_the_prune(w: &World, days: u32) {
+        let then = SystemTime::now() - days * 24 * HOUR;
+        w.daemon.books.maintained("a", Maintenance::Prune, MaintenanceResult::Ok, None, then).unwrap();
     }
 
     fn end(kind: &str, outcome: &str, cause: &str) -> (String, String, String) {
@@ -2461,8 +2472,13 @@ mod tests {
         );
         assert_eq!((jobs[2]["forgotten"].clone(), jobs[2]["kept"].clone()), (1.into(), 3.into()));
         assert_eq!(markers(&w), 0);
-        // the check is not due again so soon; the retention runs after every backup that stored
+        // neither the check nor the retention is due again so soon: a prune is, at most, every 24 hours
         let jobs = a_scheduled_backup(&w, &mut client, 4);
+        let kinds: Vec<_> = jobs.iter().map(|job| job["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["backup", "verify"]);
+        // a day on, it is
+        age_the_prune(&w, 2);
+        let jobs = a_scheduled_backup(&w, &mut client, 6);
         let kinds: Vec<_> = jobs.iter().map(|job| job["kind"].as_str().unwrap()).collect();
         assert_eq!(kinds, ["backup", "prune", "verify"]);
         // a failure is a warning of the target, which the backup after it does not lift
@@ -2490,6 +2506,7 @@ mod tests {
 
         // a check that finds it sound lifts the hold
         w.reads.damage.lock().unwrap().clear();
+        age_the_prune(&w, 2);
         let jobs = a_scheduled_backup(&w, &mut client, 4);
         assert_eq!(ends(&jobs)[1..3], [end("check", "ok", ""), end("prune", "ok", "")]);
 
@@ -2503,6 +2520,7 @@ mod tests {
             started: SystemTime::now() + Duration::from_secs(1),
         };
         drop(w.daemon.books.begin(&job).unwrap());
+        age_the_prune(&w, 2);
         w.reads.kept_in_order.lock().unwrap().clear();
         let before = jobs_of(&mut client).len();
         w.daemon.tick(SystemTime::now() + 6 * 24 * HOUR);

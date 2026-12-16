@@ -348,3 +348,8 @@ daemon does not list them in `can`, and no front end reads a file instead.
   does not read as a release's or could not be read, so pledge was not asked (ADR
   `a-release-build-never-takes-the-development-form`). `target.from-site` and the reads of the site's repository end
   `failed` then. Nothing of a decision changes.
+- 2026-12-17: a finished backup job's `cause` may also be `excludes-refused`, for a Mac: the person's `~/.backup_excludes`
+  cannot be used (another owner, a write bit, a link, too large, a refused line) and the backup stored nothing; the
+  default list is not taken in its place. A Mac that has no `[[source]]` in its file now declares the source `home`
+  (`sources`), keeps a schedule of its own (`status.schedule`) and prunes at most every 24 hours after a scheduled backup.
+  No command, member or hold word is new.

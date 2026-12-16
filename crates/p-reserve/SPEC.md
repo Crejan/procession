@@ -477,6 +477,87 @@ modelled and type-checked here, never run on a Mac (the hand script `mac/hand-te
   checks H1 to H10 of the record. The Swift of the key holder keeps its own listener
   (`crates/p-ledge/mac/src/real/XpcService.swift`); the libxpc calls of both programs are `p_ermit::xpc`.
 
+### A Mac without a settings file
+
+On a Mac (targets from the site) preserve backs up the person's home without a settings file, by the pattern of Atticus
+(the operator's answer of 2026-12-15: "an include list, default the user's home, with adjustable default excludes").
+What Atticus does is known from the operator's reading of its source, not from the source: where this section rests on
+that alone it says so. An absent `p-reserve.toml` reads as an empty one, for the daemon and for every verb that reads the
+default file, and each of the three defaults below applies where the file does not declare its own part: a file that
+declares a `[[source]]` has no `home`, one with a `[schedule]` keeps that schedule, one with a `[site.retention]` keeps
+that retention. Elsewhere nothing of this applies: a host without `[[source]]` backs up nothing, as before.
+
+- **The source.** Where the file declares no `[[source]]`, preserve declares the source `home`: the home of the running
+  user by the user database (as the state directory is found, never `HOME`), `snapshot = "required"`, and the pair
+  `home` to `site`. Its ledger, health and jobs are those of any pair. Where the user database names no home there is
+  no such source.
+- **What is left out of a backup** (`p_reserve_core::leave_out`). Two lists, applied together:
+  - *Always left out*, by preserve and not by any file, from every source of a Mac that contains them: preserve's own
+    state directory (`~/Library/Application Support/p-reserve`, which holds the repository password: only the person
+    holds it and preserve keeps no other copy, so a copy in every snapshot would be one) and pledge's default state
+    directory (`~/Library/Application Support/pledge`, which holds the VPN key in the clear and the key store: a copy
+    would outlive a revocation in every monthly snapshot and restores to no use, since a new Mac gets its keys and its
+    repository password from a setup, never from a backup). A pledge started with another `HOME` or `--state-dir` is not
+    covered: preserve names the places the user database gives.
+  - *The excludes*, for the source called `home`. Without the person's own file: the default list below, built into
+    preserve. Where the person's file `~/.backup_excludes` (in the root of the source, the home) is there, it
+    **replaces the default list whole**; an empty file leaves out nothing but the always list. The file is read as the
+    settings files are: a regular file, not a link, owned by the person, no group or other write bit, at most 64 KiB,
+    UTF-8. One pattern per line; white space at both ends of a line is not part of it; an empty line and a line that
+    starts with `#` are skipped; a line that starts with `!` is refused (no pattern takes something back in). A pattern
+    means what restic's `--exclude` makes of it: `*` and `?` within a name, `**` across directories and as a whole name; a
+    pattern that does not start with `/` matches at any depth below the home (`Downloads` is every directory of that
+    name), one that starts with `/` names a path from the home's root. No `~`, no `$` and no environment is expanded.
+    A directory that matches is left out with all it holds. The file is read anew before each backup of `home`.
+  - *A file that cannot be used* (another owner, a write bit, a link, not a regular file, too large, not UTF-8, a refused
+    line, a line that is no glob: an unclosed `[` or `{`, a trailing backslash, `**` inside a name) fails the backup of
+    `home` with the cause `excludes-refused`, the number of the line where a line is refused, and stores nothing. preserve
+    never falls back to the default list: a person who left something out may have done so because it must not leave
+    the Mac. The words carry no pattern of the file.
+- **The default list** (Atticus' `backup_excludes_macos.default`, as read by the operator's session in Atticus a1ada83):
+  `.Trash`, `Library/Caches`, `Library/Logs`, `Library/Containers/*/Data/Library/Caches`,
+  `Library/Developer/Xcode/DerivedData`, `Library/Developer/CoreSimulator`, `Library/CloudStorage`,
+  `Library/Mobile Documents`, `Library/Group Containers`, `Library/Application Support/FileProvider`,
+  `Library/Application Support/LogiOptionsPlus/sentry_db_*`, `Library/HTTPStorages`, `Library/Biome`,
+  `Library/Suggestions`, `Library/PersonalizationPortrait`, `Library/Trial`, `Library/Finance`, `Library/Stickers`,
+  `Library/StatusKit`, `Library/HomeKit`, `Library/LanguageModeling`, `Downloads`, `.cache`, `.npm`, `.cargo/registry`,
+  `.rustup/toolchains`, `node_modules`, `.venv`, `target`, `.build`, `__pycache__`, `*.vdi`, `*.vmdk`, `*.iso`, `*.dmg`,
+  `*.sparseimage`. `Library/Group Containers` holds the local data of some of Apple's apps (by general knowledge of
+  macOS, the "On My Mac" account of Notes; not checked on a Mac): a person who keeps such notes writes their own file.
+- **The schedule.** Where the file has no `[schedule]`, the daemon keeps this one: `every = "45m"`, `idle_for = "3m"`,
+  `max_age = "90m"`, `network = true`, `reachable = true`, `external_power` not asked (a laptop on battery all day would
+  otherwise go without a backup until it is stale). A run waits for three quiet minutes from 45 minutes after the last
+  snapshot and is forced from 90 minutes; the network and the target hold it either way. What Atticus asks beyond that is
+  not built ("The schedule", Not built).
+- **The retention**, in this order, the first that is there: the site's, from the bundle's `backup.retention`, which binds
+  (*not built*: the bundle has no such member yet, and until it has, the order starts at the next line); the file's
+  `[site.retention]`; else Atticus' preset Standard: `keep_hourly = 48`, `keep_daily = 14`, `keep_weekly = 12`,
+  `keep_monthly = "unlimited"`. Retention is on, so that a Mac is never without one, and a prune follows a scheduled backup
+  at most every 24 hours ("Keeping a repository in order").
+- **Freshness** is the site's, from the bundle, as before ("Health").
+- **What the person may change, and where.** Their own `[[source]]` (and `[[pair]]`) in `p-reserve.toml`, which
+  takes the home out of the defaults; their own `[schedule]` and `[site.retention]`; and their excludes in
+  `~/.backup_excludes`. All of it by editing those files, then starting the daemon again (the configuration is read once
+  at start; the excludes file is read at each backup). There is no editor in the app. What no file changes: the always
+  list, the target and the site's freshness limits. A person's excludes may take out anything, their whole home included
+  (the operator's answer of 2026-12-15 was "as Atticus", which lets the person adjust the excludes): coverage is the
+  person's, freshness is the site's.
+- **What shows a backup of nothing, and what does not.** The `files` of a finished `backup` job (`jobs` and `status.jobs`,
+  "The daemon") is the number of files its snapshot holds, for as long as the daemon lists the job. `health` and
+  `status.health` carry what the last run added (`last_added_bytes`) and what could not be read, and no file count or
+  size of the snapshot. Not built: a file count or size of the last snapshot as a member of `health` per pair (it changes
+  the ledger and the socket), so that a person's excludes that leave out everything can be seen in `health` and in the
+  app after the job is gone.
+- **The app** shows of it what the socket carries today: in Setup and Backup the source `home` with its path (`sources`),
+  the schedule (`every`, `max_age`, each pair's state, next time or holds), and the last prune in Repository. It does
+  not show the excludes or the retention, and edits neither. Not built: a `status` member for the retention and where it
+  came from (site, file, default) and for the excludes in use (default or the person's file); both change the socket.
+- **Not verified**: nothing of this has run on a Mac, and Atticus' behaviour rests on the operator's reading alone. What
+  only a Mac shows: that `~/Library/Application Support/pledge` is where pledge's state lies there, that the patterns act
+  on a snapshot's mount as they do on a directory (they are read against the mount's path, which the tests give a
+  name with `[`, `]`, `{` and a space), and that `Library/Group Containers` and the other defaults take out what they
+  are meant to.
+
 ### The daemon
 
 `preserve serve [--config FILE] [--ledger FILE] [--socket-dir DIR]` runs the daemon of `doc/socket-protocol.md`.
@@ -492,8 +573,8 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
   `/Library/LaunchAgents/de.c-it-work.procession.preserve.serve.plist` (`mac/package/`): `/usr/local/bin/preserve
   serve` with no option, in every person's graphical session, started at the load and again by `launchd` after 10
   seconds when it ends by anything but a successful exit. It starts before a person wrote a configuration: where
-  `--config` names none and the default file is not there, the daemon serves with nothing declared and the target
-  `site`, as an empty file gives; a file that is there and refused ends it, as everywhere. After the file is written
+  `--config` names none and the default file is not there, the daemon serves as an empty file gives ("A Mac without a
+  settings file": the source `home`, its schedule and its retention, and the target `site`); a file that is there and refused ends it, as everywhere. After the file is written
   or changed the daemon is started again (`launchctl kickstart -k gui/$(id -u)/de.c-it-work.procession.preserve.serve`).
   Its standard output and error are not kept. Not run on a Mac.
 
@@ -602,11 +683,15 @@ A `[[target]]` may carry two tables:
 keep_last = 3            # the newest N snapshots
 keep_daily = 7           # also keep_hourly, keep_weekly, keep_monthly, keep_yearly
 keep_within_days = 30    # every snapshot within N days of the newest
+keep_monthly = "unlimited"  # a rule takes a number of at least 1, or "unlimited": every one of its kind
 [target.check]
 read_groups = 12         # split the data into N parts; each check reads one
 ```
 
-- `prune <target> [--dry-run]` forgets what the policy does not keep, then prunes what no snapshot uses. The
+- `prune <target> [--dry-run]` forgets what the policy does not keep, then prunes what no snapshot uses. A rule of
+  `"unlimited"` keeps every snapshot of its kind (restic's word; rustic's -1): `keep_last = "unlimited"` keeps every
+  snapshot (Atticus' preset "Keep everything"), so that the prune forgets nothing and still removes what no snapshot uses.
+  On a Mac the retention is the file's `[site.retention]` or else the preset Standard ("A Mac without a settings file"). The
   rules apply to each tree on its own (the snapshots of one host and path), and the newest snapshot of a tree is
   always kept. A target without `[target.retention]` (on a Mac `[site.retention]`) is refused, and so is a rule set
   to 0: nothing is forgotten without a policy. A repository deletes in two steps: what a prune finds unused is marked, and a later prune,
@@ -666,34 +751,39 @@ until the engine starts.
 
 **After a scheduled backup** that stored a snapshot, the daemon runs for its target, one after the other and each a
 job of its own: the check where it is due, the prune where the target has a retention, the restore test where it is
-due and the target has a pair. A check and a restore test are due 30 days after their last success, and at once where
-none is on record, the last one failed or was only skipped; a person's success counts. Before each of them the
+due and the target has a pair. A check and a restore test are due 30 days after their last success, a prune 24 hours
+after its last (Atticus: at most every 24 hours, where the backups come every 45 minutes), and each at once where none is
+on record, the last one failed or was only skipped; a person's success counts. Before each of them the
 schedule's network, power and target gates are asked again, not the quiet moment; a held job is `skipped` with the
 hold as its cause, and holds nothing else. **While the target's last check is failed, an interrupted one included, the
 daemon does not prune**: the prune is `skipped` with `check-failed`. A person's prune is not held; the warning in
 `health` is what keeps the repository's growth from going unseen. What failed or was skipped is tried again after the
 next scheduled backup that stores, not before. A cancel of one of these jobs, or of the backup, ends the sequence. A
-requested backup is followed by nothing, and without `[schedule]` nothing runs by itself.
+requested backup is followed by nothing, and without `[schedule]` nothing runs by itself (a Mac has one by default).
 
 Not built (for a host, the keys are fixed in "On a host: the contract with fundament" below): a lock
-that keeps two runs of one ledger apart (the daemon takes no `lock_file`), a deadline per pair, an exclude list, a
-restore test of a source that is an APFS snapshot (the file is then compared with the snapshot, not with a tree that is
+that keeps two runs of one ledger apart (the daemon takes no `lock_file`), a deadline per pair, an exclude list on a
+host (a Mac's is built), a restore test of a source that is an APFS snapshot (the file is then compared with the snapshot, not with a tree that is
 read live).
 
 ### The schedule
 
 `preserve serve` keeps a schedule for the declared pairs where the configuration has a `[schedule]`, in a build with
-the engine; `can` then lists `schedule`. Without the table it keeps none, and a host goes on running `preserve run`
-from a systemd timer. Tested on Linux with the platform seams faked; nothing of it has run on a Mac.
+the engine; `can` then lists `schedule`. Without the table a host keeps none, and goes on running `preserve run`
+from a systemd timer; a Mac keeps the schedule of "A Mac without a settings file" (every 45 minutes, a quiet moment of
+3 minutes, forced from 90, network and target asked, power not). Tested on Linux with the platform seams faked; nothing of it has run on a Mac.
 
 | Key | Meaning | Left out |
 |---|---|---|
-| `every` | a pair is due this long after its last snapshot; at least a minute | a day |
-| `max_age` | past this age of the last snapshot a quiet moment is not waited for; not below `every` | twice `every` |
-| `idle_for` | the quiet moment: no input for this long | none is waited for |
+| `every` | a pair is due this long after its last snapshot; at least a minute | a day (a Mac: 45 minutes) |
+| `max_age` | past this age of the last snapshot a quiet moment is not waited for; not below `every` | twice `every` (a Mac: 90 minutes) |
+| `idle_for` | the quiet moment: no input for this long | none is waited for (a Mac: 3 minutes) |
 | `external_power` | `true`: run only on external power | not asked |
-| `network` | `true`: run only with a network | not asked |
-| `reachable` | `true`: run only when the target answers | not asked |
+| `network` | `true`: run only with a network | not asked (a Mac: asked) |
+| `reachable` | `true`: run only when the target answers | not asked (a Mac: asked) |
+
+The column is the default of a file that has a `[schedule]` without the key; a Mac's own values apply only where the
+file has no `[schedule]` at all.
 
 - **Due** (`p_reserve_core::schedule`). A pair is due when its last snapshot is `every` old, when it has none, and
   when that snapshot is dated after now (a clock that was set back). A run that stored nothing, failed or
@@ -722,6 +812,26 @@ from a systemd timer. Tested on Linux with the platform seams faked; nothing of 
   network from `scutil --nwi`, each at its fixed path, with no environment, and its output read strictly. Written
   from the commands' output as documented and commonly seen, not captured or run on a Mac. On Linux none is built:
   a `[schedule]` with `idle_for`, `external_power` or `network` stops the daemon at start.
+
+Not built, what Atticus' scheduling rule asks beyond the keys above (read from the operator's quote of it, not from its
+source; each is a gap, not a question):
+
+- **The person's activity.** Atticus runs opportunistically only if the person was active at least 10 minutes since the
+  last backup. preserve reads the idle time now and not since the last snapshot. It would take a count, per pair and
+  since its last snapshot, of the minutes at a tick whose idle time is under a minute, a key `active_for` that holds a
+  quiet run until it is reached (never a forced one) with a new hold word `not-active`, and the count in the daemon's
+  memory (after a restart it counts from zero, and the forced run at `max_age` is the bound). Small, in
+  `p_reserve_core::schedule` and the daemon's tick; the hold word is a change to the socket's list of holds. Until
+  then an awake Mac that nobody uses backs up every 45 minutes once idle, where Atticus would wait to 90: more
+  snapshots of nothing new, each a walk of the home.
+- **A tick at a wake.** Atticus adds one tick when the Mac wakes from idle sleep. preserve knows no wake event: the next
+  minute tick comes when the process runs again. It would take a comparison of the wall clock with the monotonic clock at
+  each tick (a jump is a wake) or IOKit's power notification in the seam. Whether Atticus also holds the Mac awake
+  during a backup is not known; preserve holds no assertion, so a job the Mac sleeps through may lose its SFTP
+  connection, fail and wait an hour. `/usr/bin/caffeinate -i -w <pid>` for the life of a job would hold idle sleep off
+  by a command, as the seam's other reads are.
+- **Power.** What Atticus' power gate asks (external power, a battery level) is not known. preserve knows external power or
+  not, from the first line of `pmset -g batt`; a battery level would be the percentage in the same output.
 
 To come, in the order of "Order of work":
 
@@ -876,9 +986,9 @@ identity = "/etc/fundament/backup/chat.key"
 - **`check --metrics <file>`** (P7, not in the set dai step one needs): the four families the rule
   `BackupCheckCompleted` reads, `<prefix>backup_check_last_run_timestamp_seconds`, `..._last_success`,
   `..._duration_seconds` and `..._errors`, with the labels `backup` and `target`, written atomically, 0644.
-- **Later** (P8 to P10): retention `unlimited`, `keep_within` as a duration and `max_repack`; `[source.zfs]` with
-  the dataset group lock shared with `zfs_send` and the ZFS verify by quarter; `.backup_excludes`, the upload
-  window and `writer`. Until P8 to P11 hold, no existing repository switches from the kit to preserve (the rule
+- **Later** (P8 to P10): `keep_within` as a duration and `max_repack`; `[source.zfs]` with
+  the dataset group lock shared with `zfs_send` and the ZFS verify by quarter; `.backup_excludes` on a host (a Mac
+  has it: "A Mac without a settings file"), the upload window and `writer`. Until P8 to P11 hold, no existing repository switches from the kit to preserve (the rule
   of one program that prunes, below).
 
 ## What the two predecessors require

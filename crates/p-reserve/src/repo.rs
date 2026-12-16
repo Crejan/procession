@@ -339,7 +339,7 @@ fn open(
     reading: &Reading,
     built: bool,
 ) -> Result<(String, Locks, Box<OpenedEngine>), Failure> {
-    let config = Config::load(&options.config, from)
+    let config = Config::load_or_empty(&options.config, from)
         .map_err(|e| plain(e.to_string()))?
         .ok_or_else(|| plain(format!("{} does not exist", options.config.display())))?;
     let name = &options.positional[0];

@@ -111,7 +111,7 @@ fn run_from(args: &[&str], from: &crate::site::Targets, out: &mut impl Write, er
 
 fn health(options: &Options, from: &crate::site::Targets) -> Result<Health, String> {
     let explicit = options.config != default_config();
-    let config = match Config::load(&options.config, from).map_err(|e| e.to_string())? {
+    let config = match Config::load_or_empty(&options.config, from).map_err(|e| e.to_string())? {
         Some(config) => config,
         None if explicit => return Err(format!("{} does not exist", options.config.display())),
         None => Config { from: from.clone(), ..Config::default() },

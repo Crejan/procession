@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use p_reserve_core::engine::Retention;
+use p_reserve_core::engine::{Keep, Retention};
 use p_reserve_core::platform::{can_ask, reachable, server_reachable};
 use p_reserve_core::schedule::Policy;
 use p_reserve_core::snapshot::source::Mode;
@@ -31,7 +31,7 @@ use p_reserve_core::{Pair, Thresholds};
 use serde::Deserialize;
 
 use crate::repo::Failure;
-use crate::site::{self, Located, Targets};
+use crate::site::{self, Located, Site, Targets};
 
 pub const DEFAULT_CONFIG: &str = "/etc/p-reserve.toml";
 pub const DEFAULT_LEDGER: &str = "/var/lib/p-reserve/ledger.prom";
@@ -53,6 +53,9 @@ pub const DEFAULT_LIMITS: Thresholds = Thresholds {
     stale_after: Duration::from_secs(72 * 3600),
     first_run_grace: Duration::from_secs(3600),
 };
+
+/// The source a Mac declares where its file declares none: the person's home.
+pub(crate) const HOME_SOURCE: &str = "home";
 
 /// How often a pair is due when `[schedule]` does not say.
 const DEFAULT_EVERY: Duration = Duration::from_secs(24 * 3600);
@@ -291,14 +294,26 @@ impl TargetConfig {
 #[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetentionConfig {
-    pub keep_last: Option<u32>,
-    pub keep_hourly: Option<u32>,
-    pub keep_daily: Option<u32>,
-    pub keep_weekly: Option<u32>,
-    pub keep_monthly: Option<u32>,
-    pub keep_yearly: Option<u32>,
-    pub keep_within_days: Option<u32>,
+    pub keep_last: Option<Keep>,
+    pub keep_hourly: Option<Keep>,
+    pub keep_daily: Option<Keep>,
+    pub keep_weekly: Option<Keep>,
+    pub keep_monthly: Option<Keep>,
+    pub keep_yearly: Option<Keep>,
+    pub keep_within_days: Option<Keep>,
 }
+
+/// What a Mac keeps where neither the site nor the file sets a retention: Atticus' preset Standard, 48 hourly, 14 daily,
+/// 12 weekly and every monthly one.
+pub const STANDARD_RETENTION: RetentionConfig = RetentionConfig {
+    keep_last: None,
+    keep_hourly: Some(Keep::Count(48)),
+    keep_daily: Some(Keep::Count(14)),
+    keep_weekly: Some(Keep::Count(12)),
+    keep_monthly: Some(Keep::Unlimited),
+    keep_yearly: None,
+    keep_within_days: None,
+};
 
 impl RetentionConfig {
     pub fn policy(&self) -> Retention {
@@ -448,11 +463,26 @@ impl Config {
         }
     }
 
-    /// What was read from `path`, checked and with the target the system adds.
+    /// As [`Config::load`], but the default file of a Mac that is not there reads as an empty one, as for the daemon:
+    /// the defaults of a Mac then apply.
+    pub(crate) fn load_or_empty(path: &Path, from: &Targets) -> Result<Option<Config>, ConfigError> {
+        match Config::load(path, from)? {
+            None if path == default_config() && matches!(from, Targets::Site(_)) => {
+                Config::default().taken(path, from).map(Some)
+            }
+            found => Ok(found),
+        }
+    }
+
+    /// What was read from `path`, checked and with the target the system adds, and on a Mac what the file leaves
+    /// to the defaults of a Mac (`crates/p-reserve/SPEC.md`, "A Mac without a settings file").
     fn taken(mut self, path: &Path, from: &Targets) -> Result<Config, ConfigError> {
         let invalid = |problem| ConfigError::Invalid(path.display().to_string(), problem);
         self.from = from.clone();
         self.check_origin().map_err(invalid)?;
+        if let Targets::Site(site) = from {
+            self.add_mac_defaults(site);
+        }
         self.check().map_err(invalid)?;
         if let Targets::Site(site) = from {
             let kept = self.site.take().unwrap_or_default();
@@ -463,11 +493,44 @@ impl Config {
                 lock_file: None,
                 options: Default::default(),
                 sftp: None,
-                retention: kept.retention,
+                // the site's, where the bundle carries one, is not built (SPEC.md, "The retention of a Mac")
+                retention: kept.retention.or(Some(STANDARD_RETENTION)),
                 check: kept.check,
             });
         }
         Ok(self)
+    }
+
+    /// Each default of a Mac applies where the file does not declare its own part of it: the source `home` and its pair
+    /// where it declares no `[[source]]`, the schedule where it has no `[schedule]`.
+    fn add_mac_defaults(&mut self, site: &Site) {
+        if self.source.is_empty()
+            && let Some(home) = &site.home
+        {
+            self.source.push(SourceConfig {
+                name: HOME_SOURCE.to_owned(),
+                path: Some(home.clone()),
+                snapshot: Some(Mode::Required),
+                dump: None,
+            });
+            self.pair.push(PairConfig {
+                source: HOME_SOURCE.to_owned(),
+                target: site::NAME.to_owned(),
+                freshness: FreshnessConfig::default(),
+            });
+        }
+        if self.schedule.is_none() {
+            // A run waits for three quiet minutes from 45 minutes after the last snapshot and is forced from 90; the
+            // network and the target hold it either way, power is not asked.
+            self.schedule = Some(ScheduleConfig {
+                every: Some("45m".to_owned()),
+                max_age: Some("90m".to_owned()),
+                idle_for: Some("3m".to_owned()),
+                external_power: false,
+                network: true,
+                reachable: true,
+            });
+        }
     }
 
     /// What the file may say about targets on this system.
@@ -973,7 +1036,7 @@ mod tests {
         let [site] = config.target.as_slice() else { panic!("{:?}", config.target) };
         assert_eq!((site.name.as_str(), &site.password_file), ("site", &state.join("repository-password")));
         assert!(site.repository.is_none() && site.sftp.is_none() && site.options.is_empty());
-        assert_eq!(site.retention.unwrap().keep_daily, Some(7));
+        assert_eq!(site.retention.unwrap().keep_daily, Some(Keep::Count(7)));
         assert_eq!(site.check.unwrap().read_groups, Some(4));
 
         // nor does it say when the last backup is too old: the site does
@@ -1000,6 +1063,48 @@ mod tests {
         assert!(load(&Targets::Configured, dump).is_ok());
         let refused = load(&mac, dump).unwrap_err().to_string();
         assert!(refused.contains("a source is a snapshot"), "{refused}");
+    }
+
+    #[test]
+    fn a_mac_without_a_settings_file_backs_up_the_persons_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("Users/kim");
+        let state = home.join("Library/Application Support/p-reserve");
+        let mac = Model::new(Ok(answer())).mac_at(Some(&home), &state, Path::new("/run/agent.sock"));
+        // `write` makes dir/p-reserve.toml: the file that is not there is another
+        let absent = dir.path().join("none.toml");
+
+        // no file: the home with a snapshot, its pair to the site, a schedule that runs by itself, and a retention
+        let config = Config::for_daemon(None, &absent, &mac).unwrap();
+        let source = config.source("home").unwrap();
+        assert_eq!((source.root(), source.mode()), (home.as_path(), Mode::Required));
+        assert_eq!(config.declared().unwrap()[0].0, Pair::new("home", "site"));
+        let policy = config.policy().unwrap().unwrap();
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!((policy.every, policy.max_age, policy.idle_for), (minutes(45), minutes(90), Some(minutes(3))));
+        assert!(policy.network && policy.reachable && !policy.external_power);
+        assert_eq!(config.target("site").unwrap().retention, Some(STANDARD_RETENTION));
+
+        // each default gives way to what the file declares of its own part, and to nothing else
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600), &mac).unwrap().unwrap();
+        let own = load(
+            "[[source]]\nname = \"docs\"\npath = \"/Users/kim/Documents\"\n[[pair]]\nsource = \"docs\"\ntarget = \"site\"\n\
+             [schedule]\nevery = \"2h\"\n[site.retention]\nkeep_daily = 7\nkeep_monthly = \"unlimited\"\n",
+        );
+        assert!(own.source("home").is_none() && own.pair.len() == 1, "a file that declares a source has no home");
+        assert_eq!(own.policy().unwrap().unwrap().every, Duration::from_secs(2 * 3600));
+        let kept = own.target("site").unwrap().retention.unwrap();
+        assert_eq!(
+            (kept.keep_daily, kept.keep_monthly, kept.keep_hourly),
+            (Some(Keep::Count(7)), Some(Keep::Unlimited), None)
+        );
+        assert!(Config::load(&write(dir.path(), "[site.retention]\nkeep_daily = \"forever\"\n", 0o600), &mac).is_err());
+
+        // and where the user database names no home there is none to back up
+        let homeless = Model::new(Ok(answer())).mac(&state, Path::new("/run/agent.sock"));
+        assert!(Config::for_daemon(None, &absent, &homeless).unwrap().source("home").is_none());
+        // a host is not a Mac: nothing of this is there
+        assert!(Config::load(&write(dir.path(), "", 0o600), &Targets::Configured).unwrap().unwrap().source.is_empty());
     }
 
     #[test]

@@ -81,6 +81,11 @@ pub fn explain(cause: Cause) -> Option<&'static str> {
             "preserve's own code signature does not read as a release's or could not be read: install the release's \
              package again",
         ),
+        Cause::ExcludesRefused => Some(
+            "~/.backup_excludes cannot be used, so nothing was stored (preserve does not fall back to the default \
+             list). Fix the file or remove it: it is yours alone to write, a regular file of at most 64 KiB, one \
+             pattern per line, and no line starts with `!`",
+        ),
         Cause::HelperRefused | Cause::Interrupted => None,
     }
 }

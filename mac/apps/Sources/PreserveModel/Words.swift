@@ -122,6 +122,7 @@ public enum Words {
             "refused": "pledge does not give this preserve the backup target.",
             "pledge-unreachable": "pledge did not answer.",
             "own-signature": "This preserve is not signed as a release, so it did not ask pledge.",
+            "excludes-refused": "Your ~/.backup_excludes cannot be used, so nothing was stored.",
             "check-failed": "The last check of the repository failed.",
             "not-sound": "The repository is not sound.",
             "no-snapshot": "There is no snapshot to test.",

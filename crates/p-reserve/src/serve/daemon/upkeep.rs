@@ -2,7 +2,7 @@
 //! stored a snapshot.
 //!
 //! **What follows a scheduled backup**, for its target and one after the other, each a job of its own: the check where
-//! it is due, the retention (`prune`) where the target has one, the restore test where it is due
+//! it is due, the retention (`prune`) where the target has one and none was done in the last 24 hours, the restore test where it is due
 //! (`p_reserve_core::maintenance::due`). The next job is put on the list as the one before ends, under one lock, so
 //! that the target's repository is not free between them. A cancel of one of them, or of the backup, ends the sequence. A
 //! requested backup is followed by nothing.
@@ -65,10 +65,14 @@ impl Daemon {
         let after = done.map_or(0, |done| SEQUENCE.iter().position(|t| *t == done).map_or(SEQUENCE.len(), |i| i + 1));
         let now = SystemTime::now();
         let task = SEQUENCE[after..].iter().copied().find(|task| match task {
-            Maintenance::Check => due(ledger.maintenance(target, *task), now),
-            Maintenance::Prune => self.config.target(target).is_some_and(|t| t.retention.is_some()),
+            Maintenance::Check => due(*task, ledger.maintenance(target, *task), now),
+            // at most every 24 hours, where the target has a retention (a Mac always has one)
+            Maintenance::Prune => {
+                self.config.target(target).is_some_and(|t| t.retention.is_some())
+                    && due(*task, ledger.maintenance(target, *task), now)
+            }
             Maintenance::Verify => {
-                !pairs_of(&self.config, target).is_empty() && due(ledger.maintenance(target, *task), now)
+                !pairs_of(&self.config, target).is_empty() && due(*task, ledger.maintenance(target, *task), now)
             }
         })?;
         Some(Plan::Maintain { task, target: target.to_owned(), scheduled: true })

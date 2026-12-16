@@ -68,11 +68,14 @@ pub enum Cause {
     /// On a Mac, preserve's own code signature could not be read, or does not read as the one of a release's preserve
     /// that was built as one: it asked nobody for the target.
     OwnSignature,
+    /// On a Mac, the person's own `~/.backup_excludes` cannot be used (another owner, a write bit, a link, too large, a
+    /// line that is refused): the backup of that source stored nothing, and the default list is not taken in its place.
+    ExcludesRefused,
 }
 
 impl Cause {
     /// Every cause, as the ledger knows them.
-    pub const ALL: [Cause; 10] = [
+    pub const ALL: [Cause; 11] = [
         Cause::Interrupted,
         Cause::NoFileAccess,
         Cause::HelperUnreachable,
@@ -83,6 +86,7 @@ impl Cause {
         Cause::Refused,
         Cause::PledgeUnreachable,
         Cause::OwnSignature,
+        Cause::ExcludesRefused,
     ];
 
     pub fn name(self) -> &'static str {
@@ -97,6 +101,7 @@ impl Cause {
             Cause::Refused => "refused",
             Cause::PledgeUnreachable => "pledge-unreachable",
             Cause::OwnSignature => "own-signature",
+            Cause::ExcludesRefused => "excludes-refused",
         }
     }
 
