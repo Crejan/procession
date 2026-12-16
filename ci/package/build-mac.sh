@@ -12,10 +12,12 @@
 #      Linux archive and wheel of that commit
 #   3. Xcode answers xcodebuild -version, and its swift answers (the apps are built with it)
 #   4. a clone of the tag in src: at the tag's commit, no file changed. Nothing is built in the checkout
-#   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests; a red test means no archive.
-#      Where release.sh ran the Mac's tests for this commit on this Mac and every step was green, which its record
-#      ~/procession-archives/before-tag/<commit>-tests says, the workspace tests are not run a second time: they were among
-#      those, from the same commit
+#   5. in the clone: the Rust of ci/linux/run.sh, cargo fetch --locked, the workspace tests. A red test is reported (the
+#      failing tests and the log, under a head line that says it does not stop the build: the operator's decision of
+#      2026-12-16) and the build goes on; only tests that do not compile stop it. Where release.sh ran the Mac's tests for
+#      this commit on this Mac and went on past them, which its record ~/procession-archives/before-tag/<commit>-tests says,
+#      the workspace tests are not run a second time: they were among those, from the same commit; the red ones the record
+#      names are shown again
 #   6. in the clone: ci/package/package.sh --offline --release TAG --team TEAMID --holder-profile PATH, into out (the archive then
 #      also holds the key holder with that profile in it, the dialog program, the launch agents' property lists and the apps of pledge and preserve,
 #      unsigned; the first compile of the app's views is this one, and a failure shows the compiler's errors); then
@@ -350,7 +352,7 @@ git -C "$SRC" status --porcelain > "$LOG/status" 2>&1 || stop_with "$LOG/status"
 echo "   $SRC: at $COMMIT, no file changed"
 
 # -- 5. the tests ------------------------------------------------------------------------------------------------------------
-LEFT="the workspace tests have not passed; there is no archive, and nothing was published"
+LEFT="the workspace tests did not compile; there is no archive, and nothing was published"
 if [ -z "$COMPILE" ]; then
   step 5 "in the clone: cargo fetch --locked, then the workspace tests (they take a while)"
 else
@@ -381,11 +383,20 @@ if [ -n "$SKIP" ]; then
   for t in $SKIP; do set -- "$@" --skip "$t"; done
 fi
 if [ -z "$COMPILE" ] && [ -f "$TESTED" ]; then
-  echo "   the workspace tests are not run again: release.sh ran them green for this commit on this Mac, $(head -n 1 "$TESTED") ($TESTED)" \
+  echo "   the workspace tests are not run again: release.sh ran them for this commit on this Mac and went on, $(head -n 1 "$TESTED") ($TESTED)" \
     | tee -a "$LOG/test"
+  if grep -q '^red, reported: ' "$TESTED"; then
+    echo "   RED, REPORTED by release.sh, and they do not stop this build:" | tee -a "$LOG/test"
+    sed -n 's/^red, reported: /      /p' "$TESTED" | tee -a "$LOG/test"
+  fi
 elif [ -z "$COMPILE" ]; then
-  build test cargo test --workspace --locked --offline --no-fail-fast "$@" \
-    || stop "the workspace tests are red: no archive is made; what they printed: $LOG/test"
+  if ! build test cargo test --workspace --locked --offline --no-fail-fast "$@"; then
+    grep -q '^error: could not compile' "$LOG/test" \
+      && stop "the test programs of the workspace did not compile; what cargo printed: $LOG/test"
+    echo "   RED, REPORTED, and they do not stop this build (the operator's decision of 2026-12-16):"
+    grep -e '^test .* \.\.\. FAILED$' "$LOG/test" | sed 's/^test \(.*\) \.\.\. FAILED$/      \1/' | head -n 20
+    echo "   what the tests printed: $LOG/test"
+  fi
 else
   build test cargo test --workspace --locked --offline --no-run \
     || stop "the test programs of the workspace did not compile; what cargo printed: $LOG/test"

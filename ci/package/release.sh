@@ -17,8 +17,14 @@
 #      required), preserve's engine tests, the front ends' checks, the tests of build-mac.sh and sign-mac.sh, of this
 #      script, of the package's scripts, of ci/linux, ci/sweep and the clock check, and every flow test of a hand script.
 #      They get nothing on their input, a temporary directory of their own, no ssh agent of the account and no signing of
-#      commits or tags. All steps run; a red one is then a STOP that names the failing tests and their log. A step or a
-#      test that says SKIPPED did not run: it is listed here and again before the question
+#      commits or tags. All steps run. A red step stops the release (a STOP that names the failing tests and their log, and
+#      nothing is pushed) only where the gate's list names it: ci/package/release-gate.list, one line for each property of
+#      the release path itself (release-script-test, package-mac-tests, package-scripts-tests, clock-test). Every other red
+#      step or test is REPORTED: printed with the failing tests and the log under a head line that says it does not stop the
+#      release (the operator's decision of 2026-12-16, doc/adr/a-red-test-stops-a-step-only-where-it-protects-a-confirmed-
+#      durable-property.md), kept in a file beside the run's log, listed again before the question of step 6 and in the
+#      last lines of the run, and the run goes on. A step or a test that says SKIPPED did not run: it is listed here and
+#      again before the question
 #   4. main moves forward to the candidate and is pushed
 #   5. the dry run: .github/workflows/release.yml by hand on main, found and waited for. Red or cancelled: a STOP with the
 #      run's address and the failed job and step; before it the end of that log, kept whole beside this run's log, or,
@@ -28,7 +34,7 @@
 #      the Linux archive are printed for the mayor
 #   8. the checkout is left on main at the release, so that sh ci/package/build-mac.sh runs as it stands
 # No test runs on the Mac for the first time after the tag: build-mac.sh builds the archive there and does not run step 3's
-# tests again, which it knows by step 3's record. Only the hand session (ci/hand-test/session.sh) runs what needs a person,
+# tests again, which it knows by step 3's record (it names the red tests that were reported). Only the hand session (ci/hand-test/session.sh) runs what needs a person,
 # a signature of the developer identity or the installed package, and, with the full sweep, the lints and source checks.
 # How long step 3 takes is NOT measured on a Mac; its line in the log, "step 3: ... (N min M s)", says it.
 # A second run goes on where the first stopped: each step first looks at what is there and says "already" for it. A tag
@@ -43,9 +49,10 @@
 #
 # It writes: one log in ~/procession-archives/release-logs, whose path is the last line; beside it the failed log of a red
 # run, where it can be had; ~/procession-archives/before-tag/
-# <commit> once step 2 passed (a later run does not compile that commit again) and <commit>-tests once every step of step 3
-# was green (a later run, and build-mac.sh after the tag, do not run them again for that commit; to run them again, remove
-# that file); the logs of step 3 in a directory beside this run's log; its clone in ~/procession-archives/<tag>/mac-test and
+# <commit> once step 2 passed (a later run does not compile that commit again) and <commit>-tests once step 3 ended without
+# a STOP, green or with red tests reported, which its lines `red, reported: ...` name (a later run, and build-mac.sh after the
+# tag, do not run them again for that commit; to run them again, remove that file); the logs of step 3 in a directory beside
+# this run's log, and beside it, where a step was red and reported, the file <log>-red.txt with the lines as printed; its clone in ~/procession-archives/<tag>/mac-test and
 # a temporary directory /tmp/rt.XXXXXX, both removed when the run ends; what build-mac.sh --compile-only writes
 # (~/procession-archives/<tag>/mac-compile and the build tree ~/procession-archives/<tag>/target, which build-mac.sh then
 # uses); in the checkout main, the tag and, in step 8, the branch checked out. Every step's line carries the time it took.
@@ -98,7 +105,8 @@ usage, on the Mac, in the root of the checkout of procession, after gastown/sync
   git switch --detach agent/main && sh ci/package/release.sh
 It takes no value. It compiles on this Mac what only a Mac compiles, runs the tests this Mac can run with nobody, moves
 main to agent/main and pushes it, runs the release workflow as a dry run, asks once for the tag's name, pushes the tag,
-waits for the release and prints what the mayor needs. A second run goes on where the first stopped.
+waits for the release and prints what the mayor needs. A red test stops it only where ci/package/release-gate.list names
+its step; every other red test is reported and the run goes on. A second run goes on where the first stopped.
 USAGE
 }
 
@@ -126,6 +134,9 @@ case "${HOME:-}" in /*) ;; *) stop "HOME is not set" ;; esac
 TOP=$(cd "$(dirname "$0")/../.." && pwd -P) || stop "cannot find the checkout of this script"
 [ "$(git -C "$TOP" rev-parse --show-toplevel 2> /dev/null)" = "$TOP" ] || stop "$TOP is not the top of a git checkout"
 . "$TOP/ci/package/mac-values.sh" || stop "cannot read $TOP/ci/package/mac-values.sh"
+GATE_LIST=$TOP/ci/package/release-gate.list
+awk 'NF >= 3 && $1 !~ /^#/ { n++ } END { exit !n }' "$GATE_LIST" 2> /dev/null \
+  || stop "$GATE_LIST is not there or names no step (a line: step, property, words): without it no red test would stop the release"
 
 ARCHIVES=$HOME/procession-archives
 LOGS=$ARCHIVES/release-logs
@@ -381,11 +392,19 @@ in_clone() {
   )
 }
 
-# red_step NAME CODE: adds to RED the words for the STOP: which of the sweep's steps in NAME were red, the first failing
-# tests of each and its log.
+# gated STEP: whether the gate's list names the sweep step STEP, so that a red STEP stops the release.
+gated() { awk -v s="$1" 'NF >= 3 && $1 !~ /^#/ && $1 == s { found = 1 } END { exit !found }' "$GATE_LIST"; }
+
+# red_line STEP WORDS: one red thing of STEP: for the STOP where the list names STEP, else for the report.
+red_line() {
+  if gated "$1"; then echo "$2" >> "$WORK/stopping"; else echo "$2" >> "$WORK/reported"; fi
+}
+
+# red_step NAME CODE: sorts the red of the sweep step NAME: which of its steps were red, the first failing tests of each and
+# its log, into $WORK/stopping where the gate's list names NAME and into $WORK/reported where it does not.
 red_step() {
   if [ "$2" = 124 ]; then
-    RED="${RED:+$RED. }$1 did not end within $TEST_LIMIT s, log $TEST_LOGS/$1.out"
+    red_line "$1" "$1 did not end within $TEST_LIMIT s, log $TEST_LOGS/$1.out"
     return
   fi
   inner=$(awk '$2 == "exit" && $3 ~ /^[1-9]/ { print $1 }' "$TEST_LOGS/$1.out")
@@ -394,11 +413,12 @@ red_step() {
     [ -f "$f" ] || f=$TEST_LOGS/$1.out
     failing=$(grep -e '^test .* \.\.\. FAILED$' -e '^FAIL' -e '^error' "$f" | sed 's/^test \(.*\) \.\.\. FAILED$/\1/' | head -n 5 \
       | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
-    RED="${RED:+$RED. }$n: ${failing:-no failing test is named}, log $f"
+    red_line "$1" "$n: ${failing:-no failing test is named}, log $f"
   done
 }
 
-# mac_tests: every step of the Mac's tests; a STOP after the last where one was red. Writes TESTED where all were green.
+# mac_tests: every step of the Mac's tests; a STOP after the last where a step the gate's list names was red. Where none was,
+# the red ones are reported and TESTED is written, with a line `red, reported: ...` for each.
 mac_tests() {
   TEST_LOGS=${LOG%.log}-tests
   mkdir "$TEST_LOGS" || stop "cannot make $TEST_LOGS"
@@ -420,7 +440,8 @@ mac_tests() {
     || stop_with "$TEST_LOGS/steps.log" "ci/sweep/sweep.sh of the candidate names no test step"
   # So that the Mac does not sleep for want of a person.
   awake=$(command -v caffeinate) && awake="$awake -i" || awake=''
-  RED=''
+  : > "$WORK/stopping"
+  : > "$WORK/reported"
   for name in $steps; do
     echo "   $(date +%H:%M:%S) $name"
     began=$(date +%s)
@@ -438,8 +459,18 @@ mac_tests() {
     fi
   done
   grep -h -E '^(SKIPPED|[a-z-]+ SKIPPED)' "$TEST_LOGS"/*.log "$TEST_LOGS"/*.out 2> /dev/null | sort -u > "$WORK/skipped"
-  [ -z "$RED" ] || stop "the tests of this Mac are red: $RED. No tag exists for the commit"
-  { echo "$(date '+%Y-%m-%d %H:%M') for $TAG"; echo "logs: $TEST_LOGS"; sed 's/^/not run: /' "$WORK/skipped"; } > "$TESTED.new" \
+  if [ -s "$WORK/reported" ]; then
+    RED_FILE=${LOG%.log}-red.txt
+    { echo "RED, REPORTED, and they do not stop this release (the operator's decision of 2026-12-16; the gate's list is ci/package/release-gate.list):"
+      sed 's/^/   /' "$WORK/reported"
+    } > "$RED_FILE" || stop "cannot write $RED_FILE"
+    cat "$RED_FILE"
+    echo "   the same lines: $RED_FILE"
+  fi
+  if [ -s "$WORK/stopping" ]; then
+    stop "the tests of this Mac are red where the gate's list names them: $(awk 'NR > 1 { printf ". " } { printf "%s", $0 }' "$WORK/stopping"). No tag exists for the commit"
+  fi
+  { echo "$(date '+%Y-%m-%d %H:%M') for $TAG"; echo "logs: $TEST_LOGS"; sed 's/^/red, reported: /' "$WORK/reported"; sed 's/^/not run: /' "$WORK/skipped"; } > "$TESTED.new" \
     && mv "$TESTED.new" "$TESTED" || stop "cannot write $TESTED"
 }
 
@@ -448,6 +479,13 @@ not_run() {
   grep -q '^not run: ' "$TESTED" 2> /dev/null || return 0
   echo "   NOT run on this Mac, so not shown by these tests:"
   sed -n 's/^not run: /      /p' "$TESTED"
+}
+
+# reported_red HEAD: what the record of the tests lists as red and reported, under the line HEAD.
+reported_red() {
+  grep -q '^red, reported: ' "$TESTED" 2> /dev/null || return 0
+  echo "   $1"
+  sed -n 's/^red, reported: /      /p' "$TESTED"
 }
 
 # -- the run ----------------------------------------------------------------------------------------------------------------
@@ -530,13 +568,18 @@ release() {
   if [ "$TAG_THERE" = 1 ]; then
     done_step "already past it: the tag is pushed"
   elif [ -f "$TESTED" ]; then
-    echo "   known by $TESTED, which is written only when every step was green for this commit; rm '$TESTED' runs them again"
+    echo "   known by $TESTED, which is written when this commit's run of the tests ended without a STOP; rm '$TESTED' runs them again"
     not_run
-    done_step "already green on this Mac for this commit, $(head -n 1 "$TESTED")"
+    if grep -q '^red, reported: ' "$TESTED"; then
+      reported_red "RED, REPORTED, and they do not stop this release (from the record):"
+      done_step "already run on this Mac for this commit, with red tests reported (above), $(head -n 1 "$TESTED")"
+    else
+      done_step "already green on this Mac for this commit, $(head -n 1 "$TESTED")"
+    fi
   else
     mac_tests
     not_run
-    done_step "green"
+    if [ -s "$WORK/reported" ]; then done_step "done, with red tests reported (above)"; else done_step "green"; fi
   fi
 
   # -- 4. main ----------------------------------------------------------------------------------------------------------------
@@ -607,6 +650,7 @@ release() {
     echo "   which publishes the release $TAG with the Linux archive, the wheel and SHA256SUMS."
     echo "   THIS CANNOT BE UNDONE: a pushed tag and its release are not taken back."
     not_run
+    reported_red "RED, REPORTED in step 3, and they do not stop this release:"
     # What was typed while the run was waited for is not the answer. On what is no terminal this does nothing.
     perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' 2> /dev/null
     printf '   To go on, type the tag, %s, and press return (anything else stops): ' "$TAG"
@@ -677,6 +721,7 @@ release() {
   echo "send these to the mayor (a site pins them; they are no secret):"
   echo "$sum"
   echo "https://github.com/$REPO/releases/download/$TAG/$linux"
+  reported_red "tests that were red and reported in step 3, not stopping this release (send these too):"
   echo
 
   # -- 8. the checkout ------------------------------------------------------------------------------------------------------------

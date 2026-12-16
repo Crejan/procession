@@ -4,9 +4,11 @@
 # What it protects, each check named by its property:
 #   a_release_tag_is_pushed_only_after_a_green_dry_run_of_that_commit_and_the_typed_tag_name
 #   a_fault_a_macs_compiler_shows_stops_the_run_before_any_tag
-#   no_tag_is_pushed_before_the_macs_unattended_tests_are_green
+#   a_red_test_of_the_gates_list_stops_before_anything_is_pushed
+#   a_red_test_outside_the_gates_list_is_reported_and_the_release_goes_on
 #   no_call_to_github_waits_without_a_limit
-# and that a red run names its failed job and step and keeps its log or gives the commands for it, that a second run goes
+# (the gate's list is ci/package/release-gate.list, the real one: the stand-in sweep names two steps, `test` and
+# `release-script-test`) and that a red run names its failed job and step and keeps its log or gives the commands for it, that a second run goes
 # on where the first stopped, that build-mac.sh does not run the tests a second time, and that the checkout is left ready
 # for it.
 # GitHub is a bare repository that git reaches through a stand-in for ssh, so pushes are git's own; gh is a stand-in that
@@ -215,6 +217,7 @@ world() {
     sed 's|^PATH=/usr/bin:/bin:/usr/sbin:/sbin$|PATH=$FAKE_BIN:/usr/bin:/bin:/usr/sbin:/sbin|' "$ROOT/ci/package/$f" > "$CO/ci/package/$f"
     grep -q '^PATH=\$FAKE_BIN:' "$CO/ci/package/$f" || { echo "STOP: $f has no line that fixes its PATH"; exit 2; }
   done
+  cp "$ROOT/ci/package/release-gate.list" "$CO/ci/package/" || exit 2
   cp "$ROOT/ci/package/mac-values.sh" "$CO/ci/package/" && cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$CO/crates/p-ledge/mac/hand-test/" || exit 2
   echo 'RUST=1.97.0' > "$CO/ci/linux/run.sh"
   cat > "$CO/ci/package/package.sh" <<'FAKE'
@@ -234,7 +237,7 @@ FAKE
   cat > "$CO/ci/sweep/sweep.sh" <<'FAKE'
 #!/bin/sh
 # FAIL_TEST names a step that is red; $STATE/hang-STEP makes one that does not end.
-[ "$1" != --test-steps ] || { echo first-tests; echo second-tests; exit 0; }
+[ "$1" != --test-steps ] || { echo test; echo release-script-test; exit 0; }
 echo "mac-test $2 $(git rev-parse HEAD)" >> "$STATE/events"
 "$FAKE_BIN/trouble" "$2" || exit 1
 mkdir -p "$TMPDIR/sweep"
@@ -243,7 +246,7 @@ if [ "${FAIL_TEST:-}" = "$2" ]; then
   echo "$2 exit 101"
   exit 1
 fi
-[ "$2" != second-tests ] || echo "reserve-engine SKIPPED: restic is not on the PATH"
+[ "$2" != release-script-test ] || echo "reserve-engine SKIPPED: restic is not on the PATH"
 echo "$2 exit 0"
 FAKE
   printf 'the profile\n' > "$W/home/profile"
@@ -358,7 +361,7 @@ same "the release goes through" "$RC" 0
 same "$P: the order: compile, the Mac's tests, main, dry run, its green end, then the tag" \
   "$(grep -e '^package.sh' -e '^mac-test' -e '^pushed' -e '^dispatch' -e '^ended workflow_dispatch' "$STATE/events" \
     | sed -e 's/^package.sh .*/compiled/' -e "s/^\(mac-test .*\) $NEW\$/\1/" | tr '\n' ';')" \
-  "compiled;mac-test first-tests;mac-test second-tests;pushed refs/heads/main;dispatch $NEW;ended workflow_dispatch $NEW success;pushed refs/tags/$TODAY;"
+  "compiled;mac-test test;mac-test release-script-test;pushed refs/heads/main;dispatch $NEW;ended workflow_dispatch $NEW success;pushed refs/tags/$TODAY;"
 same "the tag on GitHub is the candidate" "$(there "refs/tags/$TODAY")" "$NEW"
 has "the line for the mayor" "send these to the mayor (a site pins them; they are no secret):"
 has "the archive's line of SHA256SUMS" "0000000000000000000000000000000000000000000000000000000000000007  procession-$(echo "$NEW" | cut -c 1-12)-x86_64-linux.tar.gz"
@@ -383,29 +386,42 @@ after_tag FAIL_COMPILE=package
 same "without that record it runs them" "$(grep -c '^cargo test' "$STATE/events")" 1
 
 # -- the Mac's tests --------------------------------------------------------------------------------------------------------
-P=no_tag_is_pushed_before_the_macs_unattended_tests_are_green
 test_limit=$(sed -n 's/^TEST_LIMIT=\([0-9]*\)$/\1/p' "$ROOT/ci/package/release.sh")
 tested() { grep -c '^mac-test' "$STATE/events"; }
+P=a_red_test_outside_the_gates_list_is_reported_and_the_release_goes_on
 world
-run "$TODAY" FAIL_TEST=first-tests
-same "$P: a red step stops the run" "$RC" 1
+run "$TODAY" FAIL_TEST=test
+same "$P: the run reaches the push of main and the tag" "$RC $(there refs/heads/main) $(there "refs/tags/$TODAY")" "0 $NEW $NEW"
+same "$P: every step runs" "$(grep '^mac-test' "$STATE/events" | tr '\n' ';')" "mac-test test $NEW;mac-test release-script-test $NEW;"
+record=$W/home/procession-archives/before-tag/$NEW-tests
+same "$P: the record names the red test" "$(sed -n 's/^red, reported: \(test: the_mac_part::holds\), log .*/\1/p' "$record")" "test: the_mac_part::holds"
+has "$P: the head line says it does not stop the release" "RED, REPORTED, and they do not stop this release"
+same "$P: the question shows it, before the typed name is asked for" \
+  "$(awk '/RED, REPORTED in step 3, and they do not stop this release:/ { shown = NR } /type the tag/ { asked = NR } END { r = (shown && asked && shown < asked) ? "shown" : "not shown"; print r }' "$T/out")" shown
+has "$P: the last lines for the mayor have it" "tests that were red and reported in step 3, not stopping this release (send these too):"
+
+P=a_red_test_of_the_gates_list_stops_before_anything_is_pushed
+world
+run "$TODAY" FAIL_TEST=release-script-test
+same "$P: the run stops" "$RC" 1
 same "$P: GitHub's main is not moved" "$(there refs/heads/main)" "$OLD"
 same "$P: no tag, here or on GitHub" "$(here_tags)$(there_tags)" ""
+same "$P: main here is not moved" "$(git -C "$CO" rev-parse main)" "$OLD"
 hasnot "$P: no dry run is started" "the dry run of"
 has "$P: the STOP names the failing test" \
-  "STOP: the tests of this Mac are red: first-tests: the_mac_part::holds, log $W/home/procession-archives/release-logs/release-"
-log=$(sed -n 's/^STOP: .*, log \(.*first-tests\.log\)\. No tag.*/\1/p' "$T/out")
+  "STOP: the tests of this Mac are red where the gate's list names them: release-script-test: the_mac_part::holds, log $W/home/procession-archives/release-logs/release-"
+log=$(sed -n 's/^STOP: .*, log \(.*release-script-test\.log\)\. No tag.*/\1/p' "$T/out")
 same "$P: and that log is there" "$(grep -c FAILED "$log" 2> /dev/null)" 1
 same "$P: every step runs, in a clone at the candidate" "$(grep '^mac-test' "$STATE/events" | tr '\n' ';')" \
-  "mac-test first-tests $NEW;mac-test second-tests $NEW;"
+  "mac-test test $NEW;mac-test release-script-test $NEW;"
 left=$(ls -d "$W/tmp"/rt.* "$W/home/procession-archives/$TODAY/mac-test" 2> /dev/null)
 same "the tests' clone and temporary directory are gone, the build tree stays" \
   "$left$([ -d "$W/home/procession-archives/$TODAY/target" ] && echo tree)" tree
-echo 1 > "$STATE/hang-second-tests"
+echo 1 > "$STATE/hang-release-script-test"
 run "$TODAY"
 same "$P: a red run is no record: the next one tests again" "$(tested)" 2
-same "$P: a step that does not end is red" "$RC $(there refs/heads/main)" "1 $OLD"
-has "$P: and the STOP says so" "red: second-tests did not end within $test_limit s"
+same "$P: a step of the list that does not end is red" "$RC $(there refs/heads/main)" "1 $OLD"
+has "$P: and the STOP says so" "release-script-test did not end within $test_limit s"
 nothing_left "$P: nothing the step started is left" 1
 run ""
 same "the tests green, the run goes on to the question" "$(there refs/heads/main) $(tested)" "$NEW 2"
@@ -415,7 +431,7 @@ run ""
 has "a second run says already for the same commit with a green record" "step 3: already green on this Mac for this commit"
 same "and runs no test" "$(tested)" 0
 echo newer > "$CO/newer" && git -C "$CO" add newer && git -C "$CO" commit -qm newer && git -C "$CO" branch -f agent/main HEAD || exit 2
-run "" FAIL_TEST=second-tests
+run "" FAIL_TEST=release-script-test
 same "$P: another commit is not already: its tests run, and a red one stops before the push" \
   "$(tested) $RC $(there refs/heads/main)" "2 1 $NEW"
 

@@ -68,9 +68,11 @@ arm64 macOS archive is not built on GitHub, whose hosted macOS runner gave
 the job no runner: the operator builds it from the same tag on their own Mac
 with `build-mac.sh` (below), and it has no attestation. Each of the two runs
 the workspace tests (`cargo test --workspace --locked --offline`) before it
-packages (`build-mac.sh` not a second time where `release.sh` ran them green on
+packages (`build-mac.sh` not a second time where `release.sh` ran them on
 that Mac for the same commit), and the Linux build runs the repository engine's tests after them,
-because its `preserve` has the engine. A red test means no archive. The release, its assets and how
+because its `preserve` has the engine. On the Linux build a red test means no archive, as it did (the rule
+for red tests below is applied to the Mac scripts only; the workflow is not changed by it). On the Mac a red
+test is reported and the build goes on (`build-mac.sh`, below). The release, its assets and how
 a site takes them: `doc/mvp-install.md`, section 4; the Mac archive and the
 package: section 2 there.
 
@@ -423,17 +425,31 @@ The operator's steps, what it prints and how a second run goes on:
 `doc/mvp-install.md`, section 4, "From a release"; what it does in which order:
 the head of the script. Four properties hold it: a release tag is pushed only
 after a green dry run of the same commit and the typed tag name, a fault
-that a Mac's compiler shows stops the run before any tag, no tag is pushed
-before the tests the Mac runs with nobody are green, and no call to GitHub
-waits without a limit.
+that a Mac's compiler shows stops the run before any tag, a red test of the
+gate's list stops the run before anything is pushed while every other red test
+is reported and the run goes on, and no call to GitHub waits without a limit.
 
 **The Mac's tests before the tag.** After the compile and before `main` is
 pushed, `release.sh` clones the candidate into
 `~/procession-archives/TAG/mac-test`, builds into the compile's build tree, runs
 `cargo fetch --locked` and then each step that the candidate's
 `sh ci/sweep/sweep.sh --test-steps` names, as `--step NAME` runs it, each ended
-after an hour. All run; then a red one is a STOP that names the failing tests
-and their log, and nothing is pushed.
+after an hour. All run. A red step stops the release (a STOP that names the
+failing tests and their log, and nothing is pushed) only where the gate's list
+names it, and the list is `ci/package/release-gate.list`: the four steps that
+test the release path itself, `release-script-test`, `package-mac-tests`,
+`package-scripts-tests` and `clock-test`, each with the properties it protects.
+Every other red step or test (the workspace tests, `holder-tests`,
+`reserve-engine`, `mac-apps`, `ci-linux-tests`, `sweep-tests`, every flow test)
+is reported and the run goes on: the failing tests and their log are printed
+under a head line that says they do not stop the release, kept in
+`release-logs/release-<time>-<number>-red.txt`, written into the record below as
+lines `red, reported: ...`, listed again before the question of the tag and in
+the last lines of the run (the ones to send to the mayor). A step that does not
+end within its hour is treated as its step is. This is the operator's decision of
+2026-12-16, `doc/adr/a-red-test-stops-a-step-only-where-it-protects-a-confirmed-durable-property.md`;
+the compile of step 2, the candidate's checks of step 1, the dry run and the typed
+tag stay stops, and so does a script that cannot start (the list is missing).
 
 | Step | What runs |
 |---|---|
@@ -454,8 +470,8 @@ reaches them, they get no ssh agent (`SSH_AUTH_SOCK` unset), no signing of
 commits or tags, nothing on standard input and a temporary directory of the
 run's own. A step or test that says `SKIPPED` did not run: the script lists it
 after the tests and again before it asks for the tag. There is no option to
-leave a test out: a test that cannot run on this Mac stops the release until
-it is fixed.
+leave a test out: a test that cannot run on this Mac is reported, and it stops the
+release only where the gate's list names its step.
 
 No test runs on the Mac for the first time after the tag: `build-mac.sh` makes
 the archive and `sign-mac.sh` signs it. Run only in the hand session
@@ -473,9 +489,11 @@ source checks of the full sweep. Run on no Mac: the sweep's `overlay-run` and
 How long the tests take on a Mac is not measured. The log's line
 `step 3: green (N min M s)` says it.
 
-A green run is recorded as `~/procession-archives/before-tag/<commit>-tests`,
-written only when every step was green: a later run for the same commit says
-`already`, and `build-mac.sh` does not run the workspace tests again. Another
+A run of the tests that ended without a STOP, green or with red tests
+reported, is recorded as `~/procession-archives/before-tag/<commit>-tests`, which
+names the reported red tests: a later run for the same commit says `already`
+(and shows them again), and `build-mac.sh` does not run the workspace tests
+again. A run that stopped at a step of the gate's list leaves no record. Another
 commit has no such file. A changed Mac, Xcode or installed tool is not seen by
 it: remove the file to run the tests again. The logs lie in a directory beside
 the run's log, `release-logs/release-<time>-<number>-tests`.
@@ -526,7 +544,9 @@ builds nothing in the checkout: it clones the tag into
 `~/procession-archives/TAG/mac-build/src` and runs there
 `cargo fetch --locked`,
 `cargo test --workspace --locked --offline --no-fail-fast` (not where
-`release.sh` recorded the tests green for this commit, above),
+`release.sh` recorded the tests for this commit, above; a red test there is
+reported under a head line that says it does not stop the build, and the build
+goes on, and only test programs that do not compile stop it),
 `sh ci/package/package.sh --offline --release TAG --out ~/procession-archives/TAG/mac-build/out`,
 `sh ci/package/wheel.sh --fetch` into the clone's `target/maturin` and
 `sh ci/package/wheel.sh --offline` into `~/procession-archives/TAG/mac-build/wheel`,
@@ -598,7 +618,8 @@ It stops, with a STOP line and a NOT DONE line, at:
 - an Xcode that does not answer;
 - a clone that is not at the tag's commit or has a changed file; a `rustc`
   that is not the version `ci/linux/run.sh` of the tag names as `RUST=`;
-- a `cargo fetch` that fails; a red test: no archive is made;
+- a `cargo fetch` that fails; test programs that do not compile (a red test is
+  reported and the build goes on);
 - a `package.sh` that stops, a `maturin` that cannot be fetched, a `wheel.sh`
   that stops;
 - an `out` that does not hold exactly `SHA256SUMS` and the archive of the

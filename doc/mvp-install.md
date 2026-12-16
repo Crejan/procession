@@ -677,8 +677,8 @@ and no archive: report it; it is not worked around. The archive and its
 and the run needs `pypi.org` and `files.pythonhosted.org`.
 
 **A test that cannot run on this Mac.** This is for a release whose tests
-`release.sh` did not run on this Mac; where it did, they were all green and
-none is run here. `--skip-test <name>` after the
+`release.sh` did not run on this Mac; where it did, none is run here, and the
+red ones it reported are shown again (they do not stop this build either). `--skip-test <name>` after the
 repository, once per test, leaves the test of that full name out of the
 workspace tests; `<name>` is what its result line shows after `test `, for
 example
@@ -1181,14 +1181,23 @@ Expect, in this order, each step ending in a line `step N: ... (<time>)`:
    engine tests, the front ends' checks and the shell tests
    (`ci/package/README.md`, "From the candidate to the release", has the
    list). Nothing asks you anything and you need not stay. Each part prints its
-   name and then `green` with its time. Where one is red the others still run,
-   then the run stops: the `STOP:` line names the failing tests and the log of
-   each; nothing is pushed and no tag exists. Send the log of the run and the
-   directory of the same name ending `-tests` beside it. What did not run for
+   name and then `green` with its time. Where one is red the others still run.
+   A red part stops the run only where the gate's list
+   (`ci/package/release-gate.list`: the tests of the release path itself,
+   `release-script-test`, `package-mac-tests`, `package-scripts-tests` and
+   `clock-test`) names it: the `STOP:` line names the failing tests and the log
+   of each; nothing is pushed and no tag exists. Send the log of the run and the
+   directory of the same name ending `-tests` beside it. Every other red part is
+   REPORTED, under a head line that says it does not stop the release: its
+   failing tests and log are printed, kept in the file ending `-red.txt` beside
+   the run's log, written into the record of the tests, listed again before the
+   question of step 6 and in the last lines of the run, which you send to the
+   mayor with the digest; the run goes on to step 4 (the operator's decision of
+   2026-12-16). What did not run for
    want of a tool is listed under `NOT run on this Mac`, here and again before
    the question (preserve's engine tests need `restic`, the test of
    `release.sh` needs `jq`). How long it takes is not measured; the line
-   `step 3: green (...)` says it.
+   `step 3: green (...)` says it (`done, with red tests reported` where some were).
 4. `main moves forward to the candidate and is pushed`.
 5. `the dry run`: the workflow `release` by hand on `main`, which publishes
    nothing; the script finds the run itself and says its address and its

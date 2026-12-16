@@ -350,10 +350,10 @@ fresh; make_public FAKE_RUSTC=1.96.0
 stopped "another Rust than ci/linux/run.sh of the tag names" "this is not Rust 1.97.0"
 hasnot "another Rust: nothing is fetched or tested" "$S/calls" "cargo ["
 fresh; make_public FAKE_FAIL=cargo-test
-stopped "a red test" "the workspace tests are red"
-hasnot "a red test: package.sh is not run" "$S/calls" "package.sh"
-same "a red test: out is empty, so sign-mac.sh finds no archive" "$(ls -A "$M/out")" ""
-has "a red test: the work directory stays, with what the tests printed" "$M/log/test" "test result: FAILED"
+same "a red test is reported and the build goes on: exit code 0" "$RC" 0
+has "a red test: it is reported, as one that does not stop the build" "$SCREEN" "RED, REPORTED, and they do not stop this build"
+has "a red test: package.sh is run" "$S/calls" "package.sh"
+has "a red test: the log has what the tests printed" "$M/log/test" "test result: FAILED"
 tmp_gone "a red test: the temporary directory is removed"
 
 echo "== build-mac.sh: what came out"

@@ -1,0 +1,26 @@
+# The gate's list of ci/package/release.sh, step 3 (the Mac's tests before the tag).
+#
+# A red step of the Mac's tests stops the release (STOP, NOT DONE, nothing pushed) only where a line below names its sweep
+# step. Every other red step or test is reported, in the run's output, in the file beside the run's log and in
+# ~/procession-archives/before-tag/<commit>-tests (lines `red, reported: ...`), and the run goes on. A step that does not end
+# within TEST_LIMIT is treated as its step is. The decision is the operator's of 2026-12-16
+# (doc/adr/a-red-test-stops-a-step-only-where-it-protects-a-confirmed-durable-property.md).
+#
+# One line for each property: the sweep step (a name `sh ci/sweep/sweep.sh --test-steps` prints), the property named as the
+# workspace names a check, and the words of what it protects. A step may have several lines. Fields are separated by blanks;
+# a line that starts with # and an empty line are ignored. The list is set by the mayor, working out the operator's decisions
+# that a tag is the operator's, and is pushed once and not taken back: an agent adds no line.
+#
+# What is not here, though it is a test: the workspace tests (`test`, with the holder fakes), `holder-tests`,
+# `reserve-engine`, `mac-apps`, `ci-linux-tests`, `sweep-tests` and every flow test of a hand script (`flow-tests`).
+# The four steps below test the release path itself, and every test in each of them is about what a release pushes, builds
+# or signs: no narrower list of tests is needed.
+release-script-test a_release_tag_is_pushed_only_after_a_green_dry_run_of_that_commit_and_the_typed_tag_name no tag before a green dry run of the same commit and the typed tag name
+release-script-test a_fault_a_macs_compiler_shows_stops_the_run_before_any_tag a fault the compiler of a Mac shows stops the run before anything is pushed
+release-script-test a_red_test_of_the_gates_list_stops_before_anything_is_pushed a step the list names, red, stops the release before main or a tag is pushed
+release-script-test a_red_test_outside_the_gates_list_is_reported_and_the_release_goes_on any other red test is reported and does not hold the release
+release-script-test no_call_to_github_waits_without_a_limit no call of gh or of git to GitHub waits without a limit
+package-mac-tests nothing_is_published_after_a_stop_of_build_mac_or_sign_mac build-mac.sh and sign-mac.sh publish nothing after a STOP, take the values they need and call what they call in order
+package-mac-tests mac_package_signs_pledges_app_under_its_fixed_identifier_with_nothing_that_lets_code_in the signed package holds pledge's app under its fixed identifier
+package-scripts-tests a_package_script_never_fails_the_installation_and_touches_only_what_it_names the scripts the package runs as root load and end the services in their order, end with status 0 and remove only pledge's and preserve's own
+clock-test a_release_build_cannot_move_its_clock no package a release ships has tokio's test-util among its normal dependencies
