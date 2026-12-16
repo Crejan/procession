@@ -85,7 +85,7 @@ impl Site2 {
             .person(
                 PersonSpec::new("jan")
                     .keys(&public("confirmed"), &public("automatic"), delegation_key, &connection)
-                    .groups(&["ops"]),
+                    .groups(&["admins"]),
             )
             .host("a.example", &lab.material.host_line())
             .build()
