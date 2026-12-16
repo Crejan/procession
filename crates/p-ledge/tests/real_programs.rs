@@ -228,7 +228,18 @@ fn general_admission_here() -> (bool, String) {
             format!("{} {}", hop.pid, hop.link.as_ref().map_or("unreadable", |l| l.path.as_deref().unwrap_or("?")))
         })
         .collect();
-    (chain.reaches_launchd, format!("the walk by parents from this test: {}", walk.join(" < ")))
+    let walk = format!("the walk by parents from this test: {}", walk.join(" < "));
+    // One block to the test's output, which the release run's step `test` shows for a passing test too.
+    if chain.reaches_launchd {
+        println!("chain of parents: unbroken, reaches launchd; programs are admitted generally");
+    } else {
+        println!("chain of parents: BROKEN, programs are admitted once only: {}", chain.ended);
+        for (n, hop) in chain.hops.iter().enumerate() {
+            let path = hop.link.as_ref().map_or("unreadable", |l| l.path.as_deref().unwrap_or("?"));
+            println!("  hop {n}: pid {} {path}", hop.pid);
+        }
+    }
+    (chain.reaches_launchd, walk)
 }
 
 #[cfg(not(target_os = "macos"))]

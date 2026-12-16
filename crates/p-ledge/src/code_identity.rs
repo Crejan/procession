@@ -92,6 +92,8 @@ pub struct Chain {
     /// The walk by parent ended at `launchd`: no parent was unreadable, none was missing, and the chain was not too
     /// long and did not loop. A process whose parent died is also a child of `launchd`: that hole stays.
     pub reaches_launchd: bool,
+    /// Where and why the walk ended, in words, for a test or a hand check to print.
+    pub ended: String,
 }
 
 impl Chain {
@@ -100,20 +102,30 @@ impl Chain {
         let mut hops = Vec::new();
         let mut seen = BTreeSet::new();
         let mut at = pid;
-        let reaches_launchd = loop {
-            if at <= 0 || !seen.insert(at) || hops.len() >= MAX_LINKS {
-                break false;
+        let (reaches_launchd, ended) = loop {
+            if at <= 0 {
+                break (false, format!("walk ended at pid {at}, which is not a process"));
+            }
+            if !seen.insert(at) {
+                break (false, format!("walk looped: pid {at} seen twice"));
+            }
+            if hops.len() >= MAX_LINKS {
+                break (false, format!("walk stopped at {MAX_LINKS} links, before pid {at}"));
             }
             if at == LAUNCHD {
-                break !hops.is_empty();
+                break if hops.is_empty() {
+                    (false, "walk began at launchd itself".to_owned())
+                } else {
+                    (true, "walk reached launchd".to_owned())
+                };
             }
             hops.push(Hop { pid: at, link: system.link(at) });
             match system.parent(at) {
                 Some(parent) => at = parent,
-                None => break false,
+                None => break (false, format!("parent of pid {at} not readable")),
             }
         };
-        Self { hops, reaches_launchd }
+        Self { hops, reaches_launchd, ended }
     }
 
     /// Who the program is, for the signing request: the link that names it, and what may be answered about it.
