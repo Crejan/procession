@@ -1083,7 +1083,8 @@ on `control.sock` (above, "Who answers on `control.sock`").
 
 **`backup.target`**, no arguments: where this person's Mac backs up, as the last setup from a
 bundle with `backup` kept it (ADR `a-mac-gets-its-backup-target-from-the-site-bundle`): `site`,
-`person`, the seven members of the bundle's `backup` (`doc/approval-formats.md`, section 10) and
+`person`, the members of the bundle's `backup` (`doc/approval-formats.md`, section 10; `retention`, the site's
+retention for this Mac, only where the bundle sets it, never `null`) and
 `host_key_fingerprint` (`SHA256:...`, the form the host of a bound key is fixed in). Where pledge
 keeps none: `no-backup`. Where what lies there is not what pledge wrote: `unavailable`, and a line
 on the terminal of `pledge serve` says why. It asks nothing, makes nothing, writes no record entry

@@ -491,6 +491,7 @@ checks the tag first and reads the document only then. The document:
 | `backup.host_key` | string | the provider's host key, one key line |
 | `backup.fresh_within_hours` | number | the hours within which this Mac's last backup counts as fresh, 1 to 8760 |
 | `backup.stale_after_hours` | number | the hours after which it is stale, above `fresh_within_hours`, at most 8760 |
+| `backup.retention` | object, optional | the site's retention for this person's Mac, which binds: preserve's own `[site.retention]` is not used where it is there. Members `keep_last`, `keep_hourly`, `keep_daily`, `keep_weekly`, `keep_monthly`, `keep_yearly`, `keep_within_days`, each a whole number from 1 to 100000 or the string `"unlimited"` (every snapshot of its kind), at least one. Left out, never `null` or `{}` |
 
 - **A key line** here and in sections 12 and 13 is `<type> <base64>`: one
   space, no comment, nothing after it; Ed25519 or ECDSA P-256.
@@ -520,6 +521,12 @@ checks the tag first and reads the document only then. The document:
   certificate of `ssh_ca`, so the key itself is pinned. A bundle in which it is
   the same key as `ssh_ca`, `approvals_ca`, the key of `tls_root` or of
   `vpn.client_ca` is refused.
+- **`backup.retention` binds** (the operator's answer of 2026-12-15, by the pattern Atticus defined: a managed value
+  cannot be changed by the person). pledge keeps it with `backup` and gives it in `backup.target` as the member
+  `retention`, left out where the bundle has none; nothing is new on any socket's list of commands. preserve reads it
+  from that answer each time a prune starts and keeps it nowhere. A pledge that does not know the member refuses the
+  bundle, as for `backup` itself: a site sets it only with a pinned release that reads it (the first is named in the
+  site project's finding, as for `backup`).
 - **`backup.user` and `backup.path` are this person's;** the rest of `backup`
   is the site's. The two freshness limits travel with the target, so that the
   Mac and any check of the site judge by the same values.

@@ -199,6 +199,14 @@ fn a_bundle_whose_backup_breaks_a_rule_is_refused_whole() {
         ("stale_after_hours", json!(72)),
         ("stale_after_hours", json!(8761)),
         ("password", json!("x")),
+        ("retention", json!(null)),
+        ("retention", json!({})),
+        ("retention", json!({"keep_daily": null})),
+        ("retention", json!({"keep_daily": 0})),
+        ("retention", json!({"keep_daily": 100_001})),
+        ("retention", json!({"keep_daily": "forever"})),
+        ("retention", json!({"keep_daily": 1.5})),
+        ("retention", json!({"keep_always": 3})),
     ] {
         let mut backup = target();
         backup[member] = value.clone();
@@ -237,7 +245,7 @@ fn the_backup_host_key_is_none_of_the_bundles_anchors() {
 
 #[test]
 fn a_setup_keeps_the_backup_target_and_backup_target_answers_it() {
-    let (rig, _) = release(4);
+    let (rig, _) = release(5);
     assert_eq!(error(&call(&rig, "backup.target", &json!({}))), "no-backup");
     assert_eq!(setup(&rig, &sealed_with(&target()))["result"], "ok");
     stop(&rig);
@@ -275,6 +283,12 @@ fn a_setup_keeps_the_backup_target_and_backup_target_answers_it() {
     assert_eq!(setup(&rig, &sealed_with(&other))["result"], "ok");
     assert_eq!(call(&rig, "backup.target", &json!({}))["data"]["path"], "restic/kim-2");
     assert_eq!(setup_entry("setup-again")["backup_host_key"], answered.as_str());
+    // A retention the site sets is kept with it and answered as set; one left out is left out of the answer.
+    assert_eq!(call(&rig, "backup.target", &json!({}))["data"].get("retention"), None);
+    other["retention"] = json!({"keep_hourly": 48, "keep_monthly": "unlimited"});
+    assert_eq!(setup(&rig, &sealed_with(&other))["result"], "ok");
+    let kept = call(&rig, "backup.target", &json!({}));
+    assert_eq!(kept["data"]["retention"], json!({"keep_hourly": 48, "keep_monthly": "unlimited"}));
 }
 
 #[test]

@@ -41,7 +41,7 @@ use p_reserve_core::relay::{self, Relay};
 use p_reserve_core::{Cause, Outcome};
 use serde_json::Value;
 
-use crate::config::{TargetConfig, read_secret};
+use crate::config::{Keeping, RetentionConfig, TargetConfig, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::repo::{Failure, plain};
 
@@ -77,6 +77,27 @@ pub(crate) struct Answer {
     /// The site's limits for the last backup; `None` where the answer's two numbers are not usable. Opening the
     /// repository does not depend on them.
     pub(crate) limits: Option<Limits>,
+    /// What the site keeps, where the answer has it.
+    pub(crate) retention: SiteRetention,
+}
+
+/// What the answer says of the site's retention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SiteRetention {
+    /// The site sets none: the file's, or a Mac's default, applies.
+    Absent,
+    /// The site sets it, and it binds.
+    Binds(RetentionConfig),
+    /// The answer has a retention that cannot be used. It is not read as an absent one: the site set something.
+    Unusable,
+}
+
+impl SiteRetention {
+    fn of(data: &Value) -> SiteRetention {
+        let Some(member) = data.get("retention") else { return SiteRetention::Absent };
+        let usable = serde_json::from_value::<RetentionConfig>(member.clone()).ok().filter(RetentionConfig::sound);
+        usable.map_or(SiteRetention::Unusable, SiteRetention::Binds)
+    }
 }
 
 /// The site's two limits for the age of the last backup.
@@ -346,6 +367,7 @@ fn read_reply(line: &[u8]) -> Result<Answer, Without> {
             .as_u64()
             .zip(data["stale_after_hours"].as_u64())
             .and_then(|(fresh, stale)| Limits::of_hours(fresh, stale)),
+        retention: SiteRetention::of(data),
     })
 }
 
@@ -596,6 +618,25 @@ impl Targets {
         }
     }
 
+    /// What a prune of `target` keeps: the site's, where pledge's answer sets one, which binds; else the target's own.
+    /// `None` where neither has one.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`] where the site's target is asked and pledge gives no answer that can be used, or one whose retention
+    /// cannot be: the site's word is not known, and the file's is not put in its place.
+    pub(crate) fn retention_of(&self, target: &TargetConfig) -> Result<Option<Keeping>, Failure> {
+        let own = || target.retention.map(|retention| Keeping { retention, by_site: false });
+        match self {
+            Targets::Configured => Ok(own()),
+            Targets::Site(site) => match site.answer().map_err(Without::failure)?.retention {
+                SiteRetention::Binds(retention) => Ok(Some(Keeping { retention, by_site: true })),
+                SiteRetention::Absent => Ok(own()),
+                SiteRetention::Unusable => Err(plain("the site's retention in pledge's answer cannot be used")),
+            },
+        }
+    }
+
     /// Whether `target`'s server or directory answers; `None` where it cannot be told, which for the site's target is
     /// also where pledge gives no answer.
     pub(crate) fn reachable(&self, target: &TargetConfig) -> Option<bool> {
@@ -800,6 +841,7 @@ pub(crate) mod model {
             path: "restic/kim".to_owned(),
             host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFRlc3QvK2tleQ==".to_owned(),
             limits: super::Limits::of_hours(26, 72),
+            retention: super::SiteRetention::Absent,
         }
     }
 }
@@ -1141,6 +1183,37 @@ mod tests {
         // the stand-in answers in its own time
         let answer = ControlSocket(socket).ask(crate::guard::HANG_GUARD);
         (answer, server.join().unwrap())
+    }
+
+    #[test]
+    fn a_retention_the_site_sets_binds() {
+        let own: TargetConfig = toml::from_str(
+            "name = \"site\"\nrepository = \"/r\"\npassword_file = \"/p\"\n[retention]\nkeep_daily = 7\n",
+        )
+        .unwrap();
+        let reply = |retention: &str| {
+            let data = format!(
+                r#"{{"schema_version":1,"type":"reply","ref":"1","result":"ok","data":{{"host":"backup.example","port":22,"user":"kim","path":"restic/kim","host_key":"ssh-ed25519 AAAA"{retention}}}}}"#
+            );
+            read_reply(data.as_bytes()).unwrap()
+        };
+        let keeps = |retention: &str| {
+            let pledge = Model::new(Ok(reply(retention)));
+            pledge.mac(Path::new("/s"), Path::new("/a")).retention_of(&own)
+        };
+        // what the site sets is what a prune keeps, and the file's own is not
+        let site = keeps(r#","retention":{"keep_hourly":48,"keep_monthly":"unlimited"}"#).ok().flatten().unwrap();
+        assert!(site.by_site);
+        assert_eq!(site.retention.keep_hourly, Some(p_reserve_core::engine::Keep::Count(48)));
+        assert_eq!(site.retention.keep_daily, None);
+        // the site setting none leaves the file's
+        let file = keeps("").ok().flatten().unwrap();
+        assert!(!file.by_site);
+        assert_eq!(file.retention, own.retention.unwrap());
+        // a retention that cannot be used is not the site setting none: the prune does not go by the file's
+        for unusable in [r#","retention":{}"#, r#","retention":{"keep_daily":0}"#, r#","retention":null"#] {
+            assert!(keeps(unusable).is_err(), "{unusable}");
+        }
     }
 
     #[test]

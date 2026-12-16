@@ -364,7 +364,7 @@ Built and tested on Linux against a model of pledge's answer, a model of
 libxpc and a local `sshd`, type-checked for macOS, never run on a Mac. The
 site's freshness limits (`fresh_within_hours`, `stale_after_hours`) are taken
 from the same answer, by `preserve health` and the daemon's `status` and
-`health` each time ("Health").
+`health` each time ("Health"), and so is a retention the site sets, by each prune ("Keeping a repository in order").
 The password is only ever in the file named by `password_file`, which must be a
 regular file owned by root or the running user with no group or other
 permission; it is never an argument, an environment variable or in the
@@ -485,7 +485,7 @@ What Atticus does is known from the operator's reading of its source, not from t
 that alone it says so. An absent `p-reserve.toml` reads as an empty one, for the daemon and for every verb that reads the
 default file, and each of the three defaults below applies where the file does not declare its own part: a file that
 declares a `[[source]]` has no `home`, one with a `[schedule]` keeps that schedule, one with a `[site.retention]` keeps
-that retention. Elsewhere nothing of this applies: a host without `[[source]]` backs up nothing, as before.
+that retention unless the site binds one. Elsewhere nothing of this applies: a host without `[[source]]` backs up nothing, as before.
 
 - **The source.** Where the file declares no `[[source]]`, preserve declares the source `home`: the home of the running
   user by the user database (as the state directory is found, never `HOME`), `snapshot = "required"`, and the pair
@@ -530,9 +530,11 @@ that retention. Elsewhere nothing of this applies: a host without `[[source]]` b
   snapshot and is forced from 90 minutes; the network and the target hold it either way. What Atticus asks beyond that is
   not built ("The schedule", Not built).
 - **The retention**, in this order, the first that is there: the site's, from the bundle's `backup.retention`, which binds
-  (*not built*: the bundle has no such member yet, and until it has, the order starts at the next line); the file's
-  `[site.retention]`; else Atticus' preset Standard: `keep_hourly = 48`, `keep_daily = 14`, `keep_weekly = 12`,
-  `keep_monthly = "unlimited"`. Retention is on, so that a Mac is never without one, and a prune follows a scheduled backup
+  (a `[site.retention]` in the file is then not used, and the daemon's log says so when a prune first goes by the site's
+  and again each time what the site sets changes); the file's `[site.retention]`; else Atticus' preset Standard: `keep_hourly = 48`, `keep_daily = 14`, `keep_weekly = 12`,
+  `keep_monthly = "unlimited"`. The site's is read from pledge's answer to `backup.target` each time a prune starts, as
+  the freshness limits are, and kept nowhere: a prune of the daemon, on the command line or by the person goes by it.
+  An answer whose retention cannot be used does not leave the file's in its place: that prune fails. Retention is on, so that a Mac is never without one, and a prune follows a scheduled backup
   at most every 24 hours ("Keeping a repository in order").
 - **Freshness** is the site's, from the bundle, as before ("Health").
 - **What the person may change, and where.** Their own `[[source]]` (and `[[pair]]`) in `p-reserve.toml`, which
@@ -691,7 +693,8 @@ read_groups = 12         # split the data into N parts; each check reads one
 - `prune <target> [--dry-run]` forgets what the policy does not keep, then prunes what no snapshot uses. A rule of
   `"unlimited"` keeps every snapshot of its kind (restic's word; rustic's -1): `keep_last = "unlimited"` keeps every
   snapshot (Atticus' preset "Keep everything"), so that the prune forgets nothing and still removes what no snapshot uses.
-  On a Mac the retention is the file's `[site.retention]` or else the preset Standard ("A Mac without a settings file"). The
+  On a Mac the retention is the site's, from the bundle, which binds, or else the file's `[site.retention]`, or else the
+  preset Standard ("A Mac without a settings file"). The
   rules apply to each tree on its own (the snapshots of one host and path), and the newest snapshot of a tree is
   always kept. A target without `[target.retention]` (on a Mac `[site.retention]`) is refused, and so is a rule set
   to 0: nothing is forgotten without a policy. A repository deletes in two steps: what a prune finds unused is marked, and a later prune,

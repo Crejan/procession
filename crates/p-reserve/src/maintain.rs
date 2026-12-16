@@ -283,7 +283,11 @@ fn prune(options: &Options, from: &Targets, out: &mut impl Write) -> Result<u8, 
         Ok(found) => found,
         Err(failure) => return unopened(failure).map(|()| EXIT_FAILED),
     };
-    let policy = target.retention.ok_or_else(|| plain("the target declares no retention"))?.policy();
+    let policy = match session.config.from.retention_of(target) {
+        Ok(Some(keeping)) => keeping.retention.policy(),
+        Ok(None) => return Err(plain("the target declares no retention")),
+        Err(failure) => return unopened(failure).map(|()| EXIT_FAILED),
+    };
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "prune")?;
     let engine = match crate::repo::engine(&at, &password) {

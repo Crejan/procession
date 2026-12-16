@@ -12,7 +12,7 @@ use p_act::broker_tls::anchors_distinct;
 use p_act::sign::PublicKey;
 use p_act::url_rule::is_dns_name;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::agent::host_key::HostKey;
 use crate::control::{Code, plain};
@@ -47,7 +47,130 @@ pub struct Backup {
     pub fresh_within_hours: u64,
     /// The hours after which it is stale.
     pub stale_after_hours: u64,
+    /// What the site keeps of this person's snapshots, where it sets that: it binds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
 }
+
+/// The most snapshots a rule of a retention may keep.
+const MAX_KEEP: u64 = 100_000;
+
+/// What a rule of a retention keeps: the newest N snapshots of its kind, or every one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// The newest N, from 1 to 100000.
+    Count(u32),
+    /// Every snapshot of the rule's kind: `"unlimited"`.
+    Unlimited,
+}
+
+impl Keep {
+    fn of(value: &Value) -> Option<Keep> {
+        match value {
+            Value::Number(n) => {
+                n.as_u64().filter(|n| (1..=MAX_KEEP).contains(n)).and_then(|n| u32::try_from(n).ok()).map(Keep::Count)
+            }
+            Value::String(word) if word == "unlimited" => Some(Keep::Unlimited),
+            _ => None,
+        }
+    }
+
+    fn to_json(self) -> Value {
+        match self {
+            Keep::Count(n) => json!(n),
+            Keep::Unlimited => json!("unlimited"),
+        }
+    }
+}
+
+impl Serialize for Keep {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        self.to_json().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Keep {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Keep, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Keep::of(&value).ok_or_else(|| serde::de::Error::custom("a number from 1 to 100000, or \"unlimited\""))
+    }
+}
+
+/// The site's retention for a person's Mac, as rules with the words of preserve's `[site.retention]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Retention {
+    /// The newest N snapshots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_last: Option<Keep>,
+    /// The newest snapshot of each of the last N hours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_hourly: Option<Keep>,
+    /// Of each of the last N days.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_daily: Option<Keep>,
+    /// Of each of the last N weeks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_weekly: Option<Keep>,
+    /// Of each of the last N months.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_monthly: Option<Keep>,
+    /// Of each of the last N years.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_yearly: Option<Keep>,
+    /// Every snapshot made within N days of the newest one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_within_days: Option<Keep>,
+}
+
+impl Retention {
+    /// Reads the member: an object of at least one rule, each a number or `"unlimited"`.
+    fn read(mut m: Members) -> std::result::Result<Self, FormatError> {
+        let mut rule = |name: &'static str| -> std::result::Result<Option<Keep>, FormatError> {
+            m.take_if_there(name).map(|value| Keep::of(&value).ok_or_else(|| wrong(name, KEEP))).transpose()
+        };
+        let retention = Self {
+            keep_last: rule("keep_last")?,
+            keep_hourly: rule("keep_hourly")?,
+            keep_daily: rule("keep_daily")?,
+            keep_weekly: rule("keep_weekly")?,
+            keep_monthly: rule("keep_monthly")?,
+            keep_yearly: rule("keep_yearly")?,
+            keep_within_days: rule("keep_within_days")?,
+        };
+        m.finish()?;
+        retention.check()?;
+        Ok(retention)
+    }
+
+    fn check(&self) -> std::result::Result<(), FormatError> {
+        if *self == Self::default() {
+            return Err(wrong("retention", "an object of at least one rule"));
+        }
+        Ok(())
+    }
+
+    /// The rules that are set, as `backup.target` answers them.
+    fn to_json(self) -> Value {
+        let mut rules = Map::new();
+        for (name, keep) in [
+            ("keep_last", self.keep_last),
+            ("keep_hourly", self.keep_hourly),
+            ("keep_daily", self.keep_daily),
+            ("keep_weekly", self.keep_weekly),
+            ("keep_monthly", self.keep_monthly),
+            ("keep_yearly", self.keep_yearly),
+            ("keep_within_days", self.keep_within_days),
+        ] {
+            if let Some(keep) = keep {
+                rules.insert(name.to_owned(), keep.to_json());
+            }
+        }
+        Value::Object(rules)
+    }
+}
+
+const KEEP: &str = "a whole number from 1 to 100000, or \"unlimited\"";
 
 impl Backup {
     /// Reads the member, of a bundle with these anchors.
@@ -66,9 +189,18 @@ impl Backup {
         let host_key = m.key("host_key")?;
         let fresh_within_hours = m.number("fresh_within_hours")?;
         let stale_after_hours = m.number("stale_after_hours")?;
+        let retention = m.has("retention").then(|| m.object("retention").and_then(Retention::read)).transpose()?;
         m.finish()?;
-        let backup =
-            Self { host, port, user, path, host_key: host_key.to_string(), fresh_within_hours, stale_after_hours };
+        let backup = Self {
+            host,
+            port,
+            user,
+            path,
+            host_key: host_key.to_string(),
+            fresh_within_hours,
+            stale_after_hours,
+            retention,
+        };
         backup.check()?;
 
         // The host key is no anchor, and never one of them.
@@ -108,7 +240,7 @@ impl Backup {
         if self.stale_after_hours <= self.fresh_within_hours || self.stale_after_hours > MAX_HOURS {
             return Err(wrong("stale_after_hours", "above fresh_within_hours and at most 8760"));
         }
-        Ok(())
+        self.retention.as_ref().map_or(Ok(()), Retention::check)
     }
 
     /// The host key's fingerprint, `SHA256:...`, which a bound key's login is fixed by.
@@ -199,12 +331,17 @@ pub(crate) fn target(shared: &Shared) -> std::result::Result<Value, Code> {
         Code::Unavailable
     };
     let kept = kept(shared.state_dir()).map_err(|e| unused(&e.to_string()))?.ok_or(Code::NoBackup)?;
-    let Backup { host, port, user, path, host_key, fresh_within_hours, stale_after_hours } = &kept.backup;
+    let Backup { host, port, user, path, host_key, fresh_within_hours, stale_after_hours, retention } = &kept.backup;
     let fingerprint = kept.backup.fingerprint().ok_or_else(|| unused("the host key has no fingerprint"))?;
-    Ok(json!({
+    let mut answer = json!({
         "site": kept.site, "person": kept.person,
         "host": host, "port": port, "user": user, "path": path, "host_key": host_key,
         "fresh_within_hours": fresh_within_hours, "stale_after_hours": stale_after_hours,
         "host_key_fingerprint": fingerprint,
-    }))
+    });
+    // Left out where the site sets none, never null.
+    if let Some(retention) = retention {
+        answer["retention"] = retention.to_json();
+    }
+    Ok(answer)
 }

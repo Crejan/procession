@@ -84,6 +84,11 @@ impl Members {
         self.0.contains_key(name)
     }
 
+    /// The member `name` as it stands, if it is there: for a value of more than one shape.
+    pub(crate) fn take_if_there(&mut self, name: &'static str) -> Option<Value> {
+        self.0.remove(name)
+    }
+
     /// `v` is 1 and `type` is `kind`.
     pub(crate) fn header(&mut self, kind: &str) -> Result<(), FormatError> {
         if self.take("v")?.as_u64() != Some(1) {

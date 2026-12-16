@@ -84,6 +84,9 @@ pub struct Config {
     /// Where the targets come from: not a key of the file, but the system it was loaded on.
     #[serde(skip)]
     pub from: Targets,
+    /// On a Mac: whether the file has a `[site.retention]`, which a retention the site sets does not leave in use.
+    #[serde(skip)]
+    pub(crate) own_site_retention: bool,
 }
 
 /// `[site]`: what the configuration says of the site's target. Where its repository is, and everything that reaches it,
@@ -303,6 +306,14 @@ pub struct RetentionConfig {
     pub keep_within_days: Option<Keep>,
 }
 
+/// The retention a prune keeps by, and whose it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keeping {
+    pub retention: RetentionConfig,
+    /// Whether the site sets it, in the bundle: then it binds, and the file's `[site.retention]` is not used.
+    pub by_site: bool,
+}
+
 /// What a Mac keeps where neither the site nor the file sets a retention: Atticus' preset Standard, 48 hourly, 14 daily,
 /// 12 weekly and every monthly one.
 pub const STANDARD_RETENTION: RetentionConfig = RetentionConfig {
@@ -316,6 +327,12 @@ pub const STANDARD_RETENTION: RetentionConfig = RetentionConfig {
 };
 
 impl RetentionConfig {
+    /// Whether it sets at least one rule, and none of them to 0.
+    pub(crate) fn sound(&self) -> bool {
+        let policy = self.policy();
+        !policy.is_empty() && !policy.has_zero()
+    }
+
     pub fn policy(&self) -> Retention {
         Retention {
             keep_last: self.keep_last,
@@ -332,8 +349,7 @@ impl RetentionConfig {
 /// The rules of a retention and a check, wherever they are written.
 fn check_keeping(retention: Option<&RetentionConfig>, check: Option<&CheckConfig>) -> Result<(), String> {
     if let Some(retention) = retention {
-        let policy = retention.policy();
-        if policy.is_empty() || policy.has_zero() {
+        if !retention.sound() {
             return Err("a target's retention sets at least one rule, and none of them to 0".to_owned());
         }
     }
@@ -486,6 +502,7 @@ impl Config {
         self.check().map_err(invalid)?;
         if let Targets::Site(site) = from {
             let kept = self.site.take().unwrap_or_default();
+            self.own_site_retention = kept.retention.is_some();
             self.target.push(TargetConfig {
                 name: site::NAME.to_owned(),
                 repository: None,
@@ -493,7 +510,7 @@ impl Config {
                 lock_file: None,
                 options: Default::default(),
                 sftp: None,
-                // the site's, where the bundle carries one, is not built (SPEC.md, "The retention of a Mac")
+                // the site's, where the bundle carries one, is read from pledge's answer when a prune starts
                 retention: kept.retention.or(Some(STANDARD_RETENTION)),
                 check: kept.check,
             });

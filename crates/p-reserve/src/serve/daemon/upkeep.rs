@@ -27,6 +27,7 @@ use p_reserve_core::{Ledger, Outcome, Pair};
 
 use super::browse::Refusal;
 use super::{Daemon, Finish, Plan, Report, log, unix};
+use crate::config::Keeping;
 use crate::maintain::{Judged, Tested, failed, judged_check, judged_tests, pairs_of, seed, verify_pair};
 use crate::repo::Failure;
 use crate::serve::proto::{Code, Topic};
@@ -98,6 +99,17 @@ impl Daemon {
                 None
             }
         }
+    }
+
+    /// Where the site's retention binds over a `[site.retention]` of the file, the log says so: once, and again each
+    /// time what binds changes. What binds is read anew at each prune and kept nowhere but here, for this.
+    fn say_what_keeps(&self, keeping: Keeping) {
+        let mut told = self.retention_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let binds = keeping.by_site.then_some(keeping.retention);
+        if *told != binds && self.config.own_site_retention && binds.is_some() {
+            log("the site's retention binds: `[site.retention]` of the settings file is not used");
+        }
+        *told = binds;
     }
 
     fn target_event(&self, ledger: &Ledger, target: &str) {
@@ -225,9 +237,13 @@ impl Daemon {
         match task {
             Maintenance::Prune => {
                 let result = declared
-                    .and_then(|t| t.retention)
                     .ok_or_else(|| crate::repo::plain("no retention"))
-                    .and_then(|r| open()?.prune(&r.policy(), false).map_err(Failure::from));
+                    .and_then(|t| self.runner.retention(&self.config, t))
+                    .and_then(|k| k.ok_or_else(|| crate::repo::plain("no retention")))
+                    .and_then(|keeping| {
+                        self.say_what_keeps(keeping);
+                        open()?.prune(&keeping.retention.policy(), false).map_err(Failure::from)
+                    });
                 match result {
                     Ok(summary) => {
                         let report = Report::Pruned { forgotten: summary.forgotten.len() as u64, kept: summary.kept };

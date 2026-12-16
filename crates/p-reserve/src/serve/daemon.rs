@@ -30,7 +30,7 @@ use p_reserve_core::{Cause, Ledger, Pair};
 use serde_json::{Value, json};
 
 use super::proto::{self, Code, Line, MAX_MESSAGE, Request, Restore, Topic};
-use crate::config::Config;
+use crate::config::{Config, Keeping, RetentionConfig, TargetConfig};
 use crate::health::assess_declared;
 use crate::owner::{DEADLINE, Reading, Yes};
 use crate::repo::{Failure, OpenedEngine};
@@ -58,6 +58,11 @@ pub trait Runner: Send + Sync {
     /// Back up the source of `pair` into its target: the repository is opened, one snapshot stored. Where none is, the
     /// run the ledger records, with its cause.
     fn backup(&self, config: &Config, pair: &Pair) -> Result<BackupSummary, Stopped>;
+    /// What a prune of `target` keeps, asked now: the site's where it sets one, which binds, else the target's own.
+    fn retention(&self, config: &Config, target: &TargetConfig) -> Result<Option<Keeping>, Failure> {
+        let _ = config;
+        Ok(target.retention.map(|retention| Keeping { retention, by_site: false }))
+    }
     /// Make the repository of `target` where it is proven absent: `initialised` or `exists`.
     fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure>;
     /// Open the repository of `target` to read it: connect and load its index.
@@ -85,6 +90,10 @@ impl Runner for Engine {
             log(&format!("backup {} -> {}: {note}", pair.source, pair.target));
         }
         Ok(backed.summary)
+    }
+
+    fn retention(&self, config: &Config, target: &TargetConfig) -> Result<Option<Keeping>, Failure> {
+        config.from.retention_of(target)
     }
 
     fn reprovision(&self, config: &Config, target: &str) -> Result<&'static str, Failure> {
@@ -533,6 +542,8 @@ pub struct Daemon {
     /// In a test: told of each pause of what waits its turn, a connection or a job by name.
     #[cfg(test)]
     told_of_turns: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    /// The retention the site last set that a prune used, so that the log tells of a change once.
+    retention_told: Mutex<Option<RetentionConfig>>,
     /// Held while the repository of a target is being opened, one per declared target.
     opening: HashMap<String, Mutex<()>>,
     stop: AtomicBool,
@@ -583,6 +594,7 @@ impl Daemon {
             question_clock: Mutex::new(Instant::now()),
             #[cfg(test)]
             told_of_turns: Mutex::default(),
+            retention_told: Mutex::new(None),
             opening,
             stop: AtomicBool::new(false),
             state: Mutex::new(State::default()),
