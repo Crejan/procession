@@ -68,9 +68,18 @@ if [ -f "$T/kill-at" ] && [ "$(cat "$T/kill-at")" = "$1" ]; then rm "$T/kill-at"
 if [ "$1" = snapshots ] && [ -e "$T/app-signal" ] && grep -q "/preserve-app\$" "$HOME/procession-archives/hand-checks/first-backup.state/pids" 2> /dev/null; then
   signal=$(cat "$T/app-signal")
   rm "$T/app-signal"
-  # The script's shell alone, the oldest of that command line: a signal to its group would end the app too, and show
-  # nothing.
-  pkill -"$signal" -o -f "^$SHELL_UNDER_TEST $T/repo/crates/p-reserve/mac/hand-test/first-backup-run.sh"
+  # The script's shell alone, the oldest ancestor of this stand-in with the script's command line: a signal to its group
+  # would end the app too, and show nothing. Not by pkill: a Mac's pkill leaves out the processes it descends from, and the
+  # script's shell is one of them, so there it signals nothing.
+  target=''
+  p=$PPID
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+    case "$(ps -ww -p "$p" -o command= 2> /dev/null)" in
+      "$SHELL_UNDER_TEST $T/repo/crates/p-reserve/mac/hand-test/first-backup-run.sh"*) target=$p ;;
+    esac
+    p=$(ps -o ppid= -p "$p" 2> /dev/null | tr -d ' ')
+  done
+  [ -z "$target" ] || kill -"$signal" "$target"
 fi
 case "$1" in
   catalog) exit 0 ;;

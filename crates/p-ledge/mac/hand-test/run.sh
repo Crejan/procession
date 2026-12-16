@@ -490,6 +490,10 @@ fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hand-test.XXXXXX") || refuse "cannot make a temporary directory"
 case "$WORK" in *[!A-Za-z0-9._/@+-]*) refuse "the commands of the pages do not take a temporary directory under this path: $WORK" ;; esac
 : > "$WORK/verdicts"
+# run_dir: the run's directory, in $TMPDIR as the page's `mktemp -d` makes it on Linux. On a Mac `mktemp -d` without a template
+# takes the user's own temporary directory (under /var/folders) whatever TMPDIR says, so that a run given another TMPDIR
+# (the flow test's) would work, and end its pledge serve, outside of it.
+run_dir() { mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXX"; }
 TTY=/dev/tty
 ( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal to ask on: run it in Terminal"
 exec 3< "$TTY"
@@ -1460,7 +1464,7 @@ undo_pledge_keys() {
   if [ ! -f "$R/state/config.json" ]; then
     say "the run's directory is gone: a new one, by the page's block"
     PERSON=$(block "$PAGE_P" "## The values, the builds and the signatures" | sed -n 's/^PERSON=//p')
-    R=$(mktemp -d)
+    R=$(run_dir)
     save
     page_block P "## The stand-in service and \`config.json\`"
   fi
@@ -1646,7 +1650,7 @@ installed_run() {
   say "building ask-pledge, the stand-in for a service, before any step that asks for you; nothing is signed"
   run "$(w P1.installed)"
   { [ "$RC" = 0 ] && [ -x "$A" ]; } || stop "ask-pledge does not build"
-  R=$(mktemp -d) || stop "cannot make the run's directory"
+  R=$(run_dir) || stop "cannot make the run's directory"
   STARTED=1
   save
   page_block P "$HEADING_SERVICE"
@@ -1693,7 +1697,7 @@ retire_made_keys() {
       return
     fi
     say "the run's directory is gone: a new one, by the page's block"
-    R=$(mktemp -d)
+    R=$(run_dir)
     save
     page_block P "$HEADING_SERVICE"
   fi

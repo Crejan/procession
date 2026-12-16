@@ -19,20 +19,21 @@ R=$d/repo
 mkdir -p "$R/ci/sweep" "$R/ci/hand-test/tests" "$R/crates/c/mac/hand-test/tests" "$d/tmp" || exit 2
 cp "$sweep" "$R/ci/sweep/sweep.sh" || exit 2
 cp "$helper" "$R/ci/hand-test/tests/time-limit.sh" || exit 2
-# The program under test sends INT to itself. With the default it is ended and says nothing; with INT ignored it goes on.
+# The program under test looks at what INT was set to when it started: perl says IGNORE for a signal that was ignored at its
+# start and nothing for the default. A signal sent to a child of the test is no sign of it: a shell that sees its child die of
+# INT ends itself with INT (bash does, and a Mac's sh is bash), and the test would be ended with 130, red, for a reason that
+# is not its start.
 cat > "$R/ci/hand-test/tests/with-call-test.sh" <<'STUB'
 #!/bin/sh
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 . "$HERE/time-limit.sh" || exit 2
 signals_default "$@"
-out=$(sh -c 'kill -INT $$; echo survived')
-[ -z "$out" ] || { echo "FAIL: INT was ignored at the start"; exit 1; }
+perl -e 'exit(($SIG{INT} // "") eq "IGNORE" ? 1 : 0)' || { echo "FAIL: INT was ignored at the start"; exit 1; }
 echo "with-call-test: all as expected"
 STUB
 cat > "$R/crates/c/mac/hand-test/tests/without-call-test.sh" <<'STUB'
 #!/bin/sh
-out=$(sh -c 'kill -INT $$; echo survived')
-[ -z "$out" ] || { echo "FAIL: INT was ignored at the start"; exit 1; }
+perl -e 'exit(($SIG{INT} // "") eq "IGNORE" ? 1 : 0)' || { echo "FAIL: INT was ignored at the start"; exit 1; }
 echo "without-call-test: all as expected"
 STUB
 g() { git -C "$R" -c user.name=test -c user.email=test@example.invalid -c core.hooksPath=/dev/null "$@"; }

@@ -15,7 +15,9 @@ ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
 signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/run-test.XXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
-trap 'pkill -f "$T/" > /dev/null 2>&1; rm -rf "${T:?}"' EXIT
+# The Mac's own temporary directory (under /var/folders), which a Mac's `mktemp -d` takes whatever TMPDIR says: outside of $T.
+U=$(mktemp -d "${TMPDIR:-/tmp}/run-test-user.XXXXXX") || exit 2
+trap 'pkill -f "$T/" > /dev/null 2>&1; rm -rf "${T:?}" "${U:?}"' EXIT
 # A signal ends the test through that trap too, so that no stand-in outlives a test that was interrupted.
 trap 'exit 1' HUP INT TERM
 
@@ -122,6 +124,12 @@ case "\$plain" in
   *"$T/"*) exec /usr/bin/pkill "\$@" ;;
   *) echo "\$*" >> "$F/pkill-refused"; exit 1 ;;
 esac
+S
+# mktemp as a Mac's: `mktemp -d` with no template makes the directory in the user's temporary directory, not in TMPDIR.
+stub mktemp <<S
+#!/bin/sh
+[ "\$*" = -d ] || exec /usr/bin/mktemp "\$@"
+exec /usr/bin/mktemp -d "$U/tmp.XXXXXX"
 S
 # cargo makes ask-pledge, and nothing else; STUB_NO_BUILD=1 fails.
 stub cargo <<S
