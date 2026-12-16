@@ -5,7 +5,8 @@
 //! The order of `SPEC.md` for a request from a service: 0 the deadline, 1 the
 //! service's signature, 2 the delegation, 3 the person, then the limit. 0 to 2's
 //! signatures are checked before the state is touched ([`vet`]), so that a
-//! stranger's line costs no lock; the rest is here. Check 4 (R10) is stage 3.
+//! stranger's line costs no lock; the rest is here. Check 4 (R10) is made in its every-group half; the
+//! binding half is stage 3.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -367,6 +368,8 @@ struct Held {
     submit: Submit,
     person: String,
     agent: Fingerprint,
+    /// The groups the delegation names, from its certificate (check 4 is made again with them).
+    groups: Vec<String>,
     host: String,
     service: String,
     deadline: SystemTime,
@@ -612,6 +615,12 @@ impl Core {
 
     fn enabled(&self, person: &str) -> bool {
         self.site.person(person).is_some_and(|p| p.enabled)
+    }
+
+    /// R10, the every-group half: the person is in every group the delegation names, now. A delegation can only narrow
+    /// what the person has; a group the site file does not name is a group nobody is in.
+    fn entitled(&self, person: &str, groups: &[String]) -> bool {
+        groups.iter().all(|g| self.site.in_group(person, g))
     }
 
     /// The directory data is usable and does not have this person as active: no sign-in. (Without usable data nobody
@@ -1011,6 +1020,9 @@ impl Core {
         if !self.enabled(&person) {
             return deny(self, Some(person), BrokerReason::Person);
         }
+        if !self.entitled(&person, &agent.groups) {
+            return deny(self, Some(person), BrokerReason::NotEntitled);
+        }
         if self.waiting_of(&fingerprint) >= self.settings.waiting_per_agent {
             return deny(self, Some(person), BrokerReason::TooManyWaiting);
         }
@@ -1026,6 +1038,7 @@ impl Core {
                 submit,
                 person,
                 agent: fingerprint,
+                groups: agent.groups.clone(),
                 host,
                 service,
                 deadline,
@@ -1275,7 +1288,8 @@ impl Core {
 
     /// The checks for a held request, again, at `now`: in the order of the first time. The approval's key is not
     /// blocked; the delegation is registered, not ended or withdrawn, its person is not blocked, neither it nor the
-    /// delegation key behind it is a blocked key; the broker is ready; the person is enabled.
+    /// delegation key behind it is a blocked key; the broker is ready; the person is enabled and in every group the
+    /// delegation names.
     fn recheck(&self, hash: &DocumentHash, approval: &str, now: SystemTime) -> Result<(), BrokerReason> {
         let h = self.held.get(hash).ok_or(BrokerReason::Delegation)?;
         if p_act::sign::signature_fingerprint(approval).is_ok_and(|fp| self.register.is_key_blocked(fp.as_str())) {
@@ -1296,6 +1310,9 @@ impl Core {
         }
         if !self.enabled(&h.person) {
             return Err(BrokerReason::Person);
+        }
+        if !self.entitled(&h.person, &h.groups) {
+            return Err(BrokerReason::NotEntitled);
         }
         Ok(())
     }
@@ -1934,6 +1951,21 @@ mod tests {
 
     fn approved() -> Outcome {
         Outcome::Approved(Approved::new(SIG, None).unwrap())
+    }
+
+    #[test]
+    fn a_delegation_may_name_only_groups_the_person_is_in() {
+        let mut f = fixture(5);
+        // jan is in `ops` and in no other group; `ghost` is no group of the site file
+        for (n, groups, entitled) in
+            [(1, vec!["ops"], true), (2, vec!["ops", "ghost"], false), (3, vec!["ghost"], false)]
+        {
+            let mut v = vetted("jan", AGENT_A, n, 120);
+            v.agent.groups = groups.into_iter().map(str::to_owned).collect();
+            let fx = f.core.submit(SVC, v, now(0));
+            let expected = (!entitled).then_some(BrokerReason::NotEntitled);
+            assert_eq!(refusal_of(&fx), expected, "request {n}");
+        }
     }
 
     #[test]

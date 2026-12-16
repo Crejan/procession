@@ -19,8 +19,8 @@ clearance and the log; checks 0 to 3 (and 2a); the administrator's verbs
 and `check`;
 blocking a person, a key or a delegation; the certificates the broker carries
 and its own certificate; the list of services; of stage 3, a changed
-`directory.json` taken while the broker runs, and its age. Not built: check 4 (R10; the
-membership is read, the rule is stage 3), `page load` and the other verbs, `page-sync`,
+`directory.json` taken while the broker runs, and its age; of check 4 (R10), that every group the delegation names is a
+group the person is in. Not built: the other half of check 4 (a group of the service's binding for the host), `page load` and the other verbs, `page-sync`,
 `page directory extend` and `resume`, and renewals. The name is a working name.
 
 ## What it is for
@@ -98,8 +98,12 @@ answer, a refusal with its reason:
    for this host. Every one, not one: a delegation can only narrow what the
    person has, and a service that grants by the certificate's groups may
    believe them only because the broker refuses a delegation that names
-   more. Where a group may log in (`access`) plays no part. Stage 3: not
-   built.
+   more. Where a group may log in (`access`) plays no part. The refusal is
+   `not-entitled`; the check is made again for an approval that comes back
+   (the checks of a held answer given again). **Built: the every-group half.**
+   Not built (stage 3): the binding half, which needs the `services` of the
+   site file; until then no binding is read and a delegation with no group
+   passes.
 Then it passes the request to that person's pledge. If that pledge is not
 connected, the broker keeps the request and passes it on when the pledge
 connects; per agent it keeps as many as the site's setting allows (five by
@@ -511,7 +515,7 @@ agent's public key (`doc/approval-formats.md`, section 3.1).
    persons and hosts from two files. **Built**: stage 2 of `doc/approvals.md`.
 2. `page load` from the site project, check 4 (R10), `page-sync`,
    `page directory extend` and `resume`. Stage 3. Built of it: the reread of
-   `directory.json` and its age.
+   `directory.json` and its age, and the every-group half of check 4.
 3. Renewed certificates and group names to the pledges.
 
 ## What `page load` reads

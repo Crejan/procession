@@ -158,10 +158,11 @@ async fn a_running_broker_takes_a_changed_directory_within_a_minute_and_keeps_wh
     let log = std::fs::read_to_string(live.dir.join("log.jsonl")).unwrap();
     assert!(log.contains(&format!("directory-loaded:as_of={as_of}")), "{log}");
 
-    // the request that waited across the change is still held, and goes through
+    // the request that waited across the change is still held; jan has left the group its delegation names, so the
+    // approval that comes back is refused (R10 is read at that moment)
     let approval = sign_approval(&Signer::certified(&w.jan_confirmed).unwrap(), submit.request()).unwrap();
     jan.send(&approval_line(submit.hash(), &approval)).await;
-    assert!(matches!(outcome(&mut service).await, Outcome::Approved(_)));
+    assert_eq!(outcome(&mut service).await, Outcome::Refused(Refused::Broker(BrokerReason::NotEntitled)));
 }
 
 #[tokio::test(start_paused = true)]
