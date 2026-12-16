@@ -53,7 +53,12 @@ stops only for test programs that do not compile. The checks are
 `a_red_test_outside_the_gates_list_is_reported_and_the_release_goes_on` and
 `a_red_test_of_the_gates_list_stops_before_anything_is_pushed`, both in `ci/package/tests/release-test.sh`.
 
-The landing sweep (`ci/sweep/sweep.sh --since`) is not changed by this draft, and neither is the release workflow
-`.github/workflows/release.yml`: its Linux job, through `ci/package/build-in-container.sh`, still ends at a red workspace
-or engine test, in the dry run and in the run of a pushed tag. A tag whose run fails after the push through a test is the
-worst case of this gate; the change that applies the rule there is for the mayor to take up.
+The rule holds in the container's build likewise: the Linux job of `.github/workflows/release.yml`, through
+`ci/package/build-in-container.sh`, runs the workspace tests and the engine's tests, reports a red one at the end of its log
+and in the run's summary, and goes on to make the archive and the wheel, in the dry run and in the run of a pushed tag. No
+test there is on the gate's list: the tests of the release path itself run on the Mac in step 3 of `release.sh` and at the
+landing. What is no red test still ends the build: the clone, the fetch, a test program that does not compile, `package.sh`
+and `wheel.sh`. Before this, a red test there failed the job, so `publish` did not run: in the dry run that held the release
+for a test outside the list, and in the run of a pushed tag it left a tag without a release, which cannot be taken back.
+
+The landing sweep (`ci/sweep/sweep.sh --since`) is not changed by this draft.

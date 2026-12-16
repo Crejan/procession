@@ -2,8 +2,12 @@
 # of ci/linux/Containerfile (docker), tests it, attests the archive (player page preserve) and the wheel of p_ermit and
 # publishes them with a SHA256SUMS of those two lines as the three assets of a GitHub release named like the tag.
 # Run by hand (workflow_dispatch) it builds and tests and keeps the archive as an artifact for 7 days; it never publishes.
-# A red test means no release. preserve is built with its engine (engine-rustic); the workspace tests build it without, so
-# the engine's tests run after them and before anything is packaged.
+# A red test does not stop the build: the tests run, the red ones are reported (the end of the log and the summary of the run)
+# and the archive and the wheel are made (the operator's decision of 2026-12-16, doc/adr/a-red-test-stops-a-step-only-where-it-
+# protects-a-confirmed-durable-property.md; no test of this build is on the gate's list). In the dry run and in the run of a
+# pushed tag alike. What is no red test still ends the job: the clone, the fetch, a test program that does not compile,
+# package.sh, wheel.sh and the checks of their output. preserve is built with its engine (engine-rustic); the workspace tests
+# build it without, so the engine's tests run after them and before anything is packaged.
 # No Mac archive or wheel is built here: the operator builds them from the tag on their own Mac (ci/package/build-mac.sh),
 # and they have no attestation (doc/mvp-install.md, section 2).
 # How the archives are made: ci/package/README.md. How a site takes a release: doc/mvp-install.md, section 4.
@@ -36,6 +40,12 @@ env:
       if (total) { print ""; print "| test binary | SKIPPED lines |"; print "|---|---|" }
       for (i = 1; i <= k; i++) printf "| %s | %d |\n", order[i], n[order[i]]
     }
+
+  # awk: the block that build-in-container.sh prints where a test was red: its head line and the indented lines under it.
+  RED_BLOCK: |
+    /^RED, REPORTED/ { on = 1; print; next }
+    on && /^   / { print; next }
+    { on = 0 }
 
 jobs:
   build-x86_64-linux:
@@ -74,11 +84,23 @@ jobs:
             --volume "$RUNNER_TEMP/out:/ci/out" \
             procession-release sh /ci/build-in-container.sh /ci/procession.bundle /ci/out 2>&1 | tee "$RUNNER_TEMP/build.log"
 
-      - name: The SKIPPED lines of the tests, into the summary
+      - name: The SKIPPED lines and the red tests, into the summary
         if: '!cancelled()'
         run: |
           if [ ! -f "$RUNNER_TEMP/build.log" ]; then exit 0; fi
           { echo "## x86_64 Linux"; awk "$SKIPPED_TABLE" "$RUNNER_TEMP/build.log"; } >> "$GITHUB_STEP_SUMMARY"
+          # build-in-container.sh ends its log with this block where a test was red; the head line is its own words.
+          if grep -q '^RED, REPORTED' "$RUNNER_TEMP/build.log"; then
+            {
+              echo
+              echo "## Red tests: reported, and they did not stop this run"
+              echo
+              echo '```'
+              awk "$RED_BLOCK" "$RUNNER_TEMP/build.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Red tests reported::The container's build had red tests. They did not stop this run; they are listed in its summary."
+          fi
 
       - name: The archive and the wheel are whole and of this commit
         run: |

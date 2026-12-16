@@ -10,7 +10,15 @@
 # The script runs itself a second time as builder, in a login shell (su - builder), with --builder before the two paths.
 # ci/linux/inside/clone-bundle.sh is not called: it lies in the checkout made here, and it wants the commit up front.
 #
-# Exit code: 0 the archive is made; 1 a step failed (a red test included); 2 it could not start (a STOP line says why).
+# A red test does not stop it (the operator's decision of 2026-12-16, doc/adr/a-red-test-stops-a-step-only-where-it-protects-a-
+# confirmed-durable-property.md): no test of this build is on the gate's list (ci/package/release-gate.list; the release
+# path's own tests run on the Mac in step 3 of release.sh and at the landing). The tests run, the red ones are printed at the
+# end of the log under a line that says RED, REPORTED, and the archive and the wheel are made. What is no red test still
+# ends it: the clone, the fetch, a test program that does not compile (or a cargo that stops for another reason), package.sh,
+# wheel.sh.
+#
+# Exit code: 0 the archive (and on x86_64 the wheel) is made, whatever tests were red; 1 a step failed; 2 it could not start
+# (a STOP line says why).
 # Everything goes to standard output, so that a log keeps cargo's lines and the tests' own in their order.
 set -u
 exec 2>&1
@@ -23,6 +31,40 @@ CHECKOUT=/work/procession
 safe_path() {
   case "$2" in /*) ;; *) stop "$1 must be an absolute path: $2" ;; esac
   case "$2" in *[!A-Za-z0-9/._-]*) stop "$1 may hold letters, digits and / . _ - only: $2" ;; esac
+}
+
+# report_red: the red tests of the two test steps, from the logs they left in $TL, under the head line that the workflow's
+# summary step and the people who read the log look for. Nothing where no step was red. The failing tests are named with
+# their test binary (cargo's "Running" line); at most 40 for a step.
+report_red() {
+  [ -s "$TL/red" ] || return 0
+  echo "RED, REPORTED, and they do not stop this release (the operator's decision of 2026-12-16; no test of this build is on the gate's list):"
+  while read -r step; do
+    awk -v step="$step" '
+      BEGIN { bin = "(before the first test binary)" }
+      /^ *Running / { bin = $0; sub(/^ *Running /, "", bin); sub(/\(.*\/deps\//, "(", bin); sub(/-[0-9a-f]+\)$/, ")", bin); next }
+      /^ *Doc-tests / { bin = $0; sub(/^ *Doc-tests /, "doc-tests ", bin); next }
+      /^test .* \.\.\. FAILED$/ {
+        name = $0; sub(/^test /, "", name); sub(/ \.\.\. FAILED$/, "", name)
+        if (++n <= 40) printf "   %s: %s: %s\n", step, bin, name
+      }
+      END {
+        if (n == 0) printf "   %s: no failing test is named (a test binary that ended without a result?)\n", step
+        if (n > 40) printf "   %s: and %d more, the log has them\n", step, n - 40
+      }' "$TL/$step.log"
+  done < "$TL/red"
+}
+
+# settle STEP WORDS: after the test step STEP (workspace or engine), which left $TL/STEP.log and, where it was red,
+# $TL/STEP.red. A red step is reported where cargo says that a test failed; a step that is red for another reason (a test
+# program that does not compile, a lock file that is out of date, a crate that is missing) ends the script.
+settle() {
+  [ -f "$TL/$1.red" ] || return 0
+  if grep -q '^error: could not compile' "$TL/$1.log" || ! grep -Eq '^error: (test|doctest) failed' "$TL/$1.log"; then
+    fail "the $2 stopped for a reason that is no red test (a test program that does not compile?): no archive is made"
+  fi
+  echo "$1" >> "$TL/red"
+  echo "the $2 were red: reported, and the archive is made; the failing tests are listed at the end of this log"
 }
 
 # -- as builder: clone, fetch, test, package ------------------------------------------------------------------------
@@ -55,18 +97,30 @@ if [ "${1:-}" = --builder ]; then
     echo "== sh ci/package/wheel.sh --fetch $WHEEL"
     sh ci/package/wheel.sh --fetch "$WHEEL" || fail "cannot get maturin"
   fi
+  # What the two test steps print is kept in a log each, beside what goes to standard output, to name the red tests at the
+  # end. A red step writes its .red file (the group is a pipeline: nothing it sets reaches this shell). The text of the two
+  # cargo commands is the text of ci/linux/overlay-run.sh (ci/linux/tests/run-tests.sh holds them against each other).
+  TL=$(mktemp -d) || stop "cannot make a directory for the logs of the tests"
+  : > "$TL/red"
+  trap report_red EXIT
   # --show-output: what a passing test printed is in the log too, its SKIPPED lines included.
-  echo "== cargo test --workspace --locked --offline --no-fail-fast -- --show-output"
-  P_ERMIT_REQUIRE_PYTHON=1 cargo test --workspace --locked --offline --no-fail-fast -- --show-output \
-    || fail "the workspace tests failed: no archive is made"
+  {
+    echo "== cargo test --workspace --locked --offline --no-fail-fast -- --show-output"
+    P_ERMIT_REQUIRE_PYTHON=1 cargo test --workspace --locked --offline --no-fail-fast -- --show-output \
+      || : > "$TL/workspace.red"
+  } 2>&1 | tee "$TL/workspace.log"
+  settle workspace "workspace tests"
   # The engine's tests, as the step reserve-engine of ci/sweep and ci/linux runs them: debug builds of the commit's sources
   # and locked crates with features no packaged build has (package.sh refuses them), not the binary that is packaged. They
   # need restic, sshd, ssh, ssh-keygen and ssh-agent, which the image has; with the two switches a test that lacks one
   # fails instead of saying SKIPPED.
-  echo "== cargo test -p p-reserve-core -p p-reserve --locked --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output"
-  PRESERVE_TESTS_STRICT=1 PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve-core -p p-reserve --locked --offline \
-    --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output \
-    || fail "the engine's tests failed: no archive is made"
+  {
+    echo "== cargo test -p p-reserve-core -p p-reserve --locked --offline --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output"
+    PRESERVE_TESTS_STRICT=1 PRESERVE_REQUIRE_SSHD=1 cargo test -p p-reserve-core -p p-reserve --locked --offline \
+      --features p-reserve-core/testing,p-reserve/engine-tests --no-fail-fast -- --show-output \
+      || : > "$TL/engine.red"
+  } 2>&1 | tee "$TL/engine.log"
+  settle engine "engine tests"
   echo "== sh ci/package/package.sh --offline --out $OUT"
   sh ci/package/package.sh --offline --out "$OUT" || fail "package.sh failed with exit code $?"
   if [ -n "$WHEEL" ]; then

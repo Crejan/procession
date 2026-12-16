@@ -70,9 +70,9 @@ with `build-mac.sh` (below), and it has no attestation. Each of the two runs
 the workspace tests (`cargo test --workspace --locked --offline`) before it
 packages (`build-mac.sh` not a second time where `release.sh` ran them on
 that Mac for the same commit), and the Linux build runs the repository engine's tests after them,
-because its `preserve` has the engine. On the Linux build a red test means no archive, as it did (the rule
-for red tests below is applied to the Mac scripts only; the workflow is not changed by it). On the Mac a red
-test is reported and the build goes on (`build-mac.sh`, below). The release, its assets and how
+because its `preserve` has the engine. A red test is reported and the build goes on, on the Linux build
+(the end of its log and the summary of the run, in the dry run and in the run of a tag) as on the Mac
+(`build-mac.sh`, below); no test of the Linux build is on the gate's list. The release, its assets and how
 a site takes them: `doc/mvp-install.md`, section 4; the Mac archive and the
 package: section 2 there.
 
@@ -409,8 +409,13 @@ with `PRESERVE_TESTS_STRICT=1` and `PRESERVE_REQUIRE_SSHD=1`; debug builds with
 test features, so not the packaged binary), `sh ci/package/package.sh --offline --out
 OUT` and `sh ci/package/wheel.sh --offline --out OUT` (x86_64; on another
 architecture it says that there is no wheel). Exit code 0 both are
-made, 1 a step failed (a red test included), 2 it could not start; a
-`STOP:` or `FAIL:` line says why. Everything goes to standard output, so a
+made (whatever tests were red), 1 a step failed, 2 it could not start; a
+`STOP:` or `FAIL:` line says why. A red test of the two test steps does not
+end it: the log ends with a block under the line `RED, REPORTED, and they do
+not stop this release`, a line for each failing test with its test binary
+(at most 40 for a step), and the archive and the wheel are made. A test
+step that is red for another reason (a test program that does not compile,
+a lock file that is out of date) ends it with `FAIL:`. Everything goes to standard output, so a
 log keeps cargo's lines and the tests' own in order. The release workflow
 runs it with docker on x86_64; the hand recipe on the node runs it too
 (`doc/mvp-install.md`, section 4).

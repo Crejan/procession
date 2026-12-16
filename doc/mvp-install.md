@@ -1247,7 +1247,8 @@ for the unsigned archive, or step 8 of `sign-mac.sh` for the signed package
 The push of the tag starts the workflow `release` (the Actions tab of the
 repository on GitHub), as it is at that commit: a commit without
 `.github/workflows/release.yml` starts nothing. It builds and tests the
-commit on x86_64 Linux; a red test means no release. When the tests pass, it
+commit on x86_64 Linux; a red test is reported in the run's summary and does not
+stop it (no test of this build is on the release gate's list). It
 attests the archive and the wheel and publishes a release named like the
 tag, with three assets:
 
@@ -1390,7 +1391,7 @@ runs in that image, `ci/package/build-in-container.sh`
 
 **Written from the scripts, never run.** A compile error or an assumption
 that fails there is to be reported, not worked around. The workspace tests and the repository engine's
-tests run before the archive is made; a red test means no archive.
+tests run before the archive is made; a red test is reported and the archive is made.
 
 1. On the Mac, in the checkout of this repository that is at the commit to
    package:
@@ -1480,8 +1481,10 @@ tests run before the archive is made; a red test means no archive.
    (`cargo test -p p-reserve-core -p p-reserve ... engine-tests`, with
    `PRESERVE_TESTS_STRICT=1` and `PRESERVE_REQUIRE_SSHD=1`), `package.sh` and
    `wheel.sh`, each after a line that starts with `==`. A red test
-   stops it before the archive, with `FAIL: the workspace tests failed: no
-   archive is made` or `FAIL: the engine's tests failed: no archive is made`.
+   does not stop it: the log ends with `RED, REPORTED, and they do not stop
+   this release` and the failing tests, and the archive is made. A test program
+   that does not compile stops it before the archive, with `FAIL: the workspace
+   tests stopped for a reason that is no red test` (or `the engine tests`).
    `package.sh` prints
    `packaging the commit <commit> for x86_64 linux: player page preserve`, a
    line `== cargo build --release --locked --offline -p ... --bin ...`
