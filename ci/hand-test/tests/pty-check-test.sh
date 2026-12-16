@@ -19,6 +19,8 @@ T=$(cd "$T" && pwd -P) || { echo "STOP: no directory $T"; exit 2; }
 TL=$T.lnk
 ln -s "$T" "$TL" || { echo "STOP: no link to $T"; exit 2; }
 trap 'pkill -f "$T/repo/target/" 2> /dev/null; pkill -f "$T/bin/hang-wait" 2> /dev/null; rm -f "${TL:?}"; rm -rf "${T:?}"' EXIT
+# A signal ends the test through that trap too, so that its directory does not outlive a test that was interrupted.
+trap 'exit 1' HUP INT TERM
 FAILED=0
 ok() { echo "PASS: $*"; }
 bad() { FAILED=1; echo "FAIL: $*"; }

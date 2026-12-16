@@ -30,6 +30,8 @@ T=$(mktemp -d /tmp/first-backup-test.XXXXXX) || exit 2
 DAEMON=''
 export SHELL_UNDER_TEST
 trap '[ -z "$DAEMON" ] || kill "$DAEMON" 2> /dev/null; pkill -f "${T:?}/sys/Applications/preserve.app" 2> /dev/null; rm -rf "${T:?}"' EXIT
+# A signal ends the test through that trap too, so that its directory does not outlive a test that was interrupted.
+trap 'exit 1' HUP INT TERM
 
 FAILS=0
 ok() { printf 'ok: %s\n' "$1"; }

@@ -15,6 +15,8 @@ ROOT=$(cd "$HERE/../../../../.." && pwd -P) || exit 2
 signals_default "$@"
 T=$(mktemp -d "${TMPDIR:-/tmp}/control-run-test.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
+# A signal ends the test through that trap too, so that its directory does not outlive a test that was interrupted.
+trap 'exit 1' HUP INT TERM
 
 FAILS=0
 ok() { printf 'ok: %s\n' "$1"; }

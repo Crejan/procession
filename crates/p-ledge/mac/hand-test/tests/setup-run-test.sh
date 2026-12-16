@@ -20,6 +20,8 @@ export HANG_GUARD
 export STANDIN_HELPERS=$HAND/found.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/setup-run-test.XXXXXX") || exit 2
 trap 'pkill -f "$T/stubs/" 2> /dev/null; rm -rf "${T:?}"' EXIT
+# A signal ends the test through that trap too, so that its directory does not outlive a test that was interrupted.
+trap 'exit 1' HUP INT TERM
 
 FAILS=0
 ok() { printf 'ok: %s\n' "$1"; }
