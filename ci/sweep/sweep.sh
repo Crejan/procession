@@ -14,10 +14,11 @@
 #                                          release candidate runs it, last and with nobody (ci/hand-test/session.sh,
 #                                          which reads the line each step prints here)
 #   sh ci/sweep/sweep.sh --since <commit>  the landing check: the steps waits, state and shell-settings, whatever changed, the format check and a
-#                                          workspace build, then tests, clippy
-#                                          and the Linux check of the crates whose files changed since <commit> only, and
-#                                          the shell tests and the checks of mac/apps below by the paths that changed;
-#                                          docslint alone when only documentation changed
+#                                          workspace build, then the tests of the crates whose files changed since <commit>
+#                                          and of every crate that depends on one of them (below), clippy and the Linux
+#                                          check of the changed crates only, and the shell tests and the checks of mac/apps
+#                                          below by the paths that changed; docslint alone when only documentation changed.
+#                                          It prints the crates whose tests it ran and its wall time
 #   sh ci/sweep/sweep.sh --test-steps      prints the names of the steps that are tests and that a Mac runs with nobody:
 #                                          what ci/package/release.sh runs before a release's tag
 #   sh ci/sweep/sweep.sh --step <name>     one of those steps alone
@@ -28,6 +29,18 @@
 # test) shows what a passing test printed, so that a test that skips itself is seen, and on a Mac first builds the key
 # holder with its fake and the scripted dialog (the step holder-fakes) and requires them (PLEDGE_REQUIRE_SWIFT_HOLDER):
 # without them the tests that speak to those two skip themselves. The engine's tests show their skips likewise.
+#
+# What the tests of --since cover (the step test; ci/sweep/dependents.py reads the manifests): a crate that changed, and every
+# crate of the workspace that depends on it, directly or through another crate, by any kind of dependency (dev too) and
+# any feature: its tests read what the changed crate writes. A change in p-ermit, which most crates use, runs their tests
+# too. A change of Cargo.toml or Cargo.lock at the root runs the workspace test round, as the full set does, with the
+# engine's tests and p-robe's checks below. Clippy, the clippy sets and the Linux check stay on the changed crates: they
+# read the changed crate's own source. A file directly under ci/ runs what reads it:
+#   ci/built_from.rs         the crates whose build.rs includes it count as changed
+#   ci/clippy-sets.txt       the clippy sets of every crate (the step clippy-sets)
+#   ci/docslint_procession.py  docslint check
+#   any other file there     the workspace test round: nothing here knows what reads it
+# A file in a directory of ci/ is read by the flags below, by its path.
 #
 # The step clock is ci/package/package.sh --check-clock: no package a release ships has tokio's test-util among its normal
 # dependencies. It runs in the full set and with --since wherever cargo's steps run, whatever changed. It asks for every
@@ -50,14 +63,14 @@
 # second). The script's head says what it cannot see. Debian's ksh93 and zsh (run as sh) keep such a setting too, which shows
 # the fault in the guest (ci/hand-test/README.md).
 #
-# The step probe-broker (p-robe's tests/stage2_broker.rs; Linux only; with --since where p-robe changed) runs the real
+# The step probe-broker (p-robe's tests/stage2_broker.rs; Linux only; with --since where p-robe is among the crates tested) runs the real
 # `page`, `pledge serve` and `pact` against probe's service over TCP and TLS: an approved and a declined call, and a
 # withdrawal or a blocked delegation key while a request waits. It needs p-robe's feature test-verbs, which the workspace
 # test round leaves off: with it the round would not test the table a release has. It runs last, since it builds `pledge`
 # and `pact` again for itself. It fails where no TCP port can be bound. Elsewhere than on Linux it does not run and says
 # nothing: it shows nothing of a Mac and has not run on one.
 #
-# The step probe-syslog (ci/sweep/probe-syslog.sh; Linux only; with --since where p-robe, p-act or ci/sweep changed) runs p-robe's
+# The step probe-syslog (ci/sweep/probe-syslog.sh; Linux only; with --since where p-robe or p-act is among the crates tested, or ci/sweep changed) runs p-robe's
 # tests, in the build a workspace round has and in the one with test-verbs, in a mount namespace in which /usr/bin/logger is a
 # stand-in that counts its calls, and fails on one: no test of p-robe writes to the system log of whoever runs it. The script's
 # head says which tests the namespace cannot run. Elsewhere than on Linux it says SKIPPED.
@@ -86,6 +99,8 @@
 #                        start with INT, HUP, QUIT, TERM and PIPE ignored, as under a background job.
 #   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
 #                        changed crate, with the real cargo on a small workspace of its own.
+#   sweep-dependents-test  ci/sweep/tests/dependents-test.sh, where a file under ci/sweep changed: the crates the landing
+#                        check tests for a changed crate, with the real cargo on a small workspace of its own.
 #   clock-test           ci/package/tests/clock-test.sh, where a file under ci/package changed: the check the step clock
 #                        runs, with the real cargo on a small workspace of its own.
 #   package-scripts-tests  ci/package/tests/scripts-test.sh, on any system: the package's preinstall, postinstall and
@@ -150,6 +165,7 @@
 # The tests run once, under umask 022. ci/linux runs them under 022 (with --full also 002 and 077), and runs the p-act guard
 # (serde_json's preserve_order for the whole build, with pact-tls and toml), which no build here can share.
 cd "$(dirname "$0")/../.." || exit 2
+started=$(date +%s)
 # Nothing of the account's git reaches a test: no global or system configuration (hooks, templates, signing, a name), so
 # that a repository a test makes asks nobody and runs nobody's script. A test that needs a name sets it itself.
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -368,6 +384,7 @@ ci_linux_tests() { run ci-linux-tests '^(FAIL|STOP)' sh ci/linux/tests/run-tests
 sweep_tests() {
   run sweep-tests '^(FAIL|STOP)' sh ci/sweep/tests/mac-apps-test.sh
   run sweep-features-test '^(FAIL|STOP)' sh ci/sweep/tests/features-test.sh
+  run sweep-dependents-test '^(FAIL|STOP)' sh ci/sweep/tests/dependents-test.sh
   run sweep-waits-test '^(FAIL|STOP)' sh ci/sweep/tests/waits-test.sh
   run sweep-state-test '^(FAIL|STOP)' sh ci/sweep/tests/state-test.sh
   run sweep-shell-settings-test '^(FAIL|STOP)' sh ci/sweep/tests/shell-settings-test.sh
@@ -531,6 +548,10 @@ else
   pkg_release=
   pkg_mac=
   pkg_clock=
+  whole=
+  built_from=
+  sets_all=
+  docs_lint=
   # --no-renames: a file moved away counts where it was, too.
   for f in $(git diff --name-only --no-renames "$since"); do
     case "$f" in
@@ -551,6 +572,15 @@ else
     esac
     case "$f" in
       *.md) ;;
+      Cargo.toml|Cargo.lock) whole=1 ;;
+      ci/built_from.rs) built_from=1 ;;
+      ci/clippy-sets.txt) sets_all=1 ;;
+      ci/docslint_procession.py) docs_lint=1 ;;
+      ci/*/*) ;;
+      ci/*) whole=1 ;;
+    esac
+    case "$f" in
+      *.md) ;;
       ci/package/*) pkg_scripts=1; pkg_release=1; pkg_mac=1; pkg_clock=1 ;;
       crates/p-ledge/mac/package/*) pkg_scripts=1 ;;
       crates/p-ledge/mac/hand-test/found.sh) pkg_release=1 ;;
@@ -563,12 +593,19 @@ else
       *) docs="$docs $f" ;;
     esac
   done
+  # The crates whose build.rs includes ci/built_from.rs changed with it.
+  if [ -n "$built_from" ]; then
+    for b in $(grep -l 'ci/built_from\.rs' crates/*/build.rs); do
+      c=${b#crates/}; c=${c%%/*}
+      case " $changed " in *" $c "*) ;; *) changed="$changed $c" ;; esac
+    done
+  fi
   echo "changed crates:${changed:- none}"
   waits_check
   state_check
   shell_settings_check
   [ -z "$docs" ] || echo "docs and other files:$docs"
-  [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the changed crates and the shell tests of the changed paths only"
+  [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the tests of the changed crates and of what depends on them (every crate for Cargo.toml and Cargo.lock) and the shell tests of the changed paths only"
   if [ -z "$changed" ] && [ -z "$infra" ]; then
     if [ -n "$docs" ]; then run docslint '' docslint check; else echo "nothing changed since $since"; fi
     [ -z "$apps" ] || apps_checks pledge
@@ -576,22 +613,52 @@ else
     format_check
     run build '^error' cargo build --workspace --offline --all-targets
     clock_check
+    # The crates whose tests run: the changed ones and what depends on them; with a change of the workspace, every crate.
+    tested=
+    if [ -n "$whole" ]; then
+      dep_args=--all
+    else
+      dep_args=$changed
+    fi
+    if [ -n "$dep_args" ]; then
+      if tested=$(python3 ci/sweep/dependents.py $dep_args 2> "$out/dependents.log"); then
+        echo "tests of: $tested"
+      else
+        echo "dependents exit $?"
+        cat "$out/dependents.log"
+        failed=1
+        tested=$changed
+      fi
+    fi
+    if [ -n "$tested$changed" ]; then
+      run features '^error' cargo tree --workspace --offline --depth 0 --prefix none --format '{p}|{f}' \
+        --features "$round_features"
+    fi
+    if [ -n "$tested" ]; then
+      if [ -n "$whole" ]; then
+        run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features "$round_features"
+      else
+        pt=
+        for c in $tested; do pt="$pt -p $c"; done
+        feats=$(crate_features $tested)
+        [ -z "$feats" ] || { echo "features of the crates tested: $feats"; feats="--features $feats"; }
+        run test "$tests" env $strict cargo test $pt --offline --no-fail-fast $feats
+      fi
+      case " $tested " in *" p-reserve-core "*|*" p-reserve "*) reserve_step ;; esac
+    fi
     if [ -n "$changed" ]; then
       p= lx=
       for c in $changed; do
         p="$p -p $c"
         case " $linux_only " in *" $c "*) lx="$lx $c" ;; esac
       done
-      run features '^error' cargo tree --workspace --offline --depth 0 --prefix none --format '{p}|{f}' \
-        --features "$round_features"
+      # What a changed crate's own features turn on is what its clippy needs, not those of what depends on it.
       feats=$(crate_features $changed)
-      [ -z "$feats" ] || { echo "features of the changed crates: $feats"; feats="--features $feats"; }
-      run test "$tests" env $strict cargo test $p --offline --no-fail-fast $feats
-      case "$changed " in *" p-reserve-core "*|*" p-reserve "*) reserve_step ;; esac
+      [ -z "$feats" ] || feats="--features $feats"
       run clippy "$lints" cargo clippy $p --offline --all-targets $feats -- -D warnings
-      clippy_sets $changed
-      linux_check $lx
     fi
+    if [ -n "$sets_all" ]; then clippy_sets; elif [ -n "$changed" ]; then clippy_sets $changed; fi
+    [ -z "$lx" ] || linux_check $lx
     [ -z "$linux_ci" ] || ci_linux_tests
     [ -z "$sweep_ci" ] || sweep_tests
     [ -z "$pkg_clock" ] || clock_test
@@ -606,14 +673,15 @@ else
     [ -z "$hand_script" ] || case " $flows " in *" $session "*) ;; *) flows="$flows $session" ;; esac
     flow_tests $flows
     [ -z "$apps" ] || apps_checks
-    case "$changed " in *" p-robe "*) probe_broker ;; esac
+    case " $tested " in *" p-robe "*) probe_broker ;; esac
     syslog_due=
-    case "$changed " in *" p-robe "*|*" p-act "*) syslog_due=1 ;; esac
+    case " $tested " in *" p-robe "*|*" p-act "*) syslog_due=1 ;; esac
     [ -z "$sweep_ci" ] || syslog_due=1
     [ -z "$syslog_due" ] || probe_syslog
-    [ -z "$docs" ] || run docslint '' docslint check
+    [ -z "$docs$docs_lint" ] || run docslint '' docslint check
   fi
 fi
 git status --short | head
 date
+echo "wall time: $(( $(date +%s) - started )) s"
 exit $failed
