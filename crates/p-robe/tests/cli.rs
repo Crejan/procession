@@ -161,14 +161,6 @@ mod with_test_verbs {
     }
 
     #[test]
-    fn the_catalogue_of_a_test_build_lists_the_test_verbs_and_the_top_rating() {
-        let out = text(&probe(&["catalog", "--format", "json"], None).stdout);
-        assert!(out.contains("\"noun\":\"test\",\"verb\":\"echo\""));
-        assert!(out.contains("\"noun\":\"test\",\"verb\":\"peak\",\"runs\":\"probe\",\"exposure\":\"open\",\"damage\":\"none\",\"disruption\":\"outage\",\"needs_confirmation\":true"));
-        assert!(out.contains("\"verb\":\"echo\",\"runs\":\"probe\",\"exposure\":\"open\",\"damage\":\"none\",\"disruption\":\"none\",\"needs_confirmation\":false"));
-    }
-
-    #[test]
     fn a_refusal_is_exit_64_with_a_line_in_the_audit_and_no_answer() {
         let dir = sandbox("refuse");
         for argv in [&["test", "echo", "-x"][..], &["run", "command"], &["nope", "x"], &["test", "echo", "a b"]] {

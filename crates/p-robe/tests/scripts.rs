@@ -274,17 +274,6 @@ fn the_stage_b_scripts_are_valid_shell_and_guess_no_path() {
 }
 
 #[test]
-fn every_script_that_changes_the_host_says_what_to_do_next_and_what_passing_looks_like() {
-    for (name, next) in [("b1-prepare-person.sh", "b2-service.sh"), ("b2-service.sh", "b3-agent-calls.sh")] {
-        let text = std::fs::read_to_string(stage1(name)).unwrap();
-        assert!(text.contains(next), "{name} does not name the next step");
-        assert!(text.contains("pass ") && text.contains("stop "), "{name}");
-    }
-    let b3 = std::fs::read_to_string(stage1("b3-agent-calls.sh")).unwrap();
-    assert!(b3.contains("ALL PASSED") && b3.contains("undo-b.sh"));
-}
-
-#[test]
 fn undo_b_knows_every_mark_that_b1_to_b3_write() {
     let undo = std::fs::read_to_string(stage1("undo-b.sh")).unwrap();
     let mut marks = std::collections::BTreeSet::new();

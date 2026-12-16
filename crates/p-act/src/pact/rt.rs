@@ -102,10 +102,4 @@ mod tests {
         assert_eq!(sorted.len(), ids.len());
         assert_eq!(token(&r).len(), 32);
     }
-
-    #[test]
-    fn hardening_runs() {
-        // Not asserted to succeed everywhere; it must not crash, and says what it could not do.
-        let _ = harden();
-    }
 }

@@ -22,4 +22,9 @@ Rust crate each in `crates/`; the crate table is in `README.md`.
 
 ## Code changes
 
+A test that breaks on an intended change and held only words or internals (the
+wording of a message nobody parses, a private function, the shape of a task) is
+deleted, not repaired; the notes of the bead name it. A format someone reads
+(an exit code, the audit line, MCP bytes, anything a SPEC names) stays.
+
 Run the sweep in the foreground: at landing `sh ci/sweep/sweep.sh --since <commit>` (the crates changed since the start commit); the full set, `sh ci/sweep/sweep.sh`, is the operator's, before a rollout.

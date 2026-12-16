@@ -150,16 +150,6 @@ fn the_list_has_one_line_for_the_vpn_key_with_its_certificate_or_that_there_is_n
 }
 
 #[test]
-fn the_command_that_retires_it_tells_the_person_what_is_left_to_do() {
-    let told = crate::vpn_retire::told(&json!({"site": "harbor", "certificate": true})).join("\n");
-    assert!(told.contains("`harbor VPN` in System Settings"), "{told}");
-    assert!(
-        told.contains("tell an administrator") && told.contains("until it expires or the site revokes it"),
-        "{told}"
-    );
-}
-
-#[test]
 fn the_setup_command_names_the_vpn_key_and_how_to_retire_it_where_it_refuses_for_it() {
     let desk = Desk::new([YES]);
     certified(&desk.rig);

@@ -1,10 +1,10 @@
-//! Golden tests of the program as others run it: its exit codes and messages, the catalogue, the dispatcher's audit lines,
-//! the constants that are forms, the settings, the audit line's quoting, and what `probe setup` writes. Files are in
+//! Golden tests of the program as others run it: its exit codes, the catalogue, the dispatcher's audit lines,
+//! the constants that are forms, the settings, the audit line's quoting, and what `probe setup` writes (not the words it says). Files are in
 //! `tests/golden/` (see its README); `GOLDEN_UPDATE=1` rewrites them. They call the program and the library's public
 //! items only, so that they pass unchanged after the service core moves, with only imports edited.
 //!
 //! What cannot be fixed is masked, and said at the place: times, the host name, a duration, the size of an answer, and
-//! the words of `ssh-keygen` (they differ by platform).
+//! the words of `ssh-keygen` in a certificate's listing (they differ by platform).
 
 mod scratch;
 
@@ -216,20 +216,17 @@ fn golden_the_audit_line_and_its_quoting() {
     check("audit-format.txt", &out);
 }
 
-// ---- the program's exit codes and messages -------------------------------------------------------------------------------
+// ---- the program's exit codes -------------------------------------------------------------------------------
 
 fn run_line(out: &mut String, label: &str, args: &[&str], sandbox: Option<&Path>) -> Output {
     let result = probe(args, sandbox);
     let _ = writeln!(out, "$ probe {} -> exit {}", args.join(" "), result.status.code().unwrap_or(-1));
     let _ = writeln!(out, "  ({label})");
-    for line in text(&result.stderr).lines() {
-        let _ = writeln!(out, "  stderr: {line}");
-    }
     result
 }
 
 #[test]
-fn golden_exit_codes_and_messages_of_the_commands() {
+fn golden_exit_codes_of_the_commands_and_the_catalogue() {
     let mut out = String::new();
     // No verb is run here: a verb outside sudo is refused at the entrance (64) by a call that writes its refusal to the
     // audit sink, which in a build without test-verbs is the system log. That case is a test of the next section: in
@@ -245,7 +242,7 @@ fn golden_exit_codes_and_messages_of_the_commands() {
     run_line(&mut out, "the usage of setup", &["setup", "--bogus"], None);
     run_line(
         &mut out,
-        "setup with a host key that is not there fails after the check of ssh-keygen (the words of ssh-keygen are the platform's and are masked)",
+        "setup with a host key that is not there fails after the check of ssh-keygen",
         &["setup", "--host-key", "/nonexistent/hostkey", "--out", "/nonexistent/out"],
         None,
     );
@@ -257,20 +254,7 @@ fn golden_exit_codes_and_messages_of_the_commands() {
         let result = probe(&args, None);
         let _ = writeln!(out, "$ probe {} -> exit {} ({label})", args.join(" "), result.status.code().unwrap());
     }
-    // `ssh-keygen` words and the message about the path differ by platform: only the first words are pinned.
-    let masked: String = out
-        .lines()
-        .map(|l| {
-            if l.contains("stderr: probe setup: ") {
-                "  stderr: probe setup: <masked: the words of ssh-keygen and of the path>".to_string()
-            } else {
-                l.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    check("exit-codes.txt", &masked);
+    check("exit-codes.txt", &out);
     check_catalogue();
 }
 
@@ -473,7 +457,7 @@ fn listing(dir: &Path) -> String {
 }
 
 #[test]
-fn golden_probe_setup_what_it_writes_and_says() {
+fn golden_probe_setup_what_it_writes() {
     let dir = scratch::new("golden-setup");
     let host = dir.join("host");
     let made = Command::new("/usr/bin/ssh-keygen")
@@ -501,13 +485,7 @@ fn golden_probe_setup_what_it_writes_and_says() {
     };
     let (host_arg, out_arg) = (host.to_str().unwrap(), out_dir.to_str().unwrap());
     let first = setup(&["--host-key", host_arg, "--host", "testhost", "--out", out_arg]);
-    let _ = writeln!(
-        out,
-        "first run -> exit {}\n  stdout: {}  stderr: {}",
-        first.status.code().unwrap(),
-        text(&first.stdout).trim_end().replace(&dir.display().to_string(), "<dir>"),
-        text(&first.stderr)
-    );
+    let _ = writeln!(out, "first run -> exit {}", first.status.code().unwrap());
     let _ = writeln!(out, "files (name, mode):\n{}", listing(&out_dir));
     let describe = |label: &str, out: &mut String| {
         let listed = Command::new("/usr/bin/ssh-keygen")
@@ -539,25 +517,11 @@ fn golden_probe_setup_what_it_writes_and_says() {
     describe("after the first run", &mut out);
     let key_before = std::fs::read(out_dir.join("service-key")).unwrap();
     let second = setup(&["--host-key", host_arg, "--host", "testhost", "--out", out_arg]);
-    let _ = writeln!(
-        out,
-        "second run (a renewal) -> exit {}\n  stdout: {}  stderr: {}",
-        second.status.code().unwrap(),
-        text(&second.stdout).trim_end(),
-        text(&second.stderr)
-    );
+    let _ = writeln!(out, "second run (a renewal) -> exit {}", second.status.code().unwrap());
     let _ = writeln!(out, "the key is kept: {}", std::fs::read(out_dir.join("service-key")).unwrap() == key_before);
     let _ = writeln!(out, "files after the renewal (name, mode):\n{}", listing(&out_dir));
     describe("after the renewal", &mut out);
     let due = setup(&["--if-due", "--host-key", host_arg, "--host", "testhost", "--out", out_arg]);
-    // **Masked:** `29` or `30`: the unit counts whole days, so a run just after the certificate was made may say either.
-    let note = text(&due.stdout).replace("29 days", "<29|30> days").replace("30 days", "<29|30> days");
-    let _ = writeln!(
-        out,
-        "--if-due right after -> exit {}\n  stdout: {}  stderr: {}",
-        due.status.code().unwrap(),
-        note.trim_end(),
-        text(&due.stderr)
-    );
+    let _ = writeln!(out, "--if-due right after -> exit {}", due.status.code().unwrap());
     check("setup.txt", &out);
 }

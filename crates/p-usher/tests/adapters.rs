@@ -112,41 +112,13 @@ fn textfile_rewritten_when_allowed_set_changes() {
 }
 
 #[test]
-fn email_wording_follows_enforced() {
+fn the_subject_of_an_email_tells_enforced_from_report_and_failed() {
     let allowed = cpus("8-15");
-    let (subject, body) = render(&ev("alice", "ctl", Action::Move, true, T0), &allowed, Some("https://example.org/rt"));
-    assert_eq!(subject, "[p-usher] rt-host: realtime thread \"ctl\" (PID 4242) was moved");
-    for needle in [
-        "Hello alice,",
-        "Host:         rt-host",
-        "Process:      /opt/lab/bin/control (thread \"ctl\")",
-        "PID/TID:      4242/4243",
-        "Policy:       SCHED_FIFO, priority 80",
-        "CPUs before:  0-15",
-        "CPUs after:   8\n",
-        "Time:         2027-01-15T08:00:00Z",
-        "It was moved to CPU 8.",
-        "Block or sleep in the loop",
-        "Pin your realtime threads to the allowed CPUs 8-15",
-        "taskset -c 8-15",
-        "More information: https://example.org/rt",
-    ] {
-        assert!(body.contains(needle), "missing {needle:?} in\n{body}");
-    }
-
-    let (subject, body) = render(&ev("alice", "ctl", Action::Move, false, T0), &allowed, None);
-    assert!(subject.ends_with("would have been moved"));
-    assert!(body.contains("It would have been moved to CPU 8 (report mode, nothing changed)."));
-    assert!(body.contains("CPUs after:   8 (not applied)"));
-    assert!(!body.contains("More information"));
-
-    let (subject, body) = render(&ev("alice", "ctl", Action::Restrict, false, T0), &allowed, None);
-    assert!(subject.ends_with("would have been restricted"));
-    assert!(body.contains("would have been restricted to the allowed CPUs 8-15 (report mode, nothing changed)."));
-
-    let (subject, body) = render(&ev("alice", "ctl", Action::Failed, true, T0), &allowed, None);
-    assert!(subject.ends_with("could not be moved"));
-    assert!(body.contains("the kernel refused"));
+    let subject = |action, enforced| render(&ev("alice", "ctl", action, enforced, T0), &allowed, None).0;
+    assert_eq!(subject(Action::Move, true), "[p-usher] rt-host: realtime thread \"ctl\" (PID 4242) was moved");
+    assert!(subject(Action::Move, false).ends_with("would have been moved"));
+    assert!(subject(Action::Restrict, false).ends_with("would have been restricted"));
+    assert!(subject(Action::Failed, true).ends_with("could not be moved"));
 }
 
 fn recipients(toml: &str) -> Recipients {

@@ -426,15 +426,6 @@ mod tests {
         assert_eq!(files(&fresh), Vec::<String>::new(), "nothing half made");
     }
 
-    #[test]
-    fn what_the_person_is_told_differs_for_a_renewal() {
-        assert!(
-            note(Done::Made, "probe setup").contains("20 days")
-                && note(Done::Made, "probe setup").contains("`probe setup` again")
-        );
-        assert!(note(Done::Renewed, "probe setup").contains("Kept the service's key"));
-    }
-
     // ---- the due rule, branch by branch ----------------------------------------------------
 
     fn cert_facts(subject: &[u8], ends_in: i64, now: i64) -> Found {

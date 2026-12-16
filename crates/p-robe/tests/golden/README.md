@@ -22,7 +22,6 @@ approval appears in a golden file).
 requires at least 3); in the dispatcher's audit lines `duration=`, `waited=` and `bytes=` (the size holds the host's name); in `sys kit`
 and the verbs' records, the **values** (only the names of the members, in order, are pinned: a time, the host, paths, versions); in
 `probe setup`'s listing the path, the fingerprints and the times of `ssh-keygen -L` (the length of validity is computed: 30 days), the
-`29`/`30` of "Not due" (whole days), the words of `ssh-keygen` when `setup` fails on a missing key (they differ by platform), the
 package version in `initialize` (`{{VERSION}}`).
 
 `probe setup` is run with a umask of 022 (set in the child): the modes of what it writes follow the umask of whoever runs it (the Stage B script sets them explicitly afterwards), so a golden of them needs one; this is a finding, not a form.
@@ -39,7 +38,7 @@ package version in `initialize` (`{{VERSION}}`).
 | `constants.txt` | the names and numbers that are forms: the service name, the syslog tag and priority, the protocol version, the keep-alive, the limits, the dispatcher's exit codes, the cap of the answer and what is kept out of it, the prover's path and limit, the settings paths, the certificate's validity | the stage-1 scripts, the units, the sudo rule, `pact`, the operator |
 | `settings.txt` | `/etc/probe.json`: every member's name and default, the refusals (unknown, repeated, missing member, not an object) | the owner's file, `b2-service.sh` (writes it) |
 | `audit-format.txt` | the audit line's format and quoting (`event=... k=v`, how a value is quoted, escaped and clipped) | the Stage A and B scripts (greps), the operator |
-| `exit-codes.txt` | the exit codes and messages of `probe` outside sudo, `probe serve` and `probe setup` (usage, a missing settings file) | the scripts, the units |
+| `exit-codes.txt` | the exit codes of `probe` outside sudo, `probe serve` and `probe setup` (usage, a missing settings file); the words of the usage and of the messages are not pinned | the scripts, the units |
 | `catalog*.txt`, `catalog-records*.txt`, `catalog-noun*.txt` | the catalogue as text and as records, per build | people, scripts, the agent-to-service proposal |
 | `dispatcher.test-verbs.txt` | the dispatcher through the test sandbox: the exit codes (0, 3, 64, 70, 75, 76), the messages on stderr, the shape of each record, and **the start/done/refused/expired/busy audit lines** | `a2-check-rule.sh`, `b3`, the operator; the service (`dispatcher()` maps the codes) |
-| `setup.txt` | what `probe setup` writes and says: the files and their modes, the certificate's principal `probe@<host>`, its key id, type and options, 30 days, the renewal keeping the key, `--if-due` | `b2-service.sh`, the timer, the service (it reads the certificate on every signature) |
+| `setup.txt` | what `probe setup` writes: the exit codes, the files and their modes, the certificate's principal `probe@<host>`, its key id, type and options, 30 days, the renewal keeping the key, `--if-due` | `b2-service.sh`, the timer, the service (it reads the certificate on every signature) |

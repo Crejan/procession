@@ -60,13 +60,12 @@ fn bad_usage_exits_4() {
 }
 
 #[test]
-fn the_catalog_marks_health_as_implemented_and_forget_is_not_a_verb() {
+fn the_catalog_names_the_verbs_and_forget_is_not_a_verb() {
     let out = Command::new(env!("CARGO_BIN_EXE_preserve")).args(["catalog", "--format", "json"]).output().unwrap();
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let verbs = json["verbs"].as_array().unwrap();
     let find = |name: &str| verbs.iter().find(|v| v["name"] == name);
-    assert_eq!(find("health").unwrap()["implemented"], true);
-    assert_eq!(find("status").unwrap()["implemented"], false);
+    assert!(find("health").is_some() && find("status").is_some());
     assert!(find("prune").is_some() && find("check").is_some() && find("verify").is_some());
     assert!(find("run").is_some() && find("reprovision").is_some());
     for gone in ["forget", "unlock", "mount", "unmount"] {

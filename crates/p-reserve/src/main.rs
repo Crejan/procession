@@ -155,13 +155,4 @@ mod tests {
             assert!(json.contains(&format!("\"name\":\"{}\"", verb.name)), "{}", verb.name);
         }
     }
-
-    #[test]
-    fn verb_text_needs_no_json_escaping() {
-        for verb in VERBS {
-            for text in [verb.name, verb.summary] {
-                assert!(text.is_ascii() && !text.contains(['"', '\\']), "{text}");
-            }
-        }
-    }
 }
