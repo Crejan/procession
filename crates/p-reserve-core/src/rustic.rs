@@ -691,7 +691,6 @@ mod tests {
     /// The fixture is made and opened once for all read-only tests: in a debug build, deriving the key
     /// and building the index costs seconds each time. Tests write only to their own scratch directory.
     struct Fixture {
-        _dir: tempfile::TempDir,
         repo: PathBuf,
         source: PathBuf,
         big: Vec<u8>,
@@ -714,8 +713,7 @@ mod tests {
     fn fixture() -> &'static Fixture {
         static FIXTURE: std::sync::OnceLock<Fixture> = std::sync::OnceLock::new();
         FIXTURE.get_or_init(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
+            let root = crate::testing::process_dir().canonicalize().unwrap();
             let source = root.join("src");
             mkdir_all(source.join("d/e")).unwrap();
             put(source.join("a.txt"), "hello\n").unwrap();
@@ -738,7 +736,7 @@ mod tests {
             let scratch_root = root.join("scratch");
             mkdir(&scratch_root).unwrap();
             let engine = RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap();
-            Fixture { _dir: dir, repo, source, big, engine, scratch_root, backed_up }
+            Fixture { repo, source, big, engine, scratch_root, backed_up }
         })
     }
 

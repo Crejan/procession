@@ -21,7 +21,7 @@ use p_reserve_core::Outcome;
 use p_reserve_core::engine::{Engine, NodeKind};
 use p_reserve_core::guard::until;
 use p_reserve_core::rustic::{Location, RusticEngine};
-use p_reserve_core::testing::make_repository;
+use p_reserve_core::testing::{make_repository, process_dir};
 use sha2::{Digest, Sha256};
 
 /// Files and directories of a test get their modes explicitly, never from the umask.
@@ -128,7 +128,6 @@ fn restic(repo: &Path, args: &[&str]) -> std::process::Output {
 }
 
 struct Written {
-    _dir: tempfile::TempDir,
     repo: PathBuf,
     source: PathBuf,
     scratch: PathBuf,
@@ -156,14 +155,13 @@ fn open(repo: &Path) -> RusticEngine {
 fn by_rustic() -> &'static Written {
     static F: OnceLock<Written> = OnceLock::new();
     F.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = process_dir().canonicalize().unwrap();
         let source = make_source(&root);
         make_repository(&root.join("repo"), PASSWORD, &source);
         let scratch = root.join("scratch");
         mkdir(&scratch).unwrap();
         let engine = open(&root.join("repo"));
-        Written { repo: root.join("repo"), _dir: dir, source, scratch, engine }
+        Written { repo: root.join("repo"), source, scratch, engine }
     })
 }
 
@@ -174,8 +172,7 @@ fn by_restic() -> Option<&'static Written> {
         if !restic_available() {
             return None;
         }
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = process_dir().canonicalize().unwrap();
         let source = make_source(&root);
         let repo = root.join("repo");
         restic(&repo, &["init"]);
@@ -183,7 +180,7 @@ fn by_restic() -> Option<&'static Written> {
         let scratch = root.join("scratch");
         mkdir(&scratch).unwrap();
         let engine = open(&repo);
-        Some(Written { repo, _dir: dir, source, scratch, engine })
+        Some(Written { repo, source, scratch, engine })
     })
     .as_ref()
 }

@@ -1462,12 +1462,25 @@ mod tests {
     }
 
     struct World {
-        _dir: tempfile::TempDir,
         root: std::path::PathBuf,
         daemon: Arc<Daemon>,
         entered: Receiver<()>,
         go: Sender<Result<BackupSummary, ()>>,
         reads: Arc<Reads>,
+        /// Last, so that it is removed after the jobs have ended (`drop` below).
+        _dir: tempfile::TempDir,
+    }
+
+    impl Drop for World {
+        /// A job that a test leaves in the gate fails when the gate is dropped and then writes its record under `root`,
+        /// which would make the directory again after it was removed. The jobs end first.
+        fn drop(&mut self) {
+            self.daemon.stop();
+            until("the jobs of the world ending", || {
+                let _ = self.go.send(Err(()));
+                (self.daemon.lock().jobs.iter().all(|j| j.state == JobState::Finished)).then_some(())
+            });
+        }
     }
 
     /// The machine as the gates see it, changeable while the daemon runs.
@@ -1544,7 +1557,7 @@ mod tests {
         if let Some((policy, machine)) = schedule {
             daemon = daemon.with_schedule(policy, machine);
         }
-        World { _dir: dir, root, daemon: Arc::new(daemon), entered, go, reads }
+        World { root, daemon: Arc::new(daemon), entered, go, reads, _dir: dir }
     }
 
     fn world() -> World {

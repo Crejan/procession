@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-use p_reserve_core::testing::make_repository;
+use p_reserve_core::testing::{make_repository, process_dir};
 
 /// Names a source file system can hold: a C1 control (U+0085, U+009B), a bidirectional mark (U+202E), ESC, a newline.
 const WEIRD: [&str; 5] = ["c1\u{85}next", "csi\u{9b}31m", "rtl\u{202e}txt.exe", "esc\x1b[2Jclear", "two\nlines"];
@@ -48,7 +48,6 @@ fn mkdir_all(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     root: PathBuf,
     source: PathBuf,
     config: PathBuf,
@@ -62,8 +61,7 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
 fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = process_dir().canonicalize().unwrap();
         let source = root.join("src");
         mkdir_all(source.join("d")).unwrap();
         put(source.join("a.txt"), "hello\n").unwrap();
@@ -97,7 +95,7 @@ fn fixture() -> &'static Fixture {
         ]
         .concat();
         write_mode(&config, &text, 0o644);
-        Fixture { _dir: dir, root, source, config }
+        Fixture { root, source, config }
     })
 }
 

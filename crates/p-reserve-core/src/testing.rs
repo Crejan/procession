@@ -3,10 +3,12 @@
 //! anything real.
 
 use std::fs;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, ErrorKind};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, Once};
 use std::thread;
 
 use p_ermit::testing::HeldPort;
@@ -16,6 +18,44 @@ use rustic_core::{
 };
 
 use crate::guard::HANG_GUARD;
+
+static AT_EXIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// A new empty directory under the temporary directory (mode 0700) for a fixture that lives in a `static`: a `static`
+/// is never dropped, so a `TempDir` in one is never removed. This directory is removed when the test process ends
+/// (`atexit`: it runs when the harness ends the process, after a failed test too). A process that is killed leaves it;
+/// the run that started that process removes its temporary directory (`ci/sweep/sweep.sh`).
+///
+/// # Panics
+/// If no directory can be made.
+#[must_use]
+pub fn process_dir() -> PathBuf {
+    extern "C" fn remove() {
+        if let Ok(mut dirs) = AT_EXIT.lock() {
+            for dir in dirs.drain(..) {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+    static REGISTERED: Once = Once::new();
+    let base = std::env::temp_dir();
+    for n in 0.. {
+        let dir = base.join(format!(".tmp-fixture-{}-{n}", std::process::id()));
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {
+                AT_EXIT.lock().unwrap().push(dir.clone());
+                // SAFETY: registers a plain function that touches only a static.
+                REGISTERED.call_once(|| unsafe {
+                    libc::atexit(remove);
+                });
+                return dir;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("no directory for a fixture under {}: {e}", base.display()),
+        }
+    }
+    unreachable!("the count does not end")
+}
 
 /// From here on this process makes no cache for a repository it opens: rustic keeps one in the user's cache directory
 /// (on a Mac `~/Library/Caches/rustic`), which is the person's who runs the tests and not theirs to write in.

@@ -1,6 +1,17 @@
 #!/bin/sh
 # Sweep of the checkout this script lies in. One line `<step> exit N` per step, full logs under $TMPDIR/sweep (without
-# TMPDIR: a new directory /tmp/sweep.*, named at the start), exit 1 if any step failed.
+# TMPDIR: a new directory /tmp/sweep.*, named at the start and removed at the end of a green run), exit 1 if any step failed.
+#
+# The run's temporary directory (the step leaves_nothing_in_the_temporary_directory): every step runs with TMPDIR set to a
+# new, empty directory sweep-tmp.* of its own beside the logs, and what is in it at the end of the run is something a
+# test or a script made and did not remove: the run prints `leaves_nothing_in_the_temporary_directory exit 1`, names what
+# is there with its size, and is red. A hidden name counts (`.tmpXXXXXX` is what tempfile makes). The directory is removed
+# at the end of the run, red or green; the logs of a run that made them itself stay when it is red, until the next run of the
+# checkout starts. A run ended by HUP, INT or TERM removes it and its sw.* directory (below) as well.
+# SIGKILL cannot be caught: it leaves them, and the next run of the same checkout removes them by the paths this run wrote
+# to `sweep-run` in the checkout's git directory (`git rev-parse --git-path sweep-run`): those paths and nothing by a
+# pattern. That file is the one thing outside them that this script makes. On a Mac, where TMPDIR is long, a test that
+# needs a short path (p-ledge's) makes its directory under /tmp, where this check does not look.
 #
 #   sh ci/sweep/sweep.sh                   the full set, run by the operator before a rollout: the format check, the check
 #                                          of how tests wait (the step waits), the check of what a script sets before a
@@ -187,14 +198,34 @@ case "$1" in
 esac
 # What the tests work under must be a directory p-act's keygen tests accept (ci/sweep/tmpdir-check.sh): else stop here, naming it.
 sh ci/sweep/tmpdir-check.sh "${TMPDIR:-/tmp}" || exit 2
+# What an earlier run of this checkout that was ended by SIGKILL left, by the paths it wrote at its start and only where a
+# path has the name of a directory this script makes.
+sweep_run=$(git rev-parse --git-path sweep-run 2> /dev/null)
+if [ -n "$sweep_run" ] && [ -f "$sweep_run" ]; then
+  while IFS= read -r old; do
+    case "$old" in
+      /*/sweep.??????|/*/sweep-tmp.??????|/*/sw.??????) [ ! -d "$old" ] || rm -rf "${old:?}" ;;
+    esac
+  done < "$sweep_run"
+  rm -f "$sweep_run"
+fi
+[ -z "$sweep_run" ] || : > "$sweep_run"
+made_out=
 if [ -n "$TMPDIR" ]; then
   out="$TMPDIR/sweep"
   mkdir -p "$out" || exit 2
 else
   out=$(mktemp -d /tmp/sweep.XXXXXX) || exit 2
+  made_out=1
   echo "logs: $out"
+  [ -z "$sweep_run" ] || echo "$out" >> "$sweep_run"
 fi
-# What a run makes outside its logs and cargo's target directory: `short`, a step's directory under /tmp, and the
+# The temporary directory of the run: empty now, and empty again at the end of a run that leaves nothing.
+priv=$(mktemp -d "${TMPDIR:-/tmp}/sweep-tmp.XXXXXX") || exit 2
+[ -z "$sweep_run" ] || echo "$priv" >> "$sweep_run"
+TMPDIR=$priv
+export TMPDIR
+# What a run makes outside its logs, cargo's target directory and `priv`: `short`, a step's directory under /tmp, and the
 # processes that name a file in it.
 short=
 leave_nothing() {
@@ -207,7 +238,18 @@ leave_nothing() {
   rm -rf "${short:?}"
   short=
 }
-trap leave_nothing EXIT
+# At the end of the script, by whatever way: the step's directory and the run's temporary directory go, and with a green end
+# the logs the run made for itself and its mark.
+finish_run() {
+  status=$?
+  leave_nothing
+  rm -rf "${priv:?}"
+  if [ "$status" -eq 0 ]; then
+    [ -z "$made_out" ] || rm -rf "${out:?}"
+    [ -z "$sweep_run" ] || rm -f "$sweep_run"
+  fi
+}
+trap finish_run EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -346,6 +388,7 @@ apps_checks() {
     return 0
   fi
   short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "mac-apps exit 2: no directory under /tmp"; failed=1; return; }
+  [ -z "$sweep_run" ] || echo "$short" >> "$sweep_run"
   run mac-apps '^FAIL|error:|^SKIPPED|checks, [0-9]+ failures|^ +[a-z_]+: ' apps_run "$@"
   leave_nothing
 }
@@ -438,6 +481,7 @@ flow_jobs=3
 flow_tests() {
   [ $# -gt 0 ] || return 0
   short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "flow-tests exit 2: no directory under /tmp"; failed=1; return; }
+  [ -z "$sweep_run" ] || echo "$short" >> "$sweep_run"
   # The three longest start first, so that none of them is left to run alone at the end.
   first= rest=
   for t in "$@"; do
@@ -676,6 +720,16 @@ else
     [ -z "$syslog_due" ] || probe_syslog
     [ -z "$docs$docs_lint" ] || run docslint '' docslint check
   fi
+fi
+# A test or a script that made something in the run's temporary directory and did not remove it.
+left=$(ls -A "$priv")
+if [ -n "$left" ]; then
+  failed=1
+  echo "leaves_nothing_in_the_temporary_directory exit 1"
+  echo "  left in $priv (kilobytes, name):"
+  find "$priv" -mindepth 1 -maxdepth 1 -exec du -sk {} + | sort -rn | head -20 | sed 's/^/  /'
+else
+  echo "leaves_nothing_in_the_temporary_directory exit 0"
 fi
 git status --short | head
 date
