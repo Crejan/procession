@@ -290,7 +290,8 @@ sockets are not the session's: a change posted there through a forwarded port
 is refused as before.
 
 Not built: lingering and an IRQ's affinity (administrator's acts: the service
-and the pages have them only when the delegation names the admin group), the
+and the pages have them not before stage 3, and then only when the delegation
+names the admin group), the
 live view (the pages are as of the moment they were asked for), the Logs page.
 No browser has run the page's script: `session.js` was run against stubs of the
 page's objects in `node`.
@@ -305,11 +306,13 @@ the helper runs as that person, a unit's tuning acts on the running threads
 by the thread rules of that person. An administrator is no more than a person
 here: an administrator's own act is not built for the service, so the undo of
 one is refused `not_admin`. The daemon's journal line of a unit act carries
-`call=<id>`. Ratings: `player_enable`, `player_disable` and
-`player_debug_clear` are open, recoverable, brief; the other seven are open,
-recoverable, outage, so they are always put to you (what a `Change` cannot
-undo, a unit's file, and an undo, whose old value the service cannot see when
-it rates). The table is the builder's and is not confirmed.
+`call=<id>`. Ratings (the operator's decision D7): `player_debug_clear` is open,
+recoverable, brief; `player_start`, `player_restart`, `player_enable` and
+`player_enable_replace` are open, lasting, outage (they run a command the call
+does not show); `player_debug` is secret, lasting, outage; `player_stop`,
+`player_disable`, `player_tune_unit` and `player_undo` are open, recoverable,
+outage. So all but the removal of a wrapper are always put to you, and none of
+them can be approved automatically.
 
 ## The TUI
 
@@ -366,8 +369,8 @@ topics of the WebSocket.
 - The Logs page (the logs are on the command line), and p-usher's state and p-rover's findings on
   the Host page.
 - The admin acts for agents and the pages (an IRQ's affinity, lingering,
-  a kernel thread, an administrator's undo: they need the delegation to name
-  the admin group), the change journal (an act's line goes to stderr only), the
+  a kernel thread, an administrator's undo: not before stage 3, and then they
+  need the delegation to name the admin group), the change journal (an act's line goes to stderr only), the
   topics `units/...`, `unit/...`, `logs/...` and `events`, the `unit` filter
   of threads, a live tail of logs over the WebSocket (the CLI asks again), a
   wrapper command of a person's own (only the presets and the configured

@@ -113,8 +113,10 @@ not either. What stays is what makes a value one the kernel can take: a
 policy offered (other, fifo, rr), CPUs that are online, a value in its range.
 Anyone else is refused `not_admin` on an IRQ, and keeps the person's rows on
 a thread (`not_own_thread`, `kernel_thread`): asking for the act another way
-gives no more. Built for the CLI; not built for the service and the pages,
-which need the delegation to name the admin group.
+gives no more. Built for the CLI; not built for the service and the pages:
+not before stage 3 (the operator's P2 of 2026-11-24), and then it needs the
+delegation to name the admin group, checked in the daemon too, with the host
+confirming the membership.
 
 A thread is a person's own when all four of its uids (real, effective,
 saved, filesystem) equal the person's uid. A kernel thread is never
@@ -195,7 +197,8 @@ by one path for a person's agent and for a person's browser.
   that two names share, or no answer from the account database refuses
   the act. The daemon applies the authorization table to that uid with the
   groups the host gives it, `user_group` among them (see Authorization); an
-  admin act also needs the delegation to name the admin group. The journal
+  admin act also needs the delegation to name the admin group, and not before
+  stage 3 (the operator's P2 of 2026-11-24), checked in the daemon. The journal
   records the uid and the call's identifier. Built for a person's own
   thread; the admin act is not built for the service.
 - **The unit acts and the undo.** Ten tools of the service take the rest of
@@ -212,10 +215,13 @@ by one path for a person's agent and for a person's browser.
   the undo of one is refused `not_admin`, and a unit's tuning goes by the
   person's rows on its threads also where the account is an administrator's.
   The journal line of a unit act carries `call=`. Built, as are the controls
-  of the pages (the Units and Changes pages). Rated open, recoverable, brief:
-  enable, disable and the removal of a wrapper; open, recoverable, outage
-  (always put to the person): the others, for what a `Change` cannot undo, a
-  unit's file and an undo whose old value the service cannot see. Not built:
+  of the pages (the Units and Changes pages). Rated as the operator's decision D7
+  has them, so that none of them but the removal of a wrapper is ever
+  automatic: open, recoverable, brief for the removal of a wrapper; open,
+  lasting, outage for start, restart, enable and enable_replace (they run a
+  command the call does not show); secret, lasting, outage for a debug
+  wrapper; open, recoverable, outage for stop, disable, a unit's tuning and
+  the undo (an undo whose old value the service cannot see). Not built:
   lingering and an IRQ's affinity, which are an administrator's.
 - **A browser session is a delegation.** The person opens it as they
   start an agent: `pledge agents start`, with its presence check, piped

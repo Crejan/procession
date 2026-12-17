@@ -351,16 +351,33 @@ mod tests {
         actions.check_catalogue().unwrap();
         let (views, changes) = actions.catalogue().split_at(4);
         assert!(views.iter().all(|tool| tool.rating.damage == Damage::None && !tool.rating.needs_confirmation()));
-        let (threads, others) = changes.split_at(3);
+        let threads = &changes[..3];
         assert!(threads.iter().all(|tool| tool.rating == change::OUTAGE && !tool.host_text));
-        // What a Change cannot undo is always put to the person; only linking, unlinking and a wrapper taken away are not.
-        let brief = |name: &str| others.iter().find(|t| t.tool_name() == name).unwrap().rating == change::BRIEF;
-        assert!(["player_enable", "player_disable", "player_debug_clear"].into_iter().all(brief));
-        assert!(
-            !["player_start", "player_stop", "player_restart", "player_tune_unit", "player_debug", "player_undo"]
-                .into_iter()
-                .any(brief)
-        );
+    }
+
+    #[test]
+    fn each_unit_tool_is_rated_no_lower_than_the_decided_table() {
+        // The table: D7 (the operator, 2026-11-24; pr-u3v, comment of 2026-11-24T11:22:53Z) on R4's scale
+        // (doc/approvals.md): start, restart and enable run a command the call does not show, so they are lasting; a
+        // debug wrapper is rated at the top; disable has no D7 row and takes R4's outage on the stricter side.
+        let open_outage = |damage| Rating::new(Exposure::Open, damage, Disruption::Outage);
+        let table = [
+            ("player_start", open_outage(Damage::Lasting)),
+            ("player_stop", open_outage(Damage::Recoverable)),
+            ("player_restart", open_outage(Damage::Lasting)),
+            ("player_enable", open_outage(Damage::Lasting)),
+            ("player_enable_replace", open_outage(Damage::Lasting)),
+            ("player_disable", open_outage(Damage::Recoverable)),
+            ("player_tune_unit", open_outage(Damage::Recoverable)),
+            ("player_debug", Rating::new(Exposure::Secret, Damage::Lasting, Disruption::Outage)),
+            ("player_debug_clear", change::BRIEF),
+            ("player_undo", open_outage(Damage::Recoverable)),
+        ];
+        let actions = PlayerActions::new("/s".into());
+        for (name, decided) in table {
+            let tool = actions.catalogue().iter().find(|t| t.tool_name() == name).unwrap();
+            assert!(decided.within(tool.rating), "{name} is rated {:?}, below {decided:?}", tool.rating);
+        }
     }
 
     #[test]

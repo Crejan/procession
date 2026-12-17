@@ -3,19 +3,21 @@
 //!
 //! | Tool | Positions | Rating |
 //! |---|---|---|
-//! | `player_start`, `player_stop`, `player_restart` | `ws`, `unit` | open, recoverable, outage |
-//! | `player_enable`, `player_disable` | `ws`, `unit` | open, recoverable, brief |
-//! | `player_enable_replace` | `ws`, `unit` | open, recoverable, outage |
+//! | `player_start`, `player_restart` | `ws`, `unit` | open, lasting, outage |
+//! | `player_stop`, `player_disable` | `ws`, `unit` | open, recoverable, outage |
+//! | `player_enable`, `player_enable_replace` | `ws`, `unit` | open, lasting, outage |
 //! | `player_tune_unit` | `ws`, `unit`, `affinity`, `policy`, `priority`, `nice` | open, recoverable, outage |
-//! | `player_debug` | `ws`, `unit`, `preset` | open, recoverable, outage |
+//! | `player_debug` | `ws`, `unit`, `preset` | secret, lasting, outage |
 //! | `player_debug_clear` | `ws`, `unit` | open, recoverable, brief |
 //! | `player_undo` | `id` (optional) | open, recoverable, outage |
 //!
-//! Ratings are by the case: what a `Change` cannot undo (start, stop, restart, replacing a link, a debug wrapper, a unit's
-//! file) is outage, so it is always put to the person; linking and unlinking a unit, and taking a wrapper away, are
-//! brief. A unit's tuning rates outage whatever it sets: it writes a file that outlives the call. An undo restores a value
-//! the service cannot see when it rates, so it rates the worst case too. The operator's rating of the thread acts (Q1)
-//! does not cover these; the table is the builder's, to be confirmed.
+//! The ratings are the operator's decision D7 (one table whoever asks): a start, a restart and an enable run a command
+//! the call does not show, so they are lasting; a debug wrapper reads the traced process or holds it, so it is rated at
+//! the top of exposure too; lingering and replacing a link are rated at the top, so they always ask. Stop, a unit's
+//! tuning and an undo are D7's rows as they stand (an undo as the act it reverts, which the service cannot see when it
+//! rates, so the worst case of its own kind). A disable has no D7 row: it is rated by R4's scale, outage, on the stricter
+//! side. Only taking a wrapper away is brief. A unit's tuning rates outage whatever it sets: it writes a file that
+//! outlives the call. The operator's rating of the thread acts (Q1) covers those three tools only.
 //!
 //! In `player_tune_unit` a position that is not set is the empty string; at least one of the four values is set, and
 //! `priority` only with a realtime policy (the daemon refuses the rest, as it does for the CLI).
@@ -27,6 +29,8 @@ use p_act::rating::Rating;
 use p_act::service::outcome::{Outcome, Why};
 use p_act::service::{ParamSpec, ToolSpec};
 use serde_json::{Value, json};
+
+use p_act::rating::{Damage, Disruption, Exposure};
 
 use super::change::{BRIEF, OUTAGE};
 use crate::authz::Class;
@@ -51,12 +55,17 @@ struct Tool {
     summary: &'static str,
 }
 
+/// What runs a command the call does not show: open, lasting, outage (D7's row for start, restart and enable).
+const LASTING_OUTAGE: Rating = Rating::new(Exposure::Open, Damage::Lasting, Disruption::Outage);
+/// A debug wrapper reads the traced process or holds it: secret, lasting, outage.
+const SECRET_OUTAGE: Rating = Rating::new(Exposure::Secret, Damage::Lasting, Disruption::Outage);
+
 const TOOLS: [Tool; 10] = [
     Tool {
         action: "player start",
         kind: Kind::Verb("start"),
-        rating: OUTAGE,
-        summary: "Starts a unit of one of your workspaces in your own user manager, linking it first. Rates outage",
+        rating: LASTING_OUTAGE,
+        summary: "Starts a unit of one of your workspaces in your own user manager, linking it first. Rates open, lasting, outage",
     },
     Tool {
         action: "player stop",
@@ -67,27 +76,27 @@ const TOOLS: [Tool; 10] = [
     Tool {
         action: "player restart",
         kind: Kind::Verb("restart"),
-        rating: OUTAGE,
-        summary: "Restarts a unit of your workspaces, linking it first. Rates outage",
+        rating: LASTING_OUTAGE,
+        summary: "Restarts a unit of your workspaces, linking it first. Rates open, lasting, outage",
     },
     Tool {
         action: "player enable",
         kind: Kind::Verb("enable"),
-        rating: BRIEF,
+        rating: LASTING_OUTAGE,
         summary: "Links a unit of your workspaces into your user manager and enables it. A link to another file of that \
-                  name is refused. Rates brief",
+                  name is refused. Rates open, lasting, outage",
     },
     Tool {
         action: "player enable replace",
         kind: Kind::Verb("force-enable"),
-        rating: OUTAGE,
-        summary: "As player_enable, replacing a link to another file of that name (never a file). Rates outage",
+        rating: LASTING_OUTAGE,
+        summary: "As player_enable, replacing a link to another file of that name (never a file). Rates open, lasting, outage",
     },
     Tool {
         action: "player disable",
         kind: Kind::Verb("disable"),
-        rating: BRIEF,
-        summary: "Disables a unit of your workspaces and takes its link away. Rates brief",
+        rating: OUTAGE,
+        summary: "Disables a unit of your workspaces and takes its link away. Rates outage",
     },
     Tool {
         action: "player tune unit",
@@ -100,9 +109,9 @@ const TOOLS: [Tool; 10] = [
     Tool {
         action: "player debug",
         kind: Kind::Debug,
-        rating: OUTAGE,
+        rating: SECRET_OUTAGE,
         summary: "Puts a debug wrapper (a preset such as strace, or an id the site configured) in front of a unit's \
-                  command, from its next start. Rates outage",
+                  command, from its next start. Rates secret, lasting, outage",
     },
     Tool {
         action: "player debug clear",
