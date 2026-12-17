@@ -294,9 +294,17 @@ up at once instead of being treated as anonymous. place never reads
 
 For the command line on the server itself (`place` with no `--server`).
 `tokio::net::UnixStream::peer_cred` gives the uid; the login is its passwd
-name, the groups `nix::unistd::getgrouplist`. Root is an administrator.
-Every local account may connect; identity is the kernel's (p-layer's
-shape).
+name, the groups those of the account database (`p_ermit::peer`). Root is
+an administrator. Every local account may connect; identity is the
+kernel's (p-layer's shape).
+
+If the groups of the calling account cannot be read (the account database
+or the directory service does not answer), the request is refused as
+unavailable to decide, with a message saying so; it is never answered as
+if the person were in no group. The listener answers it with 503, the
+command line with exit 1. A group whose name the register cannot carry is
+left out
+([`a-group-lookup-that-fails-refuses-the-request`](adr/a-group-lookup-that-fails-refuses-the-request.md)).
 
 ### 5.3 Tokens
 
@@ -1046,9 +1054,10 @@ the host never reserves on its own.
   claim` / `unclaim` (one sudo rule, for the groups that may reserve
   there). The helper runs as root, takes the caller from `SUDO_UID` only
   (argv names no user; `SUDO_USER` must match, as the seat helpers do),
-  reads the groups with `getgrouplist`, and sends the request with the
-  host token: this resource, this login, these groups. The server applies
-  3.3 to that person as to any other, and records the surface `host`.
+  reads the groups from the account database (a failing lookup refuses,
+  5.2), and sends the request with the host token: this resource, this
+  login, these groups. The server applies 3.3 to that person as to any
+  other, and records the surface `host`.
 - The provisioning product's own command for claiming a desktop seat, on
   a site with place, calls `place host claim` first and stops if it is
   refused. The seat protocol itself is unchanged.
