@@ -242,6 +242,10 @@ case "$2" in
   PayloadIdentifier) echo pledge.vpn.lab ;;
   PayloadContent.1.IKEv2.LocalIdentifier) echo eva@admins.vpn.lab.example ;;
   PayloadContent.2.IKEv2.LocalIdentifier) echo eva@users.vpn.lab.example ;;
+  *SecurityAssociationParameters.DiffieHellmanGroup) echo 31 ;;
+  *IKESecurityAssociationParameters.EncryptionAlgorithm) echo AES-256-GCM ;;
+  # A classical profile names no post-quantum key exchange: plutil finds nothing there and fails.
+  *PostQuantumKeyExchangeMethods*|*AllowPostQuantumKeyExchangeFallback) exit 1 ;;
   *RemoteIdentifier) echo gate.lab.example ;;
   *RemoteAddress) echo vpn.lab.example ;;
   *UUID) echo one-identity ;;
@@ -403,8 +407,8 @@ perl -MJSON::PP -MMIME::Base64 -0e '
   printf 'y\ny\ny\n'                                           # step 9: title, labels, the touch came
   printf '\n'                                                  # 11: the signer's file is there
   printf '\ny\nGeneral, Device Management\n'                   # 17
-  printf 'eva@admins.vpn.lab.example\nadmins-connection\naes\n' # 21
-  printf 'eva@users.vpn.lab.example\nusers-connection\naes\n'   # 22
+  printf 'eva@admins.vpn.lab.example\nadmins-connection\nAES_GCM_16_256 PRF_HMAC_SHA2_256 CURVE_25519\n' # 21
+  printf 'eva@users.vpn.lab.example\nusers-connection\nAES_GCM_16_256 PRF_HMAC_SHA2_256 CURVE_25519\n'   # 22
   printf 'y\ny\ny\n'                                           # 23
   printf '\n\n'                                                # 24, 25
   printf '\ny\ny\nthe VPN key\n'                               # 28
