@@ -31,7 +31,7 @@ pub const PROVER_PATH: &str = "/usr/local/bin/prover";
 pub const OBJECT_LIMIT: u64 = 4 << 20;
 
 /// The `schema_version` of the object this reads.
-const SCHEMA_VERSION: u64 = 1;
+const SCHEMA_VERSION: u64 = 2;
 
 /// Record types that are the dispatcher's: a record of the tool with one of them is a disagreement.
 const RESERVED: [&str; 6] = ["header", "unreadable", "restored", "finding", "trailer", "error"];
@@ -696,7 +696,7 @@ mod tests {
                 Fake::code(0, &with("\"subcommand\": \"irq\"", "\"subcommand\": \"procs\"")),
                 "wrong-object",
             ),
-            ("another schema", Fake::code(0, &with("\"schema_version\": 1", "\"schema_version\": 2")), "wrong-object"),
+            ("another schema", Fake::code(0, &with("\"schema_version\": 2", "\"schema_version\": 1")), "wrong-object"),
             ("no records", Fake::code(0, &with("\"records\"", "\"recordz\"")), "wrong-object"),
             (
                 "a finding without its id",
@@ -741,7 +741,7 @@ mod tests {
         let records = vec![thread; 12_000].join(",");
         let finding = "{\"id\":\"f\",\"severity\":\"warn\",\"subject\":{},\"evidence\":[],\"recommendation\":\"r\",\"changes\":[]}";
         let huge = format!(
-            "{{\"schema_version\":1,\"subcommand\":\"procs\",\"host\":\"h\",\"started_at\":\"t\",\"mode\":\"observe\",\"cost\":\"light\",\"unreadable\":[],\"records\":[{records}],\"restored\":[],\"findings\":[{}]}}",
+            "{{\"schema_version\":2,\"subcommand\":\"procs\",\"host\":\"h\",\"started_at\":\"t\",\"mode\":\"observe\",\"cost\":\"light\",\"unreadable\":[],\"records\":[{records}],\"restored\":[],\"findings\":[{}]}}",
             vec![finding; 300].join(",")
         );
         assert!(huge.len() > 1 << 20 && (huge.len() as u64) < OBJECT_LIMIT && !object.is_empty());
@@ -779,7 +779,7 @@ mod tests {
     /// A `procs` object of the tool's shape with one thread of this name, and `extra` members after `findings`' place.
     fn tool_object(comm: &str, extra: &str) -> String {
         format!(
-            "{{\"schema_version\": 1, \"subcommand\": \"procs\", \"host\": \"h\", \"started_at\": \"t\", \"mode\": \"observe\", \"cost\": \"light\", \"unreadable\": [], \"records\": [{{\"type\":\"thread\",\"pid\":1,\"comm\":{comm}}}], \"restored\": []{extra}, \"findings\": []}}"
+            "{{\"schema_version\": 2, \"subcommand\": \"procs\", \"host\": \"h\", \"started_at\": \"t\", \"mode\": \"observe\", \"cost\": \"light\", \"unreadable\": [], \"records\": [{{\"type\":\"thread\",\"pid\":1,\"comm\":{comm}}}], \"restored\": []{extra}, \"findings\": []}}"
         )
     }
 

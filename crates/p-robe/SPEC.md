@@ -182,8 +182,10 @@ Both are optional and contribute nothing to the rating (`prover procs` and
 `prover irq` read; they change nothing).
 
 **The dispatcher reads the object with a size limit of its own** (4 MiB), parses it
-and checks it is the object the row expects (`schema_version` 1, `subcommand` the
-row's). It then writes the output convention, one JSON object per line:
+and checks it is the object the row expects (`schema_version` 2, the one `prover` writes
+since its thread subjects carry a start time; an object of schema 1 or any other is
+`wrong-object`, and what a finding's `subject` holds is passed on as the tool wrote it;
+`subcommand` the row's). It then writes the output convention, one JSON object per line:
 
 1. the header (`type` `header`, `schema_version`, `noun`, `verb`, `host`, `ts`) with
    the tool's `subcommand`, `started_at`, `mode` and `cost` added;

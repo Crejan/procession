@@ -882,7 +882,7 @@ mod tests {
     }
 
     #[cfg(feature = "test-verbs")]
-    const OBJECT: &str = "{\"schema_version\":1,\"subcommand\":\"procs\",\"host\":\"h\",\"started_at\":\"2026-01-01T00:00:00Z\",\"mode\":\"observe\",\"cost\":\"light\",\"unreadable\":[],\"records\":[{\"type\":\"thread\",\"pid\":1}],\"restored\":[],\"findings\":[]}";
+    const OBJECT: &str = "{\"schema_version\":2,\"subcommand\":\"procs\",\"host\":\"h\",\"started_at\":\"2026-01-01T00:00:00Z\",\"mode\":\"observe\",\"cost\":\"light\",\"unreadable\":[],\"records\":[{\"type\":\"thread\",\"pid\":1}],\"restored\":[],\"findings\":[]}";
 
     #[cfg(feature = "test-verbs")]
     #[test]
