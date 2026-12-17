@@ -30,7 +30,7 @@ fn cell(v: &Value, decimals: usize) -> String {
     }
 }
 
-fn plain(v: &Value) -> String {
+pub(crate) fn plain(v: &Value) -> String {
     cell(v, 1)
 }
 

@@ -226,6 +226,10 @@ enum Command {
     },
     /// Disable a unit. systemd takes the link made for it away too; a running unit keeps running, and `stop` still stops it.
     Disable(UnitVerb),
+    /// The views live in a terminal (hosts, threads, IRQs, kernel parameters, units and their journal, your changes), and on
+    /// the selected row the acts of the commands above. A change is made only after a screen that shows it as it will be
+    /// sent and a `y`; any other key cancels. Runs as you, on the daemon's socket, like the commands.
+    Tui(ViewArgs),
     /// What `serve` runs as the user to talk to the user's systemd manager; not for a person to run.
     #[command(name = "unit-helper", hide = true)]
     UnitHelper,
@@ -530,22 +534,6 @@ fn record_of(
     Ok((reply.body, record))
 }
 
-/// The tuning body: the members given, `cpus` as the daemon's `affinity`.
-fn tuning_body(cpus: Option<String>, policy: Option<String>, priority: Option<u8>, nice: Option<i32>) -> String {
-    #[derive(serde::Serialize)]
-    struct Body {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        affinity: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        policy: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        priority: Option<u8>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        nice: Option<i32>,
-    }
-    serde_json::to_string(&Body { affinity: cpus, policy, priority, nice }).unwrap_or_default()
-}
-
 /// `undo`: the change named, or the caller's last.
 fn undo(args: ViewArgs, id: Option<String>) -> Result<(), Failure> {
     let id = match id {
@@ -764,6 +752,15 @@ fn exit(done: Result<(), Failure>) -> ExitCode {
     }
 }
 
+/// `tui`: the screen, until the person quits.
+fn tui(args: ViewArgs) -> Result<(), Failure> {
+    let cfg = load(args.config).map_err(Failure::Failed)?;
+    p_layer::tui::term::run(&cfg.socket).map_err(|e| match e {
+        p_layer::tui::term::RunError::Refused(why) => Failure::Refused(why),
+        p_layer::tui::term::RunError::Failed(why) => Failure::Failed(why),
+    })
+}
+
 #[cfg(feature = "web")]
 fn web(config: Option<PathBuf>, port: u16, socket: Option<PathBuf>, host: Option<String>) -> Result<(), String> {
     let cfg = load(config)?;
@@ -787,7 +784,7 @@ fn main() -> ExitCode {
         }
         Command::Irqs(args) => exit(view(args, "/api/irqs", "", table::irqs)),
         Command::Tune { view: args, tid, unit, ws, cpus, policy, priority, nice } => {
-            let body = tuning_body(cpus, policy, priority, nice);
+            let body = p_layer::tui::tuning_body(cpus, policy, priority, nice);
             match (tid, unit) {
                 (Some(tid), None) => exit(change(args, &format!("/api/threads/{tid}/tuning"), &body, table::done)),
                 (None, Some(unit)) => exit(unit_tune(UnitVerb { view: args, unit, ws }, &body)),
@@ -818,6 +815,7 @@ fn main() -> ExitCode {
             exit(unit_act(unit, if replace { p_layer::units::Verb::ForceEnable } else { p_layer::units::Verb::Enable }))
         }
         Command::Disable(args) => exit(unit_act(args, p_layer::units::Verb::Disable)),
+        Command::Tui(args) => exit(tui(args)),
         Command::UnitHelper => p_layer::units::helper_main(),
         Command::Serve { config } => match serve(config) {
             Ok(()) => ExitCode::SUCCESS,

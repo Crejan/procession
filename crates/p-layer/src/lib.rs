@@ -16,6 +16,7 @@ pub mod server;
 #[cfg(feature = "service")]
 pub mod service;
 pub mod table;
+pub mod tui;
 pub mod ui;
 pub mod unitfile;
 pub mod units;

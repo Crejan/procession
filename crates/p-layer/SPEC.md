@@ -517,9 +517,15 @@ Both run on the host, as the user, and can do everything the pages can.
     `http://127.0.0.1:<port>/#<secret>` (port 8080 unless given) and serves
     until it is ended (see Agents and browser sessions). Built, for the
     three thread changes.
-- `player tui`: the views live (CPU map, threads, IRQs, units, a unit's
-  log), JSON over the WebSocket, and on the selected row every action the
-  CLI has for it, sent as the request the CLI sends. Not built.
+- `player tui [--config <path>]`: the views live (host with its CPU map,
+  threads, IRQs, kernel, units, a unit's log, the person's changes), and on
+  the selected row the action the CLI has for it, sent as the request the CLI
+  sends. **T1, the confirmation:** a change is sent only after a screen that
+  shows what will be done, the live values beside the new ones and the
+  request itself; one key, `y`, sends it and every other cancels. Built, as
+  the CLI does it: the views are read over the HTTP routes once a second,
+  not over the WebSocket (whose topics for units and logs are not built).
+  Not in it: `ws add|remove` and `linger`, which are commands of their own.
 
 ## Configuration
 
@@ -609,7 +615,7 @@ re-prioritise any process.
      the forms of the Threads page. Built.
    - The other acts the CLI has, for agents and, through `player web`, for
      the controls in the pages. Not built.
-5. The TUI: the views and the actions of the CLI.
+5. The TUI: the views and the actions of the CLI. Built, with T1.
 6. p-rover findings and p-usher state in the UI.
 
 ## Later

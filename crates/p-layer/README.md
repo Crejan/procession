@@ -280,6 +280,49 @@ thread changes only), the live view (the pages are as of the moment they were
 asked for), the Units and Logs pages. No browser has run the page's script:
 `session.js` was run against stubs of the page's objects in `node`.
 
+## The TUI
+
+`player tui [-c/--config PATH]` shows the views live in your terminal and
+makes the acts of the commands above on the selected row. It runs as you, on
+the daemon's socket, with the requests the commands send (a change carries
+the descriptor of the first message, so S1 A holds as for the CLI), and the
+daemon decides as it does for them. It needs a terminal on standard input
+and output (exit 4 without), and a daemon that answers at the start (exit 3
+otherwise); a daemon that goes away later is a line on the screen, and the
+screen goes on asking. No library: the terminal is `libc` termios and ANSI
+sequences, the views are read over the HTTP routes once a second (the
+topics `units/...` and `logs/...` of the WebSocket are not built).
+
+Tabs `1` Host, `2` Threads, `3` IRQs, `4` Kernel, `5` Units, `6` Changes
+(`Tab` cycles); arrows or `j`/`k`, Page Up and Down, Home and End move the
+selection, `<` `>` (or Left and Right) scroll sideways, `/` on Threads sets
+the text filter, `q` quits. On the selected row:
+
+- a thread: `t` asks for CPUs, policy, priority, nice (an empty field is
+  left as it is);
+- an IRQ: `t` asks for the CPUs;
+- a unit: `s` start, `x` stop, `r` restart, `e` enable, `E` enable
+  replacing a conflicting link, `d` disable, `t` tune (the form of a
+  thread), `b` debug wrapper (asks for the preset), `B` take it away, `l`
+  its journal (`Esc` back);
+- anywhere: `u` puts your last change back.
+
+**The confirmation.** No key makes a change by itself. A form's `Enter`, or
+the key of a unit's act or `u`, opens a screen that says what will be done
+with the values read from the row beside the new ones, and as its last line
+the request as it is sent (method, path, body). `y` sends it; every other
+key cancels and sends nothing. While a form, a confirmation or an answer is
+on the screen the views are not read again, so the act does not change under
+your eyes; the answer (or the daemon's refusal with the check that refused
+it) stays until a key. The daemon does not take the live value you saw as a
+condition: it reads the thread again when the request arrives, as for the
+CLI. `a_change_is_sent_only_after_the_confirmation` holds the rule.
+
+Not in the TUI: `ws add` and `ws remove` (they write your own file without
+the daemon: use the command), `linger` (it belongs to an account, not a
+row), `--ws` is not needed (the row names its workspace), and the live
+topics of the WebSocket.
+
 ## What is not built
 
 - Live updates in the browser. The server side is there
@@ -298,8 +341,7 @@ asked for), the Units and Logs pages. No browser has run the page's script:
   below its own (only the unit's own cgroup is read).
 - Every CLI command but `serve`, `check`, `keys`, `service`, the views,
   `tune`, `irq`, `changes`, `undo`, `ws`, `status`, `start`, `stop`,
-  `restart`, `enable`, `disable`, `debug`, `logs`, `linger` and `web`; the
-  TUI.
+  `restart`, `enable`, `disable`, `debug`, `logs`, `linger`, `web` and `tui`.
 - A user manager that is reachable only on its own socket
   (`/run/user/<uid>/systemd/private`): systemd names itself there by a
   name zbus 6.3 refuses, so a host needs the user bus (Debian:
