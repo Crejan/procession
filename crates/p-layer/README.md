@@ -148,9 +148,15 @@ The read-only daemon of phase 1, and changes to a person's own thread
     set by a drop-in are not seen. `status` shows the file's keys.
   - `player debug UNIT PRESET`, `player debug UNIT --clear`:
     `POST` and `DELETE /api/units/<ws>/<unit>/debug`. The presets are
-    `strace`, `ltrace`, `gdbserver` (on 127.0.0.1:2345), `valgrind`,
-    `perf-record` and `heaptrack`, and the `[[debug_wrapper]]` entries of the
-    configuration. The wrapper is the drop-in
+    `strace`, `ltrace`, `valgrind`, `perf-record` and `heaptrack`, and the
+    `[[debug_wrapper]]` entries of the configuration. `gdbserver` is not a
+    preset: its port is open to every account of the host, so whoever connects
+    first controls the debugged program. A site whose hosts have one trusted
+    account each adds it:
+    `[[debug_wrapper]]`, `id = "gdbserver"`, `command = "/usr/bin/gdbserver --once 127.0.0.1:2345"`.
+    A unit that carries the old preset's drop-in is still listed and is cleared
+    as before; setting `gdbserver` is refused with that reason until the site
+    has added it. The wrapper is the drop-in
     `~/.config/systemd/user/<unit>.d/50-p-layer-debug.conf` (it resets
     `ExecStart=` and puts the wrapper in front of the unit's one command; a
     unit with several `ExecStart=`, or with a prefix other than `-` and `:`,

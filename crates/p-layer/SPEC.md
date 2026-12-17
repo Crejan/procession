@@ -361,8 +361,9 @@ inside the mask (`effective_affinity_list`) may not be the one before.
 
 ## Debug wrappers
 
-From labcommander: presets `strace`, `ltrace`, `gdbserver`, `valgrind`,
-`perf record`, `heaptrack`, plus custom commands from the config.
+From labcommander: presets `strace`, `ltrace`, `valgrind`, `perf record`,
+`heaptrack`, plus custom commands from the config. labcommander's `gdbserver`
+preset is not one here (below).
 
 - Implemented as a drop-in, `~/.config/systemd/user/<unit>.d/50-p-layer-debug.conf`,
   that resets `ExecStart=` and sets the wrapped command. The workspace unit
@@ -370,14 +371,31 @@ From labcommander: presets `strace`, `ltrace`, `gdbserver`, `valgrind`,
   (labcommander rewrote `ExecStart` and kept the original in an
   environment variable.)
 - Output files go to `$XDG_RUNTIME_DIR/p-layer/<unit>.<tool>`, not `/tmp`.
-- `gdbserver` binds to loopback.
+- **`gdbserver` is no built-in preset.** Its port, even on loopback, is open to
+  every account of a host (the rule above for a loopback port), whoever
+  connects first controls the debugged program and through it the person's
+  account, and Debian 13's gdbserver 16.3 cannot listen on a Unix socket. A
+  site whose hosts have one trusted account each adds it as a wrapper of
+  its own; `--once` ends the session when the person leaves:
+
+  ```toml
+  [[debug_wrapper]]
+  id = "gdbserver"
+  command = "/usr/bin/gdbserver --once 127.0.0.1:2345"
+  ```
+
+  A unit that carries the preset's drop-in from before is still listed with
+  its wrapper and cleared as before; setting `gdbserver` is refused
+  (`wrapper_unknown`, with the reason) until the site has added it. Not built:
+  a relay through a Unix socket that only the person reaches, which would give
+  start under gdb back on shared hosts.
 - A wrapper takes effect on the next start; the UI says so.
 
 Built (`player debug <unit> <preset>`, `--clear`): the presets and the
 configured `[[debug_wrapper]]` ids, as the drop-in above (it also sets
 `RuntimeDirectory=p-layer` and `RuntimeDirectoryPreserve=yes`, so that the
 output directory is there); the preset commands are `strace -f -tt -o {out}
---`, `ltrace -f -o {out} --`, `gdbserver 127.0.0.1:2345`, `valgrind
+--`, `ltrace -f -o {out} --`, `valgrind
 --log-file={out}`, `perf record -g -o {out}`, `heaptrack -o {out}`, each as
 `/usr/bin/<tool>`. A unit with no `ExecStart=`, several, or a prefix other
 than `-` and `:` is refused (`exec_start`), and a drop-in of that name that

@@ -158,7 +158,7 @@ enum Command {
         #[arg(long)]
         cpus: String,
     },
-    /// Put a debug wrapper in front of a unit's command (strace, ltrace, gdbserver, valgrind, perf-record, heaptrack, or
+    /// Put a debug wrapper in front of a unit's command (strace, ltrace, valgrind, perf-record, heaptrack, or
     /// one the site configured), or take it away. It is a drop-in in your own systemd user configuration and takes effect
     /// at the unit's next start; its output is in `$XDG_RUNTIME_DIR/p-layer/`.
     Debug {

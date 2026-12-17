@@ -232,14 +232,22 @@ pub struct Wrapper {
 }
 
 /// The wrappers the program offers.
-pub const PRESETS: [(&str, &str); 6] = [
+pub const PRESETS: [(&str, &str); 5] = [
     ("strace", "/usr/bin/strace -f -tt -o {out} --"),
     ("ltrace", "/usr/bin/ltrace -f -o {out} --"),
-    ("gdbserver", "/usr/bin/gdbserver 127.0.0.1:2345"),
     ("valgrind", "/usr/bin/valgrind --log-file={out}"),
     ("perf-record", "/usr/bin/perf record -g -o {out}"),
     ("heaptrack", "/usr/bin/heaptrack -o {out}"),
 ];
+
+/// Why a name that was a preset once is none now, for the refusal of a set; `None` for any other name.
+#[must_use]
+pub fn removed_preset_reason(id: &str) -> Option<&'static str> {
+    (id == "gdbserver").then_some(
+        "gdbserver is no built-in wrapper: its loopback port is open to every account of the host; \
+         a site whose hosts have one trusted account each adds it as its own debug_wrapper",
+    )
+}
 
 /// The first line of a drop-in `player` wrote: it is how `status` knows which wrapper is on.
 pub const MARK: &str = "# p-layer-debug: ";
@@ -272,4 +280,22 @@ pub fn valid_wrapper_id(id: &str) -> bool {
 #[must_use]
 pub fn tool_of(command: &str) -> &str {
     command.split_whitespace().next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PRESETS;
+
+    #[test]
+    fn no_built_in_debug_preset_opens_a_listener() {
+        for (id, command) in PRESETS {
+            let listens = command.split(' ').any(|word| {
+                let host = word.contains(':') || word.contains("localhost");
+                let address = word.split('.').count() == 4
+                    && word.split('.').all(|n| n.chars().next().is_some_and(|c| c.is_ascii_digit()));
+                host || address
+            });
+            assert!(!listens, "the preset {id} names a listening address or a port: {command}");
+        }
+    }
 }

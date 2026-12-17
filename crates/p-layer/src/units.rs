@@ -1127,11 +1127,11 @@ pub(crate) async fn made_with_body(
                             .map(|(id, _)| (*id).to_owned())
                             .chain(wrappers.iter().map(|w| w.id.clone()))
                             .collect();
-                        return refusal(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "wrapper_unknown",
-                            &format!("no such wrapper; there are {}", known.join(", ")),
-                        );
+                        let message = match unitfile::removed_preset_reason(&ask.preset) {
+                            Some(reason) => format!("{reason}; there are {}", known.join(", ")),
+                            None => format!("no such wrapper; there are {}", known.join(", ")),
+                        };
+                        return refusal(StatusCode::UNPROCESSABLE_ENTITY, "wrapper_unknown", &message);
                     }
                 }
             };
