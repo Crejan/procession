@@ -262,9 +262,11 @@ failed=0
 run() {
   name=$1 pattern=$2
   shift 2
+  t0=$(date +%s)
   "$@" > "$out/$name.log" 2>&1 < /dev/null
   rc=$?
   echo "$name exit $rc"
+  echo "  $name took $(( $(date +%s) - t0 )) s, load $(cut -d' ' -f1 /proc/loadavg 2> /dev/null || uptime | sed 's/.*averages*: //; s/[, ].*//')"
   [ "$rc" -eq 0 ] || failed=1
   grep -E "$pattern" "$out/$name.log" | sort | uniq -c | sort -rn | head -20
 }
