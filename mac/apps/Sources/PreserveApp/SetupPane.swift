@@ -26,9 +26,10 @@ final class SetupModel: ObservableObject, @unchecked Sendable {
     /// From the top each time the pane is opened. A password that is not stored yet stays as it is.
     func run() {
         guard password == nil else { return }
-        pledge = nil
-        fromSite = nil
-        targetTaken = false
+        // Called as the pane appears, which is inside a layout: only what is not clear yet is written.
+        if pledge != nil { pledge = nil }
+        if fromSite != nil { fromSite = nil }
+        if targetTaken { targetTaken = false }
         let path = pledgeSocket
         DispatchQueue.global().async { [self] in
             let side = PreserveSetup.pledgeSide(PledgeControl(socketPath: path))
@@ -101,13 +102,7 @@ struct SetupPane: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onAppear {
-            if WindowVariant.current == .quiet {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { setup.run() }
-            } else {
-                setup.run()
-            }
-        }
+        .onAppear { setup.run() }
     }
 
     @ViewBuilder

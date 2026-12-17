@@ -1,9 +1,10 @@
 #!/bin/sh
 # The flow of preserve-look-run.sh, with stand-ins for swift, the app, sample and log. It shows nothing of the app, of
-# SwiftUI or of a Mac. It shows that the script builds once, starts the app once for the plain window and once for each
-# variant with that variant named, asks one question each time, takes the sample and the log only after an answer that is
-# not y, ends with a RESULT line that names each window and the record's path, refuses over an installed app that runs,
-# an agent's session and what an earlier run left, and leaves nothing of its own.
+# SwiftUI or of a Mac. It shows that the script builds once with no flag of the window, starts the app once and asks one
+# question, ends there where the answer is y, opens the app once more against an empty socket directory where it is not,
+# takes the sample and the log only after an answer that is not y, ends with a RESULT line that names each look and the
+# record's path, refuses over an installed app that runs, an agent's session and what an earlier run left, and leaves
+# nothing of its own.
 #   sh crates/p-ledge/mac/hand-test/tests/preserve-look-run-test.sh
 set -u
 LC_ALL=C
@@ -50,12 +51,12 @@ stub swift <<'S'
 [ "$1" = --version ] && { echo "Swift version 0.0 (stand-in)"; exit 0; }
 # The icon's drawing, which icon.sh runs: the ten files of an iconset.
 case "$1" in */render.swift) for n in 16x16 16x16@2x 32x32 32x32@2x 128x128 128x128@2x 256x256 256x256@2x 512x512 512x512@2x; do echo png > "$3/icon_$n.png"; done; exit 0 ;; esac
-show=0
+show=0 flag=''
 while [ "$#" -gt 0 ]; do case "$1" in --scratch-path) out=$2/release; shift ;; --show-bin-path) show=1 ;; -Xswiftc) flag=$2; shift ;; esac; shift; done
 [ "$show" = 0 ] || { echo "$out"; exit 0; }
 echo x >> "$STUBS/builds"
 if [ -e "$STUBS/red" ]; then echo "$STUBS/mac/apps/Sources/PreserveApp/PreserveApp.swift:3:1: error: stand-in"; exit 1; fi
-[ "$flag" = -DPRESERVE_WINDOW_VARIANTS ] || { echo "the variants are not switched on"; exit 1; }
+[ -z "$flag" ] || { echo "a build flag the release build has not: $flag"; exit 1; }
 mkdir -p "$out" && cp "$STUBS/preserve-app" "$out/"
 S
 # iconutil packs the iconset into the one file.
@@ -64,11 +65,11 @@ stub iconutil <<'S'
 [ "$1 $2" = "-c icns" ] && [ "$3" = -o ] && [ -d "$5" ] || exit 2
 echo icns > "$4"
 S
-# The app: notes which variant it was started with, and runs until it is ended.
+# The app: notes the arguments it was started with, and runs until it is ended.
 stub preserve-app <<'S'
 #!/bin/sh
-echo "${PRESERVE_APP_VARIANT:-none}" >> "$STUBS/started"
-echo "preserve-app: window variant ${PRESERVE_APP_VARIANT:-none}"
+echo "$*" >> "$STUBS/started"
+echo "preserve-app: arguments $*"
 exec /bin/sleep 600
 S
 stub sample <<'S'
@@ -101,15 +102,25 @@ nothing_left() { [ -z "$(ls "$T/b")" ] && [ ! -e "$STATE" ] && ! pgrep -f "$T/b/
 record() { tail -n 1 "$T/out"; }
 result() { grep '^RESULT: ' "$T/out" | tail -n 1; }
 
-answers '' y n y 'n an empty window'
+answers '' y
 go
-check "a whole run: one build, the app started once for the plain window and once for each variant, in that order" \
-  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/builds")" = 1 ] && [ "$(tr "\n" " " < "$T/stubs/started")" = "plain plain-selection late-first-state quiet " ]'
-check "the RESULT line names each window, and the record is the last line" \
-  '[ "$(result)" = "RESULT: plain=y plain-selection=n late-first-state=y quiet=n" ] && grep -q "^answered: n an empty window" "$(record)"'
-check "a sample and a log only for the windows that were not drawn, and what the app printed for each" \
-  'h=$HOME_DIR/procession-archives/hand-checks; [ -f "$h/preserve-look-plain-selection-sample.txt" ] && [ -f "$h/preserve-look-quiet-log.txt" ] && [ ! -e "$h/preserve-look-plain-sample.txt" ] && [ ! -e "$h/preserve-look-late-first-state-log.txt" ] && grep -q "window variant quiet" "$h/preserve-look-quiet-out.txt"'
+check "a look that is y: one build, the app started once with no argument, no second look, no sample" \
+  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/builds")" = 1 ] && [ "$(wc -l < "$T/stubs/started")" = 1 ] && [ -z "$(cat "$T/stubs/started")" ] && [ "$(result)" = "RESULT: fixed=y" ] && [ ! -e "$HOME_DIR/procession-archives/hand-checks/preserve-look-fixed-sample.txt" ]'
+check "the record is the last line" '[ "$(record)" = "$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*.log | tail -n 1)" ]'
 check "it leaves nothing" nothing_left
+
+answers '' 'n an empty window' y
+go
+check "a look that is n: the app once more against an empty socket directory, and the RESULT names both" \
+  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/started")" = 2 ] && sed -n 2p "$T/stubs/started" | grep -q -- "^--socket-dir .*/none$" && [ "$(result)" = "RESULT: fixed=n notice-only=y" ] && grep -q "^answered: n an empty window" "$(record)"'
+check "a sample and a log for the look that was not drawn only, and what the app printed for each" \
+  'h=$HOME_DIR/procession-archives/hand-checks; [ -f "$h/preserve-look-fixed-sample.txt" ] && [ -f "$h/preserve-look-fixed-log.txt" ] && [ ! -e "$h/preserve-look-notice-only-sample.txt" ] && [ -f "$h/preserve-look-notice-only-out.txt" ] && grep -q "arguments --socket-dir" "$h/preserve-look-notice-only-out.txt"'
+check "it leaves nothing" nothing_left
+
+answers '' n n
+go
+check "both n: the RESULT says so and both have their sample" \
+  '[ "$RC" = 0 ] && [ "$(result)" = "RESULT: fixed=n notice-only=n" ] && [ -f "$HOME_DIR/procession-archives/hand-checks/preserve-look-notice-only-sample.txt" ] && nothing_left'
 
 : > "$T/stubs/red"
 answers ''

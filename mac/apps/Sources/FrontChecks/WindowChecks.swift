@@ -9,7 +9,8 @@ import Glibc
 
 /// The window of preserve's app is drawn from `PreserveState`, and its notice bar says what `link` says. These checks
 /// give the session the peers a Mac can have (none, one that accepts and says nothing, one that greets and never
-/// answers `status`) and ask what the window would be built from. What it draws from that is the Mac's to show.
+/// answers `status`) and ask what the window would be built from: the same panes in its side bar before the first
+/// state and after each. What it draws from that is the Mac's to show.
 func windowChecks(scratch: String) {
     Harness.check("the_window_draws_its_panes_whatever_the_peers_answer") {
         let path = scratch + "/w.sock"
@@ -17,8 +18,11 @@ func windowChecks(scratch: String) {
         let session = PreserveSession(socketPath: path, retry: 0.1, answerWithin: 0.5) { seen.put($0) }
         session.start()
         defer { session.stop() }
+        let panes = PreservePanes.listed(for: PreserveState())
+        expectEqual(panes.map { $0.id }, ["backup", "snapshots", "jobs", "repository", "setup"], "the panes at the start")
         // No preserve: the link says so.
-        _ = try seen.wait("preserve is not running") { $0.link == .down(.notRunning) }
+        let none = try seen.wait("preserve is not running") { $0.link == .down(.notRunning) }
+        expectEqual(PreservePanes.listed(for: none), panes, "the panes where preserve is not running")
 
         // A preserve that accepts and says nothing, not even its greeting.
         let silent = try Listener(path: path) { connection in
@@ -42,6 +46,7 @@ func windowChecks(scratch: String) {
         defer { mute.stop() }
         let late = try seen.wait("no status in time") { $0.link == .down(.timedOut) && $0.status == nil }
         expectEqual(late.link, .down(.timedOut), "the cause is in the state the window is built from")
+        expectEqual(PreservePanes.listed(for: late), panes, "the panes where preserve does not answer")
     }
 }
 

@@ -1,6 +1,5 @@
 import AppFrame
 import AppKit
-import Combine
 import PreserveModel
 import SocketClient
 import SwiftUI
@@ -76,11 +75,7 @@ final class PreserveViewModel: ObservableObject, @unchecked Sendable {
         pledgeSocketPath = PreserveSetup.pledgeSocket(arguments: arguments, environment: environment)
         session = PreserveSession(socketPath: socketPath) { [weak self] state in
             let model = self
-            if WindowVariant.current == .lateFirstState {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { model?.take(state) }
-            } else {
-                DispatchQueue.main.async { model?.take(state) }
-            }
+            DispatchQueue.main.async { model?.take(state) }
         }
         browser = BrowserModel(session: session)
         setup = SetupModel(preserve: socketPath, pledge: pledgeSocketPath)
@@ -94,7 +89,7 @@ final class PreserveViewModel: ObservableObject, @unchecked Sendable {
             browser.clear()
         } else if !greeted {
             greeted = true
-            if pane == nil && state.status?.pairs.isEmpty == true { pane = "setup" }
+            if pane == nil { pane = PreservePanes.opening(for: state) }
         }
     }
 
@@ -182,20 +177,11 @@ struct PreserveWindow: View {
     @ObservedObject private var setup: SetupModel
     /// The pane the person wants while a password is not stored yet.
     @State private var leaving: String?
-    /// Only for the variant `plainSelection`: the side bar's selection as the window's own state.
-    @State private var chosen: String? = "backup"
 
-    private let panes = [
-        Pane(id: "backup", title: "Backup", symbol: "externaldrive"),
-        Pane(id: "snapshots", title: "Snapshots", symbol: "clock.arrow.circlepath"),
-        Pane(id: "jobs", title: "Jobs", symbol: "list.bullet.rectangle"),
-        Pane(id: "repository", title: "Repository", symbol: "wrench.and.screwdriver"),
-        Pane(id: "setup", title: "Setup", symbol: "checklist"),
-    ]
-    private let clock: AnyPublisher<Date, Never> = {
-        if WindowVariant.current == .quiet { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return Timer.publish(every: 1, on: .main, in: .common).autoconnect().eraseToAnyPublisher()
-    }()
+    private var panes: [Pane] {
+        PreservePanes.listed(for: model.state).map { Pane(id: $0.id, title: $0.title, symbol: $0.symbol) }
+    }
+    private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     init(model: PreserveViewModel) {
         self.model = model
@@ -217,15 +203,13 @@ struct PreserveWindow: View {
             if model.state.status?.questions.isEmpty == false { model.now = time }
         }
         // No event carries the file access: it is asked again when the app comes to the front.
-        .onReceive(activated) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.session.refresh()
         }
-        .onReceive(paneChosen) { pane in
-            if let pane { chosen = pane }
-        }
-        // preserve lets the repository go, and the next look into it asks again.
+        // preserve lets the repository go, and the next look into it asks again. What a view says on its way in or
+        // out writes into no model that the window draws from: the window is being laid out then.
         .onDisappear {
-            model.browser.clear()
+            DispatchQueue.main.async { model.browser.clear() }
             model.session.endBrowsing()
         }
         .alert("Leave before the password is stored?", isPresented: asking) {
@@ -239,24 +223,16 @@ struct PreserveWindow: View {
         }
     }
 
-    private var activated: AnyPublisher<Notification, Never> {
-        if WindowVariant.current == .quiet { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-            .eraseToAnyPublisher()
-    }
-
-    /// What the first connection chose, for the variant `plainSelection`; nothing otherwise.
-    private var paneChosen: AnyPublisher<String?, Never> {
-        if WindowVariant.current != .plainSelection { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return model.$pane.eraseToAnyPublisher()
-    }
+    /// A password that has just come is shown, whichever pane was open.
+    private var shown: String { setup.password != nil ? "setup" : model.pane ?? "backup" }
 
     private var selection: Binding<String?> {
-        if WindowVariant.current == .plainSelection { return $chosen }
-        return Binding(
-            // A password that has just come is shown, whichever pane was open.
-            get: { setup.password != nil ? "setup" : model.pane ?? "backup" },
+        Binding(
+            get: { shown },
             set: { wanted in
+                // The list says its selection again where the app moved it, and that is no change: an equal value
+                // written here would publish from inside the layout that the list is in.
+                guard wanted != shown else { return }
                 if setup.password != nil && wanted != "setup" {
                     leaving = wanted
                 } else {

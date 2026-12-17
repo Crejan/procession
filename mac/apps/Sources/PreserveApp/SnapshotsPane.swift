@@ -26,8 +26,15 @@ final class BrowserModel: ObservableObject, @unchecked Sendable {
 
     var entry: PreserveEntry? { entries.first { $0.id == selected } }
 
+    var isClear: Bool {
+        !waiting && target == nil && snapshots == nil && snapshot == nil && directory.isEmpty && entries.isEmpty
+            && next == nil && selected == nil && preview == nil
+    }
+
+    /// Where nothing is held there is nothing to write, and nothing that is asked is out: no view update follows.
     func clear() {
         asked += 1
+        guard !isClear else { return }
         target = nil
         snapshots = nil
         snapshot = nil
@@ -162,7 +169,8 @@ struct SnapshotsPane: View {
                     .padding(.horizontal)
             }
         }
-        .onAppear(perform: first)
+        // Not inside the layout that the pane appears in: `first` writes into the browser.
+        .onAppear { DispatchQueue.main.async { first() } }
     }
 
     private var targets: [PreserveTarget] { model.state.status?.targets ?? [] }

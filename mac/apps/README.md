@@ -219,12 +219,15 @@ of this has run on a Mac: not the apps, not their bundles, signatures or places 
 the package, not the hand checks.
 
 preserve's window has one more hand script while its blank window on a Mac is not
-explained: `crates/p-ledge/mac/hand-test/preserve-look-run.sh`, from the root of the
-checkout. It builds preserve's app from the checkout once, with the build flag
-`PRESERVE_WINDOW_VARIANTS`, and opens it four times against the launch agent's
-`preserve serve`: the window as it ships and three variants that
-[`WindowVariant.swift`](Sources/PreserveApp/WindowVariant.swift) switches by the
-environment variable `PRESERVE_APP_VARIANT` (the selection as the window's own state,
-the connection's answers one second late, a quiet window). It asks once for each
-whether the five panes are drawn and ends with a `RESULT` line. The release build has
-no such flag: it reads no variable, and every variant is the window as it ships.
+confirmed fixed: `crates/p-ledge/mac/hand-test/preserve-look-run.sh`, from the root of
+the checkout. It builds preserve's app from the checkout once and opens it once against
+the launch agent's `preserve serve`, and asks once whether the side bar with the five
+panes is there after ten seconds and each pane shows its content. Only where it is not,
+it takes a sample and the log lines and opens the app once more against a directory in
+which no preserve answers, which tells whether the notice alone empties the side bar.
+The app has no switch for it: what the script opens is the app as it ships.
+
+What a view says on its way in or out (`onAppear`, `onDisappear`, the list's selection
+setter) writes into no model that the window draws from, or writes only what is not
+already so: the window is being laid out then, and a write that publishes there lands
+inside that layout.

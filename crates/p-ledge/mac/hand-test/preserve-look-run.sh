@@ -1,10 +1,11 @@
 #!/bin/sh
 # The look at preserve's window from a checkout, on the operator's Mac, as one run: it builds preserve's app from the
-# checkout once, with the window variants of mac/apps/Sources/PreserveApp/WindowVariant.swift switched on, and opens it
-# four times against the preserve serve of the launch agent that runs on this Mac (the plain window, then each variant). Each
-# time it says what the window should show and asks one question. Where the answer is not y it takes a sample of the app
-# and its log lines of that run. It tells which of the variants draws the panes. It exists for the blank window of
-# preserve.app; the fix that follows its answer takes the variants out again.
+# checkout once and opens it once against the preserve serve of the launch agent that runs on this Mac. It says what the
+# window should show and asks one question: the side bar with Backup, Snapshots, Jobs, Repository and Setup, still there
+# after ten seconds, and a click on each pane shows its content. Where the answer is y the run is done. Where it is not y
+# it takes a sample of the app and its log lines, and opens the app once more, against a directory in which no preserve
+# answers: the window then has a notice and no other change from the connection, which tells whether the notice alone
+# empties the side bar (the one other candidate for the blank window of preserve.app). It exists for that blank window.
 # The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from the root of the checkout:
 #   sh crates/p-ledge/mac/hand-test/preserve-look-run.sh
 #   sh crates/p-ledge/mac/hand-test/preserve-look-run.sh --undo
@@ -19,7 +20,7 @@
 # The installed preserve.app must not run (the drive symbol in the menu bar, Quit): two windows of that name would be one too
 # many to tell apart.
 # The build takes several minutes the first time (not measured; the release build of the two apps takes about that);
-# the four looks about a minute each. About 10 minutes of a person.
+# the look about a minute (two where the first is not y). About 5 minutes of a person after the build.
 # Exit code: 0 the run is done (read the RESULT line: it is the answer), 1 the run stopped or something is left, 2 it could
 # not start.
 set -u
@@ -31,8 +32,6 @@ unset CARGO_TARGET_DIR XDG_RUNTIME_DIR
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 ROOT=$(cd "$HERE/../../../.." && pwd -P) || exit 2
 APPS=$ROOT/mac/apps
-# The variants, in the order of what the reading makes likely; plain is the window as the release ships it.
-VARIANTS="plain plain-selection late-first-state quiet"
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
@@ -135,7 +134,7 @@ say "commit $COMMIT"
 say ""
 say "== the build (nobody is needed; several minutes the first time)"
 command -v swift > /dev/null 2>&1 && say "$(swift --version 2> /dev/null | sed -n 1p)"
-set -- --package-path "$APPS" --scratch-path "$W/build" -c release --product preserve-app -Xswiftc -DPRESERVE_WINDOW_VARIANTS
+set -- --package-path "$APPS" --scratch-path "$W/build" -c release --product preserve-app
 swift build "$@" < /dev/null > "$W/swift.out" 2>&1
 rc=$?
 tail -n 5 "$W/swift.out" >> "$RECORD"
@@ -149,43 +148,58 @@ sh "$APPS/bundle.sh" preserve "$BIN/preserve-app" "$W" || stop "the app's bundle
 say "built: $W/preserve.app, unsigned, for the commit above"
 
 # -- the looks -------------------------------------------------------------------------------------------------------------------
-say ""
-say "== the looks, about a minute each. Keep this terminal beside the window."
-printf 'Press return when you are at the Mac: the app starts. '
-read -r _ <&3 || stop "no answer at the terminal"
-for v in $VARIANTS; do
+# look NAME WHAT [ARGUMENT...]: opens the app with the arguments, says what the window should show, asks one question,
+# and takes the sample, the log lines and what the app printed where the answer is not y. Sets SEEN to y or n.
+look() {
+  name=$1 what=$2
+  shift 2
   say ""
-  say "== window: $v"
-  say "+ PRESERVE_APP_VARIANT=$v $W/preserve.app/Contents/MacOS/preserve-app &"
-  PRESERVE_APP_VARIANT=$v "$W/preserve.app/Contents/MacOS/preserve-app" < /dev/null > "$W/app-$v.out" 2>&1 3<&- &
+  say "== window: $name"
+  say "+ $W/preserve.app/Contents/MacOS/preserve-app $* &"
+  "$W/preserve.app/Contents/MacOS/preserve-app" "$@" < /dev/null > "$W/app-$name.out" 2>&1 3<&- &
   APP_PID=$!
   sleep 4
   if ! kill -0 "$APP_PID" 2> /dev/null; then
-    say "the app ended at once: $(tail -n 3 "$W/app-$v.out" | tr '\n' ' ')"
-    RESULT="$RESULT $v=ended"
+    say "the app ended at once: $(tail -n 3 "$W/app-$name.out" | tr '\n' ' ')"
     APP_PID=''
-    continue
+    SEEN=ended
+    return
   fi
   say "NOW: a window titled preserve is open (if not: the drive symbol in the menu bar, Open window)."
-  say "It should show a side bar with Backup, Snapshots, Jobs, Repository and Setup, and on its right the Setup pane"
-  say "(this Mac has no site: a pledge step, a line that nothing is backed up), or a notice, and not an empty window."
+  say "$what"
+  say "Wait ten seconds and click each of the five panes."
+  sleep 10
   perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' <&3 2> /dev/null || true
-  printf 'Do you see the side bar with the five panes: y or n (and, if you like, what you see instead), then return: '
+  printf 'Is the side bar there with the five panes, and does each pane show its content: y or n (and, if you like, what you see instead), then return: '
   answer=''
   read -r answer <&3 || answer='(no answer)'
   printf 'answered: %s\n' "$answer" >> "$RECORD"
-  case "$answer" in y) seen=y ;; *) seen=n ;; esac
-  RESULT="$RESULT $v=$seen"
-  if [ "$seen" = n ]; then
-    sample "$APP_PID" 3 -file "$RECORDS/preserve-look-$v-sample.txt" > /dev/null 2>&1 || true
-    log show --last 2m --style compact --predicate "processID == $APP_PID" > "$RECORDS/preserve-look-$v-log.txt" 2>&1 || true
-    say "a sample of the app and its log lines of this run: $RECORDS/preserve-look-$v-sample.txt and $RECORDS/preserve-look-$v-log.txt"
+  case "$answer" in y) SEEN=y ;; *) SEEN=n ;; esac
+  if [ "$SEEN" = n ]; then
+    sample "$APP_PID" 3 -file "$RECORDS/preserve-look-$name-sample.txt" > /dev/null 2>&1 || true
+    log show --last 2m --style compact --predicate "processID == $APP_PID" > "$RECORDS/preserve-look-$name-log.txt" 2>&1 || true
+    say "a sample of the app and its log lines of this run: $RECORDS/preserve-look-$name-sample.txt and $RECORDS/preserve-look-$name-log.txt"
   fi
-  cp "$W/app-$v.out" "$RECORDS/preserve-look-$v-out.txt" 2> /dev/null && say "what the app printed: $RECORDS/preserve-look-$v-out.txt"
+  cp "$W/app-$name.out" "$RECORDS/preserve-look-$name-out.txt" 2> /dev/null && say "what the app printed: $RECORDS/preserve-look-$name-out.txt"
   kill "$APP_PID" 2> /dev/null
   wait "$APP_PID" 2> /dev/null
   APP_PID=''
-done
+}
+
 say ""
-say "== window by window: y is a drawn side bar, n is not"
+say "== the look, about a minute. Keep this terminal beside the window."
+printf 'Press return when you are at the Mac: the app starts. '
+read -r _ <&3 || stop "no answer at the terminal"
+look fixed "It should show the side bar with Backup, Snapshots, Jobs, Repository and Setup, and on its right the Setup pane
+(this Mac has no site: a pledge step, a line that nothing is backed up), or a notice, and not an empty window."
+RESULT="$RESULT fixed=$SEEN"
+if [ "$SEEN" != y ]; then
+  # The other candidate: the notice alone. No preserve answers in this directory, so the connection says only that.
+  mkdir "$W/none" || stop "cannot make $W/none"
+  look notice-only "It should show the side bar with the five panes, a notice that preserve is not running, and on its
+right the words Not connected. Nothing else comes from the connection." --socket-dir "$W/none"
+  RESULT="$RESULT notice-only=$SEEN"
+fi
+say ""
+say "== fixed=y: the side bar is drawn. fixed=n: notice-only=y says the notice is not the cause, notice-only=n that it is."
 close_run 0

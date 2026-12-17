@@ -66,6 +66,7 @@ func preserveChecks(preserve: String, scratch: String) {
         defer { session.stop() }
 
         let first = try seen.wait("connected") { $0.link == .connected }
+        expectEqual(PreservePanes.listed(for: first), PreservePanes.listed(for: PreserveState()), "the panes once connected")
         for word in ["jobs", "backup", "reprovision", "prune", "browse", "restore", "check", "verify"] {
             expect(first.can(word), "this preserve does not say \(word)")
         }
