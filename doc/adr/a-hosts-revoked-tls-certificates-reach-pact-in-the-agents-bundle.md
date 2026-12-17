@@ -2,10 +2,17 @@
 id: a-hosts-revoked-tls-certificates-reach-pact-in-the-agents-bundle
 title: The site CA's revocation list reaches pact in the agent's bundle as tls_crl, through the broker and pledge
 date: 2026-12-17
-status: proposed
+status: accepted
 ---
 
 # The site CA's revocation list reaches pact in the agent's bundle as tls_crl, through the broker and pledge
+
+Accepted on 2026-12-17 by the mayor, as working out the operator's decision of
+2026-11-20 in `doc/approvals.md` ("decided in principle", the operator's commit
+468343d): the draft as it stands, with the list carried in a message of its own
+(`tls-crl`, A1, not a member of the standing), with pledge also checking the
+broker's certificate against the list, and with the list bounded at 16 KiB. A
+list past its time is used and reported and never stops anything.
 
 ## Context
 
