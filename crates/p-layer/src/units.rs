@@ -1681,7 +1681,7 @@ mod tests {
     fn a_unit_acts_answer_reaches_its_caller() {
         assert!(JOB_WAIT < HELPER_TIMEOUT, "the helper is given time to report a job that is given up");
         assert!(
-            HELPER_TIMEOUT + Duration::from_secs(5) <= ACT_TIMEOUT,
+            HELPER_TIMEOUT.as_secs() + 5 <= ACT_TIMEOUT.as_secs(),
             "the caller outlasts the helper and the daemon's work"
         );
         assert!(ACT_TIMEOUT > JOB_WAIT, "the logind wait of linger is answered too");
