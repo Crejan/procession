@@ -1260,6 +1260,11 @@ wrong content type 415; 304 for a `notice` with a matching
 and a body with an unknown member, a repeated key or text that fails the
 rule for strings from outside, are 400.
 
+The API writes strings from the register as stored: each passed the rule
+for strings from outside when it was written. The command line escapes
+what it prints anyway, for a register someone edited by hand; a client of
+the API that shows text to a person escapes it too.
+
 Every request other than `GET` carries `Content-Type: application/json`
 (a body of `{}` will do), else 415: a page on another site can make a
 browser send a cross-site `POST` with a simple content type and the
