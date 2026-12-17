@@ -1,11 +1,23 @@
 #!/bin/sh
-# The look at preserve's window from a checkout, on the operator's Mac, as one run: it builds preserve's app from the
-# checkout once and opens it once against the preserve serve of the launch agent that runs on this Mac. It says what the
-# window should show and asks one question: the side bar with Backup, Snapshots, Jobs, Repository and Setup, still there
-# after ten seconds, and a click on each pane shows its content. Where the answer is y the run is done. Where it is not y
-# it takes a sample of the app and its log lines, and opens the app once more, against a directory in which no preserve
-# answers: the window then has a notice and no other change from the connection, which tells whether the notice alone
-# empties the side bar (the one other candidate for the blank window of preserve.app). It exists for that blank window.
+# The look at preserve's window from a checkout, on the operator's Mac, with a dump of the window's view tree. It builds
+# preserve's app from the checkout once, as the LOOK build (the compiler gets -DPRESERVE_LOOK; mac/apps/Sources/PreserveApp/
+# Look.swift is compiled only then, and package.sh gives no such flag, so the release build holds none of it), and opens it
+# twice against the preserve serve of the launch agent that runs on this Mac, and asks one question per window:
+#   fixed        the app as it starts. Two windows open: "preserve", and "preserve frozen copy", which is the same side bar
+#                (PaneWindow with the same five panes) drawn from a copy of the first connected state that nothing writes into.
+#   notice-only  the app against a directory in which no preserve answers: the notice and no other change from the connection.
+# Each question is whether the window shows the side bar with Backup, Snapshots, Jobs, Repository and Setup. The app writes,
+# in the look build only, three dumps of every window (the window is up; right after the first state; two seconds later), each
+# a text file with a PNG per window, into a directory of this run. What the three answers say:
+#   preserve n, frozen copy y   the window is emptied by something the model or the session does after the first state
+#                               (a write), or by the SwiftUI scene that hosts it; the three dumps say which (no rows, rows
+#                               that are not shown, or another side bar).
+#   preserve n, frozen copy n   a copy that nothing writes into is empty too: the cause is what the window hands PaneWindow
+#                               for a connected state, or PaneWindow's own handling of it, not a write.
+#   preserve y                  the blank window did not appear this time: the dumps are the baseline of a window that
+#                               draws, and the run is no finding (run it again; the blank window came with the connection).
+# The notice-only dump is the same tree for a window that draws, to be set beside the others. A frozen copy that is empty
+# while "preserve" draws would only show that its AppKit host differs from the scene's: it opens from AppKit.
 # The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from the root of the checkout:
 #   sh crates/p-ledge/mac/hand-test/preserve-look-run.sh
 #   sh crates/p-ledge/mac/hand-test/preserve-look-run.sh --undo
@@ -15,12 +27,14 @@
 # installed one is. pledge lets in only the signed app, so the Setup pane says in its first step that pledge did not answer
 # this app: that is expected here and has nothing to do with the window.
 # It leaves alone: /Applications/preserve.app, the launch agents, the keychain, every state of pledge and preserve (the app
-# only reads). It writes: a directory of its own under /tmp, which it removes with the build in it, and its record and the
-# files of a sample and a log under ~/procession-archives/hand-checks.
+# only reads). It writes: a directory of its own under /tmp, which it removes with the build in it, and its record, the
+# dump of the windows (text and PNG, an app with no site: no secret), a sample and a log where a window was empty, under
+# ~/procession-archives/hand-checks, and a tar of that directory beside it. The last lines say which two files to send back.
 # The installed preserve.app must not run (the drive symbol in the menu bar, Quit): two windows of that name would be one too
 # many to tell apart.
 # The build takes several minutes the first time (not measured; the release build of the two apps takes about that);
-# the look about a minute (two where the first is not y). About 5 minutes of a person after the build.
+# the looks about two minutes. About 5 minutes of a person after the build. Every question takes y, yes, n or no in any
+# case, with words after it kept in the record; anything else is asked again.
 # Exit code: 0 the run is done (read the RESULT line: it is the answer), 1 the run stopped or something is left, 2 it could
 # not start.
 set -u
@@ -42,7 +56,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --undo) MODE=undo; shift ;;
     --any-os) ANY_OS=1; shift ;;
-    -h|--help) sed -n 2,8p "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^# not start\./p' "$0"; exit 0 ;;
     *) refuse "an argument this script does not have: $1" ;;
   esac
 done
@@ -57,7 +71,7 @@ mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
 
 if [ "$MODE" = run ]; then
   [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-ledge/mac/hand-test/preserve-look-run.sh --undo"
-  for tool in git swift iconutil pgrep awk grep sed tr sleep date mktemp cp perl sample log; do
+  for tool in git swift iconutil pgrep awk grep sed tr sleep date mktemp cp perl sample log tar; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed (mac/apps/README.md says what the Mac needs)"
   done
   ( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal to answer at: run it in Terminal"
@@ -70,6 +84,8 @@ if [ "$MODE" = run ]; then
 fi
 
 RECORD=$RECORDS/preserve-look-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
+# What the app and the script write besides the record: one directory per window run, and a tar of it for the person to send.
+FILES=${RECORD%.log}-files
 ( umask 077; : > "$RECORD" ) || refuse "cannot write $RECORD"
 say() { printf '%s\n' "$*" >> "$RECORD"; printf '%s\n' "$*"; }
 
@@ -106,6 +122,7 @@ close_run() {
   ENDING=1
   end_all
   rm -rf "${W:?}" 2> /dev/null
+  [ ! -d "$FILES" ] || tar -cf "$FILES.tar" -C "$RECORDS" "$(basename "$FILES")" 2> /dev/null || say "the tar of $FILES was not made"
   left=$(pgrep -f "$W/" 2> /dev/null | grep -vx "$$" || true)
   if [ -n "$left" ] || [ -e "$W" ]; then
     say "STILL THERE: $W or a process under it: sh crates/p-ledge/mac/hand-test/preserve-look-run.sh --undo"
@@ -115,7 +132,12 @@ close_run() {
   fi
   RESULT=${RESULT# }
   say "RESULT: ${RESULT:-no look was made}"
-  say "the record, to send back:"
+  if [ -f "$FILES.tar" ]; then
+    say "send back these two files: the dump of the windows (text files and PNGs of an app with no site: no secret), and the record:"
+    say "$FILES.tar"
+  else
+    say "send back the record:"
+  fi
   say "$RECORD"
   trap - EXIT
   exit "$1"
@@ -134,7 +156,8 @@ say "commit $COMMIT"
 say ""
 say "== the build (nobody is needed; several minutes the first time)"
 command -v swift > /dev/null 2>&1 && say "$(swift --version 2> /dev/null | sed -n 1p)"
-set -- --package-path "$APPS" --scratch-path "$W/build" -c release --product preserve-app
+# The look build: the one place that gives the compiler the flag of the dump. The release build (package.sh) gives none.
+set -- --package-path "$APPS" --scratch-path "$W/build" -c release --product preserve-app -Xswiftc -DPRESERVE_LOOK
 swift build "$@" < /dev/null > "$W/swift.out" 2>&1
 rc=$?
 tail -n 5 "$W/swift.out" >> "$RECORD"
@@ -145,61 +168,85 @@ if [ "$rc" != 0 ]; then
 fi
 BIN=$(swift build "$@" --show-bin-path 2> /dev/null) || stop "swift does not say where it built"
 sh "$APPS/bundle.sh" preserve "$BIN/preserve-app" "$W" || stop "the app's bundle was not made"
-say "built: $W/preserve.app, unsigned, for the commit above"
+say "built: $W/preserve.app, unsigned, the look build (with the dump), for the commit above"
 
 # -- the looks -------------------------------------------------------------------------------------------------------------------
-# look NAME WHAT [ARGUMENT...]: opens the app with the arguments, says what the window should show, asks one question,
-# and takes the sample, the log lines and what the app printed where the answer is not y. Sets SEEN to y or n.
+# ask NAME QUESTION: asks until the first word of the answer is y, yes, n or no, in any case (a note after it is kept). Sets YN to
+# y or n and writes the whole answer into the record. Where there is no more input, there is no person: the run stops.
+ask() {
+  qname=$1 qtext=$2
+  while :; do
+    perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' <&3 2> /dev/null || true
+    printf '%s\n  Answer y, yes, n or no (a few words after it are kept in the record), then return: ' "$qtext"
+    answer=''
+    read -r answer <&3 || { echo; stop "no answer at the terminal"; }
+    printf 'answered (%s): %s\n' "$qname" "$answer" >> "$RECORD"
+    first=$(printf '%s' "$answer" | sed 's/^[[:space:]]*//; s/[^A-Za-z].*$//' | tr 'A-Z' 'a-z')
+    case "$first" in
+      y|yes) YN=y; return ;;
+      n|no) YN=n; return ;;
+    esac
+    printf 'That is not yes or no: "%s".\n' "$answer"
+  done
+}
+
+# look NAME FROZEN WHAT [ARGUMENT...]: opens the app with the arguments and the directory of its dump, says what the window should
+# show, and asks one question per window: about "preserve", and, where FROZEN is 1, about "preserve frozen copy". Sets SEEN (and
+# FROZEN_SEEN) to y or n, or SEEN to ended. Takes a sample and the log lines of the app where "preserve" is not drawn.
 look() {
-  name=$1 what=$2
-  shift 2
+  name=$1 frozen=$2 what=$3
+  shift 3
+  mkdir -p "$FILES/$name" || stop "cannot make $FILES/$name"
   say ""
   say "== window: $name"
-  say "+ $W/preserve.app/Contents/MacOS/preserve-app $* &"
-  "$W/preserve.app/Contents/MacOS/preserve-app" "$@" < /dev/null > "$W/app-$name.out" 2>&1 3<&- &
+  say "+ PRESERVE_LOOK_DIR=$FILES/$name $W/preserve.app/Contents/MacOS/preserve-app $* &"
+  PRESERVE_LOOK_DIR="$FILES/$name" "$W/preserve.app/Contents/MacOS/preserve-app" "$@" < /dev/null > "$W/app-$name.out" 2>&1 3<&- &
   APP_PID=$!
   sleep 4
   if ! kill -0 "$APP_PID" 2> /dev/null; then
     say "the app ended at once: $(tail -n 3 "$W/app-$name.out" | tr '\n' ' ')"
     APP_PID=''
-    SEEN=ended
+    SEEN=ended FROZEN_SEEN=ended
     return
   fi
   say "NOW: a window titled preserve is open (if not: the drive symbol in the menu bar, Open window)."
+  [ "$frozen" != 1 ] || say "A second window titled preserve frozen copy opens by itself a moment after the first (it may lie over it: move it)."
   say "$what"
-  say "Wait ten seconds and click each of the five panes."
+  say "Wait ten seconds, and click each of the five panes of the window preserve."
   sleep 10
-  perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' <&3 2> /dev/null || true
-  printf 'Is the side bar there with the five panes, and does each pane show its content: y or n (and, if you like, what you see instead), then return: '
-  answer=''
-  read -r answer <&3 || answer='(no answer)'
-  printf 'answered: %s\n' "$answer" >> "$RECORD"
-  case "$answer" in y) SEEN=y ;; *) SEEN=n ;; esac
-  if [ "$SEEN" = n ]; then
-    sample "$APP_PID" 3 -file "$RECORDS/preserve-look-$name-sample.txt" > /dev/null 2>&1 || true
-    log show --last 2m --style compact --predicate "processID == $APP_PID" > "$RECORDS/preserve-look-$name-log.txt" 2>&1 || true
-    say "a sample of the app and its log lines of this run: $RECORDS/preserve-look-$name-sample.txt and $RECORDS/preserve-look-$name-log.txt"
+  ask "$name preserve" "Does the window preserve show the side bar with its five panes, Backup, Snapshots, Jobs, Repository and Setup?"
+  SEEN=$YN FROZEN_SEEN=''
+  if [ "$frozen" = 1 ]; then
+    ask "$name preserve frozen copy" "Does the window preserve frozen copy show the side bar with its five panes? (Clicks there change nothing in it.)"
+    FROZEN_SEEN=$YN
   fi
-  cp "$W/app-$name.out" "$RECORDS/preserve-look-$name-out.txt" 2> /dev/null && say "what the app printed: $RECORDS/preserve-look-$name-out.txt"
+  if [ "$SEEN" = n ]; then
+    sample "$APP_PID" 3 -file "$FILES/$name/sample.txt" > /dev/null 2>&1 || true
+    log show --last 2m --style compact --predicate "processID == $APP_PID" > "$FILES/$name/log.txt" 2>&1 || true
+    say "a sample of the app and its log lines of this run: $FILES/$name/sample.txt and log.txt"
+  fi
+  cp "$W/app-$name.out" "$FILES/$name/app-out.txt" 2> /dev/null && say "what the app printed: $FILES/$name/app-out.txt"
   kill "$APP_PID" 2> /dev/null
   wait "$APP_PID" 2> /dev/null
   APP_PID=''
+  dumps=$(ls "$FILES/$name"/[123]-*.txt 2> /dev/null | wc -l | tr -d ' ')
+  pngs=$(ls "$FILES/$name"/*.png 2> /dev/null | wc -l | tr -d ' ')
+  say "the app's dump of this window run: $dumps text files and $pngs PNGs in $FILES/$name (the look build writes 3 text files, or 2 where no state arrives)"
 }
 
 say ""
-say "== the look, about a minute. Keep this terminal beside the window."
+say "== the look, about two minutes. Keep this terminal beside the windows."
 printf 'Press return when you are at the Mac: the app starts. '
 read -r _ <&3 || stop "no answer at the terminal"
-look fixed "It should show the side bar with Backup, Snapshots, Jobs, Repository and Setup, and on its right the Setup pane
+look fixed 1 "It should show the side bar with Backup, Snapshots, Jobs, Repository and Setup, and on its right the Setup pane
 (this Mac has no site: a pledge step, a line that nothing is backed up), or a notice, and not an empty window."
 RESULT="$RESULT fixed=$SEEN"
-if [ "$SEEN" != y ]; then
-  # The other candidate: the notice alone. No preserve answers in this directory, so the connection says only that.
-  mkdir "$W/none" || stop "cannot make $W/none"
-  look notice-only "It should show the side bar with the five panes, a notice that preserve is not running, and on its
+[ "$SEEN" = ended ] || RESULT="$RESULT frozen=$FROZEN_SEEN"
+# The other candidate, answered before for a window that draws, and kept as the dump of one that does: the notice alone.
+mkdir "$W/none" || stop "cannot make $W/none"
+look notice-only 0 "It should show the side bar with the five panes, a notice that preserve is not running, and on its
 right the words Not connected. Nothing else comes from the connection." --socket-dir "$W/none"
-  RESULT="$RESULT notice-only=$SEEN"
-fi
+RESULT="$RESULT notice-only=$SEEN"
 say ""
-say "== fixed=y: the side bar is drawn. fixed=n: notice-only=y says the notice is not the cause, notice-only=n that it is."
+say "== fixed=n frozen=y: a write empties the window; fixed=n frozen=n: what is handed over or PaneWindow itself; fixed=y: no blank window this time."
 close_run 0

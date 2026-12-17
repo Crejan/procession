@@ -1,10 +1,11 @@
 #!/bin/sh
 # The flow of preserve-look-run.sh, with stand-ins for swift, the app, sample and log. It shows nothing of the app, of
-# SwiftUI or of a Mac. It shows that the script builds once with no flag of the window, starts the app once and asks one
-# question, ends there where the answer is y, opens the app once more against an empty socket directory where it is not,
-# takes the sample and the log only after an answer that is not y, ends with a RESULT line that names each look and the
-# record's path, refuses over an installed app that runs, an agent's session and what an earlier run left, and leaves
-# nothing of its own.
+# SwiftUI or of a Mac. It shows that the script builds once with the flag of the dump and no other, starts the app twice (as
+# it starts, and against an empty socket directory) each time with the directory of its dump, asks one question per window,
+# takes y, yes, n and no in any case and asks again for anything else, takes the sample and the log only for a window that is
+# not drawn, ends with a RESULT line that names each window and the record's path, makes the tar of the dump, stops where
+# there is no more input, refuses over an installed app that runs, an agent's session and what an earlier run left, and
+# leaves nothing of its own.
 #   sh crates/p-ledge/mac/hand-test/tests/preserve-look-run-test.sh
 set -u
 LC_ALL=C
@@ -56,7 +57,7 @@ while [ "$#" -gt 0 ]; do case "$1" in --scratch-path) out=$2/release; shift ;; -
 [ "$show" = 0 ] || { echo "$out"; exit 0; }
 echo x >> "$STUBS/builds"
 if [ -e "$STUBS/red" ]; then echo "$STUBS/mac/apps/Sources/PreserveApp/PreserveApp.swift:3:1: error: stand-in"; exit 1; fi
-[ -z "$flag" ] || { echo "a build flag the release build has not: $flag"; exit 1; }
+[ "$flag" = -DPRESERVE_LOOK ] || { echo "the look build has the flag of the dump and no other: '$flag'"; exit 1; }
 mkdir -p "$out" && cp "$STUBS/preserve-app" "$out/"
 S
 # iconutil packs the iconset into the one file.
@@ -69,7 +70,10 @@ S
 stub preserve-app <<'S'
 #!/bin/sh
 echo "$*" >> "$STUBS/started"
+echo "$PRESERVE_LOOK_DIR" >> "$STUBS/dumpdirs"
 echo "preserve-app: arguments $*"
+# What the look build writes: three dumps and a picture for the window.
+mkdir -p "$PRESERVE_LOOK_DIR" && for m in 1-window-up 2-first-state 3-two-seconds-later; do echo dump > "$PRESERVE_LOOK_DIR/$m.txt"; echo png > "$PRESERVE_LOOK_DIR/$m-preserve.png"; done
 exec /bin/sleep 600
 S
 stub sample <<'S'
@@ -91,7 +95,7 @@ RUN=$REPO/crates/p-ledge/mac/hand-test/preserve-look-run.sh
 STATE=$HOME_DIR/procession-archives/hand-checks/preserve-look.state
 # go: one run under limits of the kernel, the answers from $T/answers; RC, its output in $T/out.
 go() {
-  rm -f "$T/stubs/started"
+  rm -f "$T/stubs/started" "$T/stubs/dumpdirs"
   (ulimit -t 60; ulimit -f 1000000
    env -u GC_SESSION_ID -u GC_SESSION_NAME HOME=$HOME_DIR STUBS=$T/stubs PATH="$T/stubs:$PATH" LOOK_RUN_TTY=$T/answers LOOK_RUN_BASE=$T/b \
      sh "$RUN" --any-os "$@") < /dev/null > "$T/out" 2>&1
@@ -102,25 +106,33 @@ nothing_left() { [ -z "$(ls "$T/b")" ] && [ ! -e "$STATE" ] && ! pgrep -f "$T/b/
 record() { tail -n 1 "$T/out"; }
 result() { grep '^RESULT: ' "$T/out" | tail -n 1; }
 
+answers '' y y y
+go
+check "all y: one build with the flag of the dump, the app started twice, the second time against an empty socket directory, the RESULT names the three windows, no sample" \
+  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/builds")" = 1 ] && [ "$(wc -l < "$T/stubs/started")" = 2 ] && [ -z "$(sed -n 1p "$T/stubs/started")" ] && sed -n 2p "$T/stubs/started" | grep -q -- "^--socket-dir .*/none$" && [ "$(result)" = "RESULT: fixed=y frozen=y notice-only=y" ] && ! ls "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files/*/sample.txt > /dev/null 2>&1'
+check "each start names a dump directory of its own inside the run's files, and the tar holds them" \
+  'h=$HOME_DIR/procession-archives/hand-checks; f=$(ls -d "$h"/preserve-look-2*-files | tail -n 1); [ "$(sort -u "$T/stubs/dumpdirs" | wc -l)" = 2 ] && [ -z "$(grep -v "^$f/" "$T/stubs/dumpdirs")" ] && tar -tf "$f.tar" | grep -q "fixed/1-window-up.txt" && tar -tf "$f.tar" | grep -q "notice-only/3-two-seconds-later.txt"'
+check "the last lines name the tar and the record, and the record is the last line" \
+  '[ "$(record)" = "$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*.log | tail -n 1)" ] && tail -n 2 "$T/out" | sed -n 1p | grep -q "files.tar$"'
+check "it leaves nothing" nothing_left
+
+answers '' maybe '' 'No, an empty window' YES 'y, only Setup shows content'
+go
+check "a word that is not yes or no is asked again, in any case and with a note after it, and the answers stand in the record" \
+  '[ "$RC" = 0 ] && [ "$(grep -o "That is not yes or no" "$T/out" | wc -l | tr -d " ")" = 2 ] && [ "$(result)" = "RESULT: fixed=n frozen=y notice-only=y" ] && grep -q "^answered (fixed preserve): No, an empty window" "$(record)" && grep -q "^answered (notice-only preserve): y, only Setup shows content" "$(record)"'
+check "a sample and a log for the window that was not drawn only, and what the app printed for each" \
+  'f=$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files | tail -n 1); [ -f "$f/fixed/sample.txt" ] && [ -f "$f/fixed/log.txt" ] && [ ! -e "$f/notice-only/sample.txt" ] && [ -f "$f/notice-only/app-out.txt" ] && grep -q "arguments --socket-dir" "$f/notice-only/app-out.txt"'
+check "it leaves nothing" nothing_left
+
+answers '' nope no no n
+go
+check "all n: the RESULT says so and the notice-only window has its sample too" \
+  '[ "$RC" = 0 ] && [ "$(result)" = "RESULT: fixed=n frozen=n notice-only=n" ] && [ -f "$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files | tail -n 1)/notice-only/sample.txt" ] && nothing_left'
+
 answers '' y
 go
-check "a look that is y: one build, the app started once with no argument, no second look, no sample" \
-  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/builds")" = 1 ] && [ "$(wc -l < "$T/stubs/started")" = 1 ] && [ -z "$(cat "$T/stubs/started")" ] && [ "$(result)" = "RESULT: fixed=y" ] && [ ! -e "$HOME_DIR/procession-archives/hand-checks/preserve-look-fixed-sample.txt" ]'
-check "the record is the last line" '[ "$(record)" = "$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*.log | tail -n 1)" ]'
-check "it leaves nothing" nothing_left
-
-answers '' 'n an empty window' y
-go
-check "a look that is n: the app once more against an empty socket directory, and the RESULT names both" \
-  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/started")" = 2 ] && sed -n 2p "$T/stubs/started" | grep -q -- "^--socket-dir .*/none$" && [ "$(result)" = "RESULT: fixed=n notice-only=y" ] && grep -q "^answered: n an empty window" "$(record)"'
-check "a sample and a log for the look that was not drawn only, and what the app printed for each" \
-  'h=$HOME_DIR/procession-archives/hand-checks; [ -f "$h/preserve-look-fixed-sample.txt" ] && [ -f "$h/preserve-look-fixed-log.txt" ] && [ ! -e "$h/preserve-look-notice-only-sample.txt" ] && [ -f "$h/preserve-look-notice-only-out.txt" ] && grep -q "arguments --socket-dir" "$h/preserve-look-notice-only-out.txt"'
-check "it leaves nothing" nothing_left
-
-answers '' n n
-go
-check "both n: the RESULT says so and both have their sample" \
-  '[ "$RC" = 0 ] && [ "$(result)" = "RESULT: fixed=n notice-only=n" ] && [ -f "$HOME_DIR/procession-archives/hand-checks/preserve-look-notice-only-sample.txt" ] && nothing_left'
+check "no more input where a question waits: the run stops with what it has and leaves nothing" \
+  '[ "$RC" = 1 ] && grep -q "^STOP: no answer at the terminal" "$T/out" && grep -q "^RESULT: no look was made" "$T/out" && nothing_left'
 
 : > "$T/stubs/red"
 answers ''

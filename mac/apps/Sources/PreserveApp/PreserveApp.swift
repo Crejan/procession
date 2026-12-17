@@ -81,6 +81,9 @@ final class PreserveViewModel: ObservableObject, @unchecked Sendable {
         setup = SetupModel(preserve: socketPath, pledge: pledgeSocketPath)
         PreserveAppDelegate.passwordPending = { [weak setup] in setup?.password != nil }
         session.start()
+        #if PRESERVE_LOOK
+        Look.attach(self)
+        #endif
     }
 
     private func take(_ state: PreserveState) {
@@ -91,6 +94,9 @@ final class PreserveViewModel: ObservableObject, @unchecked Sendable {
             greeted = true
             if pane == nil { pane = PreservePanes.opening(for: state) }
         }
+        #if PRESERVE_LOOK
+        Look.stateTaken(state)
+        #endif
     }
 
     var menuLine: String {
@@ -179,7 +185,13 @@ struct PreserveWindow: View {
     @State private var leaving: String?
 
     private var panes: [Pane] {
-        PreservePanes.listed(for: model.state).map { Pane(id: $0.id, title: $0.title, symbol: $0.symbol) }
+        let listed = PreservePanes.listed(for: model.state).map { Pane(id: $0.id, title: $0.title, symbol: $0.symbol) }
+        #if PRESERVE_LOOK
+        Look.handed(
+            panes: listed.map { $0.id }, notices: model.notices.map { $0.text }, selection: shown,
+            link: "\(model.state.link)")
+        #endif
+        return listed
     }
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 

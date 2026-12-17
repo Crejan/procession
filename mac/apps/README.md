@@ -220,12 +220,25 @@ the package, not the hand checks.
 
 preserve's window has one more hand script while its blank window on a Mac is not
 confirmed fixed: `crates/p-ledge/mac/hand-test/preserve-look-run.sh`, from the root of
-the checkout. It builds preserve's app from the checkout once and opens it once against
-the launch agent's `preserve serve`, and asks once whether the side bar with the five
-panes is there after ten seconds and each pane shows its content. Only where it is not,
-it takes a sample and the log lines and opens the app once more against a directory in
-which no preserve answers, which tells whether the notice alone empties the side bar.
-The app has no switch for it: what the script opens is the app as it ships.
+the checkout. It builds preserve's app from the checkout once as the look build and opens
+it twice: as it starts (the window preserve, and a second window preserve frozen copy,
+the same PaneWindow drawn from a copy of the first connected state that nothing writes
+into), and against a directory in which no preserve answers. It asks one question per
+window: whether the side bar with the five panes is there. It takes y, yes, n and no in
+any case and asks again for anything else.
+
+The look build is `swift build` with `-Xswiftc -DPRESERVE_LOOK`, which only that script
+gives. `Sources/PreserveApp/Look.swift` is compiled only then, and the three small hooks
+in `PreserveApp.swift` sit in `#if PRESERVE_LOOK`; `package.sh` gives no flag, so the
+release build holds none of it (a binary of it has no string `PRESERVE_LOOK_DIR`). The
+look build writes only where the environment variable `PRESERVE_LOOK_DIR` names a
+directory, which the script sets. It reads and changes nothing in the window or the
+model. At three moments (the window is up; right after the first state that is not
+"connecting"; two seconds later) it writes a text file with what the model hands the side
+bar and, for each window titled preserve, its view tree (class, address, frame, hidden,
+alpha, number of subviews, a split view's arranged subviews and whether each is
+collapsed, the side bar table's rows and row views), and a PNG of each window's content
+drawn by the view itself (no screen recording permission).
 
 What a view says on its way in or out (`onAppear`, `onDisappear`, the list's selection
 setter) writes into no model that the window draws from, or writes only what is not
