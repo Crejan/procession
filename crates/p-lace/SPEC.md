@@ -1285,31 +1285,45 @@ other way, place follows p-layer.
 ### 11.3 Command line
 
 ```
-place list [--kind K] [--label k=v] [--free|--mine] [--format json]
-place show <id>
+place list [--kind K] [--label k=v] [--free|--mine|--held|--retired] [--format json]
+place show <id> [--history N]
 place who <id>
+place me
 place reserve <id> [--purpose TEXT] [--until TIME|--for DURATION]   # on a host: <id> optional, through place host claim
-place extend <id> (--until TIME | --for DURATION | --open-ended)
+place extend <id> (--until TIME | --for DURATION | --open-ended) [--holder LOGIN]
 place release <id> [--holder LOGIN]         # someone else's: administrators
-place share <id> LOGIN... | place unshare <id> LOGIN...
-place hand-over <id> LOGIN
-place adopt <id>
+place share <id> LOGIN... [--holder LOGIN] | place unshare <id> LOGIN... [--holder LOGIN]
+place hand-over <id> LOGIN [--holder LOGIN]
+place adopt <id> LOGIN [--purpose TEXT] [--until TIME|--for DURATION]
+place note <id> TEXT
 place act <id> <capability> <action> [--param k=v]...
 place busy <id>... | --label k=v
 place import FILE [--check]
-place resource add|edit|retire ...          # source ui
+place resource add|edit ...                 # source ui: members as flags, or --json FILE
+place resource retire <id> [--undo]
 place token create|list|revoke ...
 place serve
 place host sync | claim | unclaim | notice [--desktop] | gate | busy [--fail-open] | install | uninstall
 ```
 
-`clap` (derive); times and durations parsed by `jiff` (`18:00`,
-`2026-11-20T09:00`, `3h`, `2d`). On the server without `--server` the
+`clap` (derive); times and durations parsed by `jiff`: `--until` takes
+`18:00` (today in the system zone, tomorrow if that has passed),
+`2026-11-20T09:00` (system zone) or a time with an offset or `Z`; `--for`
+takes digits and `s`, `m`, `h` or `d`. Answers show times in UTC with a
+`Z`. `--holder LOGIN` names whose reservation an administrator acts on (a
+reservation is addressed by resource and holder). `list` hides retired
+resources unless `--retired`; `show` lists the last 10 events unless
+`--history` says how many; `resource add|edit` take the members as flags
+(`--kind`, `--name`, `--label k=v`, `--reserve-group`, `--admin-group`,
+`--capacity`, `--capability NAME=JSON`) or the whole definition with
+`--json FILE`, and `edit` also `--unlabel` and `--remove-capability`. On
+the server without `--server` the
 command line talks to the local socket; with `--server URL` (or `server`
 in the configuration) to the API with a `person` token from its
 `token_file`; on a host with a `[host]` table, `reserve` and `release`
 go through `place host claim` / `unclaim`. Exit codes: 0 done, 1 refused
-(reason on stderr), 2 usage, 3 and 4 for `busy` (8.3).
+or failed (reason on stderr), 2 usage, 3 and 4 for `busy` (8.3). With
+`--format json` the error record goes to standard output.
 
 ## 12. Configuration and files
 
