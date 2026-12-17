@@ -127,8 +127,11 @@
 #                        It also reads files outside ci/package (p-ledge's mac/ and some sources of p-ledge and
 #                        p-reserve, the lists in mac/apps/bundle): a change of those alone runs it in the full set only.
 #   flow-<owner>-<name>  the flow test <name>-test.sh of a hand script, against stand-ins; <owner> is `ci` or the crate.
-#                        Where a file in a hand-test directory (ci/hand-test, crates/*/mac/hand-test) changed, every test
-#                        in that directory's tests/; flow-ci-session also where a hand script of any of them changed.
+#                        Where a file in a hand-test directory (ci/hand-test, crates/*/mac/hand-test) changed, the tests of
+#                        that directory's tests/ that reach the file (ci/sweep/flows.py: a test that names the file, or a
+#                        script that names it, and so on; every test of the directory where none does, which is the case
+#                        for a file nothing names); flow-ci-session also where a hand script of any of them changed.
+#                        The full set runs every flow test.
 #                        They run side by side, three at a time, the three longest first, each under a TMPDIR of its
 #                        own with a short name, which control-run's socket needs; their lines come once all have ended.
 #                        A test that runs beside others matches processes and files by its own directory only, never by
@@ -583,7 +586,7 @@ else
   infra=
   linux_ci=
   sweep_ci=
-  hand_dirs=
+  hand_files=
   hand_script=
   apps=
   pkg_scripts=
@@ -601,8 +604,7 @@ else
       ci/linux/*|ci/package/*) linux_ci=1 ;;
       ci/sweep/*) sweep_ci=1 ;;
       ci/hand-test/*|crates/*/mac/hand-test/*)
-        d=${f%%/hand-test/*}/hand-test
-        case " $hand_dirs " in *" $d "*) ;; *) hand_dirs="$hand_dirs $d" ;; esac
+        hand_files="$hand_files $f"
         case "$f" in */hand-test/tests/*) ;; *) hand_script=1 ;; esac ;;
     esac
     case "$f" in
@@ -708,9 +710,7 @@ else
     [ -z "$pkg_release" ] || release_script_test
     [ -z "$pkg_mac" ] || package_mac_tests
     flows=
-    for d in $hand_dirs; do
-      for t in "$d"/tests/*-test.sh; do [ ! -f "$t" ] || flows="$flows $t"; done
-    done
+    [ -z "$hand_files" ] || flows=$(python3 ci/sweep/flows.py $hand_files) || { echo "flows exit $?"; failed=1; flows=; }
     session=ci/hand-test/tests/session-test.sh
     [ -z "$hand_script" ] || case " $flows " in *" $session "*) ;; *) flows="$flows $session" ;; esac
     flow_tests $flows
