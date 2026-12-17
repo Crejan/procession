@@ -215,6 +215,24 @@ fn since(v: &Value) -> String {
     )
 }
 
+/// The tuning keys of a unit's file as one cell: `cpus=0-3 fifo/10 nice=-5`, `-` where it sets none.
+fn tuning_cell(t: &Value) -> String {
+    let mut words = Vec::new();
+    if t["affinity"].is_string() {
+        words.push(format!("cpus={}", plain(&t["affinity"])));
+    }
+    match (t["policy"].is_string(), t["priority"].is_number()) {
+        (true, true) => words.push(format!("{}/{}", plain(&t["policy"]), plain(&t["priority"]))),
+        (true, false) => words.push(plain(&t["policy"])),
+        (false, true) => words.push(format!("priority={}", plain(&t["priority"]))),
+        (false, false) => {}
+    }
+    if t["nice"].is_number() {
+        words.push(format!("nice={}", plain(&t["nice"])));
+    }
+    if words.is_empty() { "-".into() } else { words.join(" ") }
+}
+
 fn unit_row(u: &Value) -> Vec<String> {
     let state = if u["linked"].as_bool() == Some(true) {
         format!("{} {}", plain(&u["active_state"]), plain(&u["sub_state"]))
@@ -230,6 +248,8 @@ fn unit_row(u: &Value) -> Vec<String> {
         plain(&u["main_pid"]),
         plain(&u["restarts"]),
         since(&u["active_since"]),
+        tuning_cell(&u["tuning"]),
+        plain(&u["debug"]),
     ]
 }
 
@@ -240,7 +260,11 @@ pub fn units(record: &Value) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "workspace: {} ({})", plain(&record["workspace"]), plain(&record["units_dir"]));
     let body: Vec<Vec<String>> = rows(&record["units"]).iter().map(unit_row).collect();
-    table(&mut out, &heads(&["UNIT", "LINK", "STATE", "PID", "RESTARTS", "ACTIVE SINCE"]), &body);
+    table(
+        &mut out,
+        &heads(&["UNIT", "LINK", "STATE", "PID", "RESTARTS", "ACTIVE SINCE", "FILE TUNING", "DEBUG"]),
+        &body,
+    );
     lingering(&mut out, record);
     out
 }
@@ -259,9 +283,82 @@ pub fn unit_done(record: &Value) -> String {
         plain(&record["verb"]),
         plain(&record["unit"]),
         plain(&record["workspace"]),
-        unit_row(state)[1..].join("  ")
+        unit_row(state)[1..6].join("  ")
     );
     out
+}
+
+/// `player tune UNIT`: the file's keys before and after, and a line per thread change done.
+#[must_use]
+pub fn unit_tuned(record: &Value) -> String {
+    let mut out = String::new();
+    let file = &record["file"];
+    let _ = writeln!(
+        out,
+        "{} ({}): file {}: {} -> {}",
+        plain(&record["unit"]),
+        plain(&record["workspace"]),
+        if file["written"].as_bool() == Some(true) { "written" } else { "unchanged" },
+        tuning_cell(&file["before"]),
+        tuning_cell(&file["after"])
+    );
+    if file["written"].as_bool() == Some(true) {
+        let _ = writeln!(
+            out,
+            "  {} ({}); a restart starts the unit as the file says",
+            plain(&file["path"]),
+            if file["reloaded"].as_bool() == Some(true) { "manager reloaded" } else { "manager not reloaded" }
+        );
+    }
+    let _ = writeln!(
+        out,
+        "{}: {} of its threads carried the previous setting",
+        if record["running"].as_bool() == Some(true) { "running" } else { "not running" },
+        plain(&record["threads"])
+    );
+    out.push_str(&done(record));
+    out
+}
+
+/// `player debug UNIT PRESET` and `--clear`.
+#[must_use]
+pub fn unit_debug(record: &Value) -> String {
+    if record["wrapper"].is_null() {
+        let word = if record["removed"].as_bool() == Some(true) { "removed" } else { "there was none" };
+        return format!("debug wrapper: {word}\n");
+    }
+    let mut out = format!(
+        "debug wrapper {} written to {}; it takes effect {}\n",
+        plain(&record["wrapper"]),
+        plain(&record["dropin"]),
+        plain(&record["takes_effect"])
+    );
+    if record["tool_found"].as_bool() != Some(true) {
+        let _ =
+            writeln!(out, "warning: {} is not there; the unit will not start with the wrapper", plain(&record["tool"]));
+    }
+    out
+}
+
+/// `player logs`: a line per entry, with its time and priority.
+#[must_use]
+pub fn logs(record: &Value) -> String {
+    let mut out = String::new();
+    for e in rows(&record["entries"]) {
+        let _ = writeln!(out, "{} {} {}", since(&e["time"]), plain(&e["priority"]), plain(&e["message"]));
+    }
+    out
+}
+
+/// `player linger`.
+#[must_use]
+pub fn linger_done(record: &Value) -> String {
+    format!(
+        "{} (uid {}): lingering is {}\n",
+        plain(&record["login"]),
+        plain(&record["uid"]),
+        if record["lingering"].as_bool() == Some(true) { "on" } else { "off" }
+    )
 }
 
 /// The sum of a row's `per_s`, `-` in a first reading.

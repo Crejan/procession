@@ -124,9 +124,15 @@ enum Command {
     Tune {
         #[command(flatten)]
         view: ViewArgs,
-        /// The thread.
-        #[arg(long)]
-        tid: i32,
+        /// The thread (or give a unit).
+        #[arg(long, conflicts_with = "unit")]
+        tid: Option<i32>,
+        /// A unit of your workspaces, as `name` or `name.service`: its tuning is written into its file in the
+        /// workspace, and the threads of the running unit that still have the file's previous setting get the new one.
+        unit: Option<String>,
+        /// The workspace, where the unit's name is in more than one.
+        #[arg(long, value_name = "NAME", requires = "unit")]
+        ws: Option<String>,
         /// The CPUs it may run on, as a list: 0-3,6.
         #[arg(long)]
         cpus: Option<String>,
@@ -151,6 +157,38 @@ enum Command {
         /// The CPUs, as a list: 0-3,6.
         #[arg(long)]
         cpus: String,
+    },
+    /// Put a debug wrapper in front of a unit's command (strace, ltrace, gdbserver, valgrind, perf-record, heaptrack, or
+    /// one the site configured), or take it away. It is a drop-in in your own systemd user configuration and takes effect
+    /// at the unit's next start; its output is in `$XDG_RUNTIME_DIR/p-layer/`.
+    Debug {
+        #[command(flatten)]
+        unit: UnitVerb,
+        /// The wrapper.
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        preset: Option<String>,
+        /// Take the wrapper away.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// The journal of a unit: its last entries, or with `-f` those that follow, until interrupted.
+    Logs {
+        #[command(flatten)]
+        unit: UnitVerb,
+        /// Keep printing what the journal gets.
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// Turn lingering on for an account, or off with `--off` (an administrator's act): its user units then outlive its
+    /// login sessions.
+    Linger {
+        #[command(flatten)]
+        view: ViewArgs,
+        /// The account's login.
+        login: String,
+        /// Turn it off.
+        #[arg(long)]
+        off: bool,
     },
     /// Your recent changes, the oldest first, each with the id `undo` takes. They do not outlive the daemon.
     Changes(ViewArgs),
@@ -378,7 +416,12 @@ fn serve(path: Option<PathBuf>) -> Result<(), String> {
     let engine = Arc::new(Engine::new(&cfg, person::System, Root::system(), p_roc::usher::CONFIG_PATH));
     let change = cfg.change_access()?.map(|access| server::ChangeSocket { access, engine: Arc::clone(&engine) });
     let sampler = Sampler::new(Root::system(), cfg.sample_interval / 2);
-    let mut state = AppState::new(sampler, cfg.sample_interval).with_changes(engine);
+    let wrappers = cfg
+        .debug_wrapper
+        .iter()
+        .map(|w| p_layer::unitfile::Wrapper { id: w.id.clone(), command: w.command.clone() })
+        .collect();
+    let mut state = AppState::new(sampler, cfg.sample_interval).with_changes(engine).with_debug_wrappers(wrappers);
     // The unit routes run this program as the person; without its path they are not served.
     match std::env::current_exe() {
         Ok(helper) => state = state.with_units(helper),
@@ -589,6 +632,61 @@ fn unit_act(args: UnitVerb, verb: p_layer::units::Verb) -> Result<(), Failure> {
     change(args.view, &format!("/api/units/{ws}/{unit}/{}", verb.as_str()), "", table::unit_done)
 }
 
+/// `tune UNIT`: the unit's file and its running threads.
+fn unit_tune(args: UnitVerb, body: &str) -> Result<(), Failure> {
+    let cfg = load(args.view.config.clone()).map_err(Failure::Failed)?;
+    let unit = unit_file_name(&args.unit);
+    let ws = workspace_of(&cfg, &unit, args.ws.as_deref())?;
+    change(args.view, &format!("/api/units/{ws}/{unit}/tuning"), body, table::unit_tuned)
+}
+
+/// `debug`: a wrapper in front of the unit's command, or none.
+fn unit_debug(args: UnitVerb, preset: Option<String>) -> Result<(), Failure> {
+    let cfg = load(args.view.config.clone()).map_err(Failure::Failed)?;
+    let unit = unit_file_name(&args.unit);
+    let ws = workspace_of(&cfg, &unit, args.ws.as_deref())?;
+    let path = format!("/api/units/{ws}/{unit}/debug");
+    let Some(preset) = preset else {
+        let reply = client::delete_change(&cfg.socket, &path, VIEW_TIMEOUT);
+        return shown_reply(&cfg, args.view.format, &path, reply, table::unit_debug);
+    };
+    change(args.view, &path, &serde_json::json!({ "preset": preset }).to_string(), table::unit_debug)
+}
+
+/// How often `logs -f` asks for what is new.
+const FOLLOW_EVERY: Duration = Duration::from_secs(1);
+
+/// `logs`: a page, and with `follow` the pages after it, by cursor, until the process is ended.
+fn unit_logs(args: UnitVerb, follow: bool) -> Result<(), Failure> {
+    let cfg = load(args.view.config.clone()).map_err(Failure::Failed)?;
+    let unit = unit_file_name(&args.unit);
+    let ws = workspace_of(&cfg, &unit, args.ws.as_deref())?;
+    let path = format!("/api/units/{ws}/{unit}/logs");
+    let mut cursor: Option<String> = None;
+    loop {
+        let route = cursor.as_ref().map_or_else(
+            || path.clone(),
+            |c| format!("{path}?{}", serde_urlencoded::to_string([("cursor", c)]).unwrap_or_default()),
+        );
+        let reply = client::get(&cfg.socket, &route, VIEW_TIMEOUT);
+        let (body, record) = record_of(&cfg, &path, reply)?;
+        match args.view.format {
+            Format::Json => println!("{body}"),
+            Format::Text => print!("{}", table::logs(&record)),
+        }
+        if !follow {
+            return Ok(());
+        }
+        if let Some(next) = record["cursor"].as_str() {
+            cursor = Some(next.to_owned());
+        }
+        // A page that is full has more behind it.
+        if record["entries"].as_array().is_none_or(|e| e.len() < 200) {
+            std::thread::sleep(FOLLOW_EVERY);
+        }
+    }
+}
+
 /// `status`: the units of one workspace or all, or one unit.
 fn status(args: UnitArgs) -> Result<(), Failure> {
     let cfg = load(args.view.config.clone()).map_err(Failure::Failed)?;
@@ -664,9 +762,19 @@ fn main() -> ExitCode {
             exit(view(args, "/api/threads", &query, table::threads))
         }
         Command::Irqs(args) => exit(view(args, "/api/irqs", "", table::irqs)),
-        Command::Tune { view: args, tid, cpus, policy, priority, nice } => {
+        Command::Tune { view: args, tid, unit, ws, cpus, policy, priority, nice } => {
             let body = tuning_body(cpus, policy, priority, nice);
-            exit(change(args, &format!("/api/threads/{tid}/tuning"), &body, table::done))
+            match (tid, unit) {
+                (Some(tid), None) => exit(change(args, &format!("/api/threads/{tid}/tuning"), &body, table::done)),
+                (None, Some(unit)) => exit(unit_tune(UnitVerb { view: args, unit, ws }, &body)),
+                _ => exit(Err(Failure::Refused("name the thread (--tid) or the unit to tune".into()))),
+            }
+        }
+        Command::Debug { unit, preset, clear } => exit(unit_debug(unit, if clear { None } else { preset })),
+        Command::Logs { unit, follow } => exit(unit_logs(unit, follow)),
+        Command::Linger { view: args, login, off } => {
+            let body = serde_json::json!({ "enable": !off }).to_string();
+            exit(change(args, &format!("/api/users/{login}/linger"), &body, table::linger_done))
         }
         Command::Irq { view: args, irq, cpus } => {
             let body = serde_json::json!({ "cpus": cpus }).to_string();

@@ -131,6 +131,42 @@ The read-only daemon of phase 1, and changes to a person's own thread
     `POST /api/units/<ws>/<unit>/{start,stop,restart,enable,disable,force-enable}`.
     One line per act goes to stderr:
     `player: unit login=<l> uid=<u> ws=<w> unit=<n> verb=<v> result=<r>`.
+  - `player tune UNIT [--ws NAME] [--cpus L] [--policy P] [--priority N]
+    [--nice N]`: `POST /api/units/<ws>/<unit>/tuning`. The helper, as you,
+    writes `CPUAffinity=`, `CPUSchedulingPolicy=`, `CPUSchedulingPriority=` and
+    `Nice=` into the workspace's file (the rest of it and its comments are
+    kept; a key it does not have is added at the end of `[Service]`), after
+    the threads of the running unit (its cgroup's, below your own manager)
+    that still carry the file's previous value of a knob have been given the
+    new one, each as one act of the thread tuning with the rules of a thread
+    of your own, and the ids `undo` takes. A refusal of a thread leaves the
+    file as it was. A key the file does not set counts as systemd's default
+    (all online CPUs, `other`, priority 0, nice 0). A unit that does not run
+    has the file only, bound by what your manager accepts at its start; values
+    set by a drop-in are not seen. `status` shows the file's keys.
+  - `player debug UNIT PRESET`, `player debug UNIT --clear`:
+    `POST` and `DELETE /api/units/<ws>/<unit>/debug`. The presets are
+    `strace`, `ltrace`, `gdbserver` (on 127.0.0.1:2345), `valgrind`,
+    `perf-record` and `heaptrack`, and the `[[debug_wrapper]]` entries of the
+    configuration. The wrapper is the drop-in
+    `~/.config/systemd/user/<unit>.d/50-p-layer-debug.conf` (it resets
+    `ExecStart=` and puts the wrapper in front of the unit's one command; a
+    unit with several `ExecStart=`, or with a prefix other than `-` and `:`,
+    is refused); the unit file is not touched. It takes effect at the next
+    start, and its output file is `$XDG_RUNTIME_DIR/p-layer/<unit>.<id>`.
+    A drop-in that `player` did not write is never replaced or removed. The
+    answer says where the wrapper's program is missing.
+  - `player logs UNIT [-f]`: `GET /api/units/<ws>/<unit>/logs?cursor=`, the
+    journal of the unit (`journalctl --user`, run as you), the last 200
+    entries, then, with `-f` or `cursor=`, up to 200 after the cursor of the
+    last page; `-f` asks again every second. A view: it needs neither
+    `user_group` nor S1 A.
+  - `player linger LOGIN [--off]`: `POST /api/users/<login>/linger`
+    `{"enable": true}`, an administrator's act (root, or `admin_group`), made
+    by the daemon itself through logind (`SetUserLinger`) on the system bus,
+    for any account. `ws list` and `status` show whether it is on. One line
+    per act goes to stderr:
+    `player: linger login=<l> uid=<u> target=<t> target_uid=<n> enable=<0|1> result=<r>`.
   - At most two helpers of one uid run at once (`busy`), and a helper that
     takes more than 45 s is killed. Not measured yet.
 
@@ -214,25 +250,26 @@ The read-only daemon of phase 1, and changes to a person's own thread
   the Host page.
 - The admin acts for agents and the pages (the service's acts and
   `POST /act` are for a person's own thread only; the unit acts are not in
-  the service), the tuning of a unit (`player tune UNIT`, `POST
-  /api/units/<ws>/<unit>/tuning`), logs, debug wrappers, enabling lingering
-  (an administrator's act; the views show whether it is on), the change
-  journal (an act's line goes to stderr only), the topics `units/...`,
-  `unit/...`, `logs/...` and `events`, the `unit` filter of threads.
+  the service), the change journal (an act's line goes to stderr only), the
+  topics `units/...`, `unit/...`, `logs/...` and `events`, the `unit` filter
+  of threads, a live tail of logs over the WebSocket (the CLI asks again), a
+  wrapper command of a person's own (only the presets and the configured
+  ones), the removal of a unit's tuning key, and a unit's threads in cgroups
+  below its own (only the unit's own cgroup is read).
 - Every CLI command but `serve`, `check`, `keys`, `service`, the views,
   `tune`, `irq`, `changes`, `undo`, `ws`, `status`, `start`, `stop`,
-  `restart`, `enable` and `disable`; `player tune UNIT`, `debug` and `logs`;
-  `player web`, and the TUI.
+  `restart`, `enable`, `disable`, `debug`, `logs` and `linger`; `player web`,
+  and the TUI.
 - A user manager that is reachable only on its own socket
   (`/run/user/<uid>/systemd/private`): systemd names itself there by a
   name zbus 6.3 refuses, so a host needs the user bus (Debian:
   `dbus-user-session`); without it the unit routes say `user_manager`.
 - A cap of changes per person per minute, and the service's units.
-- Acting as a user is built for the unit helper only (it writes nothing). The
-  daemon needs `CAP_SETUID` and `CAP_SETGID` for it, unless it runs as the
-  person; the admin acts need it to run as root (or with `CAP_SYS_NICE` and
-  write access to `/proc/irq`). The key `[[debug_wrapper]]` is read and checked and
-  has no effect.
+- Acting as a user is built for the unit helper only (it writes the person's
+  own unit files and drop-ins). The daemon needs `CAP_SETUID` and `CAP_SETGID`
+  for it, unless it runs as the person; the admin acts need it to run as root
+  (or with `CAP_SYS_NICE` and write access to `/proc/irq`), and so does
+  lingering (logind refuses anyone else).
 - p-usher's state and p-rover's findings in the host view (phase 5).
 - No test opens a page in a browser.
 

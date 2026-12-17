@@ -230,7 +230,11 @@ From labcommander:
 - Lifecycle: start, stop, restart, enable, disable, daemon-reload. State
   shown: active and sub state, main PID, restarts, start time.
 - A user's units only outlive their session with lingering; the UI shows
-  whether it is on, and an admin can enable it.
+  whether it is on, and an admin can enable it. Built: `player linger <login>
+  [--off]`, an administrator's act that the daemon makes itself through
+  logind (`SetUserLinger`, non-interactive) on the system bus, for any
+  account; it writes in no path a person controls. Refused `not_admin`
+  before logind is asked, and `logind_refused` where logind refuses.
 - **Acting as the user.** Talking to a user manager and writing into a
   workspace happen in a short-lived child that has dropped to the user's
   uid and groups before it connects to `/run/user/<uid>/bus` or opens a
@@ -248,7 +252,10 @@ From labcommander:
   refused `unit_conflict`, and `enable --replace` replaces a link, never a
   file of the person's (`unit_conflict_file`). The user manager is reached
   on its bus only: a host without `/run/user/<uid>/bus` is refused
-  `user_manager`.
+  `user_manager`. The helper also writes, as the person: the tuning keys of
+  a workspace's unit file and the debug drop-in (below), each replaced in one
+  step; the daemon's hardening drop-in leaves `/home` writable for it
+  (`ProtectSystem=full`).
 
 ## Tuning
 
@@ -274,7 +281,17 @@ inside the mask (`effective_affinity_list`) may not be the one before.
   `CPUSchedulingPriority`, `Nice` written into the workspace unit file
   (atomically, the rest of the file and its comments kept), then applied
   live to every thread of the unit's processes that still carries the
-  unit's previous setting, which is what a restart would produce.
+  unit's previous setting, which is what a restart would produce. Built
+  (`player tune <unit>`): the threads come first, each knob of each thread
+  that still carries the file's previous value is one act of the thread
+  tuning by the same rules, and a refusal leaves the file as it was; then the
+  helper, as the person, writes the file, if it still has what was read
+  (`unit_file_moved`), and the manager reloads. A key the file does not set
+  counts as systemd's default (all online CPUs, `other`, 0, 0). A unit that is
+  not running has the file written and nothing else checked: its limits are
+  those of the person's own manager at the next start. Values that only a
+  drop-in sets are not seen, and a key is set, not taken away (but a
+  `CPUSchedulingPriority=` goes where the policy becomes `other`).
 - **Thread (live).** Affinity, policy, priority, nice of a single thread;
   not persistent. The UI marks a thread whose live setting differs from its
   unit file.
@@ -298,6 +315,18 @@ From labcommander: presets `strace`, `ltrace`, `gdbserver`, `valgrind`,
 - Output files go to `$XDG_RUNTIME_DIR/p-layer/<unit>.<tool>`, not `/tmp`.
 - `gdbserver` binds to loopback.
 - A wrapper takes effect on the next start; the UI says so.
+
+Built (`player debug <unit> <preset>`, `--clear`): the presets and the
+configured `[[debug_wrapper]]` ids, as the drop-in above (it also sets
+`RuntimeDirectory=p-layer` and `RuntimeDirectoryPreserve=yes`, so that the
+output directory is there); the preset commands are `strace -f -tt -o {out}
+--`, `ltrace -f -o {out} --`, `gdbserver 127.0.0.1:2345`, `valgrind
+--log-file={out}`, `perf record -g -o {out}`, `heaptrack -o {out}`, each as
+`/usr/bin/<tool>`. A unit with no `ExecStart=`, several, or a prefix other
+than `-` and `:` is refused (`exec_start`), and a drop-in of that name that
+`player` did not write is neither replaced nor removed
+(`debug_dropin_foreign`). A command of the person's own is not built: the
+site's own commands are the `debug_wrapper` entries.
 
 ## Monitoring
 
@@ -380,7 +409,8 @@ GET  /api/host | /api/threads | /api/irqs | /api/kernel
 GET  /api/workspaces | /api/units/<ws> | /api/units/<ws>/<unit>/logs?cursor=
 POST /api/units/<ws>/<unit>/{start,stop,restart,enable,disable,force-enable}
 POST /api/units/<ws>/<unit>/tuning        { affinity?, policy?, priority?, nice? }
-POST /api/units/<ws>/<unit>/debug         { preset | command } / DELETE
+POST /api/units/<ws>/<unit>/debug         { preset } / DELETE
+POST /api/users/<login>/linger            { enable }
 POST /api/threads/<tid>/tuning            { affinity?, policy?, priority?, nice? }
 POST /api/irqs/<n>/affinity               { cpus }
 GET  /api/changes
@@ -447,8 +477,12 @@ Both run on the host, as the user, and can do everything the pages can.
     <name>` where a unit's name is in more than one workspace, on
     `GET /api/workspaces`, `GET /api/units/<ws>` and `POST
     /api/units/<ws>/<unit>/{start,stop,restart,enable,disable,force-enable}`;
-    the acts are behind S1 A and `user_group` (or an administrator). Not
-    built: `tune <unit>`, `debug`, `logs`.
+    the acts are behind S1 A and `user_group` (or an administrator). Also
+    built: `tune <unit>` (with `--ws`), `debug <unit> <preset>` and
+    `debug <unit> --clear`, `logs <unit> [-f]` (a view: the pages of the
+    route, asked again every second for `-f`) and `linger <login> [--off]`
+    (an administrator's act; not in the list above, for lingering belongs to
+    an account, not to a unit).
   - The browser: `web [--port <n>]` reads a delegation from standard
     input, prints `http://localhost:<port>/#<secret>` (port 8080 unless
     given) and serves until it is ended (see Agents and browser
@@ -468,8 +502,8 @@ admin_group = "wheel"                # root and its members are administrators
 sample_interval = "1s"               # at least 100ms
 
 [[debug_wrapper]]                    # in addition to the presets
-id = "ltrace-net"
-command = "/usr/bin/ltrace -e socket+connect -o {out}"
+id = "ltrace-net"                    # letters, digits, _ and -, not a preset's
+command = "/usr/bin/ltrace -e socket+connect -o {out}"   # absolute path, one line, no %
 ```
 
 `user_group` names the group whose members may have changes made (see
@@ -489,7 +523,7 @@ drop-in fits the daemon, drops none of the capabilities named below and
 hides no process. It carries no `RestrictRealtime`, which would refuse a
 realtime policy on a person's own thread. One of its lines goes when IRQ
 tuning is built: `ProtectKernelTunables` (it made `/proc/irq` read-only; it is
-gone from the drop-in); another, `ProtectHome`, went with workspaces (the unit helper reads the person's home). It needs `CAP_SYS_NICE`
+gone from the drop-in); another, `ProtectHome`, went with workspaces (the unit helper reads the person's home), and `ProtectSystem=strict` became `full` (the helper writes the person's unit files and drop-ins under `/home`). It needs `CAP_SYS_NICE`
 (other users' threads), write access to `/proc/irq/*` (root-owned files) and
 `CAP_SETUID`/`CAP_SETGID` (acting as a user); in practice root. Without
 them it serves read-only and says which capability is missing.
@@ -537,7 +571,7 @@ re-prioritise any process.
    stderr lines.
 3. Workspaces and lifecycle, logs, debug wrappers, in the CLI. Built:
    workspaces, `status`, and `start`, `stop`, `restart`, `enable`,
-   `disable`; not built: the tuning of a unit, logs, debug wrappers.
+   `disable`, the tuning of a unit, debug wrappers, logs and lingering.
 4. The service `player` and `player web`:
    - `player service` with the views, for agents. Built.
    - A person's own thread (affinity, nice, policy), for agents. Built.

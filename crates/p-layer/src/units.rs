@@ -13,11 +13,22 @@
 //! GET  /api/workspaces
 //! GET  /api/units/<ws>
 //! POST /api/units/<ws>/<unit>/{start,stop,restart,enable,disable,force-enable}
+//! POST /api/units/<ws>/<unit>/tuning    { "affinity"?, "policy"?, "priority"?, "nice"? }
+//! POST /api/units/<ws>/<unit>/debug     { "preset": "strace" }      DELETE: takes the wrapper away
+//! GET  /api/units/<ws>/<unit>/logs?cursor=
+//! POST /api/users/<login>/linger        { "enable": true }          an administrator's act
 //! ```
 //!
 //! The acts are changes: S1 A applies as for `crate::changes` (a connection that passed a file descriptor with its
 //! first message, no `Origin`), and the caller must be a member of `user_group` or an administrator. The person is the
-//! caller, and only the caller's own workspaces are served. The views need neither.
+//! caller, and only the caller's own workspaces are served. The views (and the logs) need neither.
+//!
+//! A unit's tuning is written into its workspace file by the helper, as the person; the threads of the unit's cgroup
+//! that still carry the file's previous setting get the new one through the engine, one act per thread and knob, by
+//! the rules of a thread's own tuning (`crate::changes`). The acts come first: a refusal leaves the file as it was.
+//! A debug wrapper is a drop-in in the person's own `~/.config/systemd/user/`, which takes effect at the next start.
+//! Lingering is logind's (`SetUserLinger`), asked by the daemon itself on the system bus: it writes in no path a person
+//! controls.
 //!
 //! A unit is linked into the user's manager (`LinkUnitFiles`) by `start`, `restart` and `enable`, so the workspace
 //! stays the source. Its record says `link`: `enabled`, `disabled` (also: not linked at all), or `conflict` (a file of
@@ -43,15 +54,18 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt;
 use p_ermit::spawn::StdioOnly;
+use p_roc::{CpuSet, Policy, Root, task};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zbus::proxy::CacheProperties;
 use zbus::{Connection, OwnedObjectPath, connection, proxy};
 
 use crate::authz::Refusal;
+use crate::changes;
 use crate::engine::{self, Engine};
 use crate::person;
 use crate::server::{AppState, Caller, Passed, json, refusal};
+use crate::unitfile::{self, Tuning as FileTuning, Wrapper};
 use crate::view::SCHEMA_VERSION;
 use crate::workspaces::{self, Home, Problem, Workspace};
 
@@ -110,6 +124,14 @@ pub enum Request {
     Units { ws: String },
     /// A verb on one unit of a workspace.
     Act { ws: String, unit: String, verb: Verb },
+    /// The tuning keys the unit's file sets, and the cgroup the unit runs in, if it runs.
+    TuneRead { ws: String, unit: String },
+    /// Sets the keys of the unit's file in which `to` differs from `from`, if the file still has `from`.
+    TuneWrite { ws: String, unit: String, from: FileTuning, to: FileTuning },
+    /// Puts `wrapper` in front of the unit's command (a drop-in), or, without one, takes the wrapper away.
+    Debug { ws: String, unit: String, wrapper: Option<Wrapper> },
+    /// The unit's journal after `cursor`, or its last entries.
+    Logs { ws: String, unit: String, cursor: Option<String> },
 }
 
 /// What the helper answers: a record, or the problem.
@@ -170,6 +192,17 @@ trait SystemdService {
     fn main_pid(&self) -> zbus::Result<u32>;
     #[zbus(property, name = "NRestarts")]
     fn n_restarts(&self) -> zbus::Result<u32>;
+    #[zbus(property)]
+    fn control_group(&self) -> zbus::Result<String>;
+}
+
+#[proxy(
+    interface = "org.freedesktop.login1.Manager",
+    default_service = "org.freedesktop.login1",
+    default_path = "/org/freedesktop/login1"
+)]
+trait Login {
+    fn set_user_linger(&self, uid: u32, enable: bool, interactive: bool) -> zbus::Result<()>;
 }
 
 fn manager_said(e: &zbus::Error) -> Problem {
@@ -255,6 +288,13 @@ impl Session<'_> {
     async fn record(&self, name: &str, file: &Path) -> Result<Value, Problem> {
         let linked = self.linked(name, file).await?;
         let mut record = json!({ "name": name, "file": file.display().to_string() });
+        // What the file says, and the wrapper a drop-in of ours puts in front: not the live threads' values.
+        record["tuning"] =
+            read_file(file).ok().and_then(|t| unitfile::read_tuning(&t).ok()).map_or(Value::Null, |t| json!(t));
+        record["debug"] = std::fs::read_to_string(drop_in_path(&self.home, name))
+            .ok()
+            .and_then(|t| unitfile::wrapper_of(&t))
+            .map_or(Value::Null, Value::from);
         if linked.state == Link::Conflict {
             record["link"] = "conflict".into();
             record["linked"] = false.into();
@@ -283,6 +323,18 @@ impl Session<'_> {
         record["main_pid"] = service.main_pid().await.ok().filter(|p| *p != 0).map_or(Value::Null, Value::from);
         record["restarts"] = service.n_restarts().await.ok().map_or(Value::Null, Value::from);
         Ok(record)
+    }
+
+    /// The cgroup the unit's processes are in, `None` where it has none (it does not run) or the manager says nothing.
+    async fn cgroup(&self, name: &str) -> Option<String> {
+        let (_, path) = self.unit(name).await.ok()?;
+        let service = SystemdServiceProxy::builder(&self.connection)
+            .path(path)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await
+            .ok()?;
+        service.control_group().await.ok().filter(|c| !c.is_empty())
     }
 
     /// Links the workspace's file into the manager where it is not, and reloads the manager. `replace` lets it take
@@ -378,6 +430,62 @@ fn lingering(login: &str) -> bool {
     std::path::Path::new("/var/lib/systemd/linger").join(login).exists()
 }
 
+/// The most bytes of a unit file the helper reads.
+const MAX_FILE_BYTES: u64 = 1 << 20;
+
+fn read_file(file: &Path) -> Result<String, Problem> {
+    let failed = |e: std::io::Error| Problem::new("unit_file", format!("{}: {}", file.display(), e.kind()));
+    let mut text = String::new();
+    std::fs::File::open(file).map_err(failed)?.take(MAX_FILE_BYTES + 1).read_to_string(&mut text).map_err(failed)?;
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(Problem::new("unit_file", format!("{} is larger than {MAX_FILE_BYTES} bytes", file.display())));
+    }
+    Ok(text)
+}
+
+/// `path` replaced by `text` in one step: a temporary file beside it with `like`'s mode, then a rename.
+fn replace_file(path: &Path, text: &str, like: Option<&std::fs::Metadata>) -> Result<(), Problem> {
+    let failed = |e: std::io::Error| Problem::new("unit_file", format!("{}: {}", path.display(), e.kind()));
+    let dir = path.parent().ok_or_else(|| Problem::new("unit_file", "the file has no directory"))?;
+    let name = path.file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("unit");
+    let temporary = dir.join(format!(".{name}.p-layer.{}.tmp", std::process::id()));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        if let Some(like) = like {
+            file.set_permissions(like.permissions())?;
+        }
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(failed(e));
+    }
+    Ok(())
+}
+
+/// Where the debug drop-in of `unit` is: the person's own user configuration.
+fn drop_in_path(home: &Home, unit: &str) -> PathBuf {
+    home.dir.join(".config/systemd/user").join(format!("{unit}.d")).join(DROP_IN)
+}
+
+/// The drop-in's file name. The `50-` puts it after a unit's own drop-ins, so that its `ExecStart=` is the last.
+const DROP_IN: &str = "50-p-layer-debug.conf";
+
+/// The workspace, the unit's name and its file, for a request about one unit.
+fn unit_in(all: &[Workspace], host: &str, ws: &str, unit: &str) -> Result<(Workspace, String, PathBuf), Problem> {
+    let workspace = workspace_of(all, ws)?;
+    let dir = workspaces::units_dir(workspace, host);
+    let (name, file) = workspaces::unit_files(&dir)?.into_iter().find(|(n, _)| n == unit).ok_or_else(|| {
+        Problem::new(
+            "no_such_unit",
+            format!("{} has no unit {}", workspace.name, p_ermit::text::escape_clipped(unit, 64).text),
+        )
+    })?;
+    Ok((workspace.clone(), name, file))
+}
+
 fn workspace_of<'a>(all: &'a [Workspace], ws: &str) -> Result<&'a Workspace, Problem> {
     all.iter().find(|w| w.name == ws).ok_or_else(|| {
         Problem::new(
@@ -424,15 +532,7 @@ async fn handle(request: Request, home: Home, runtime: PathBuf) -> Result<Value,
             )
         }
         Request::Act { ws, unit, verb } => {
-            let workspace = workspace_of(&all, &ws)?;
-            let dir = workspaces::units_dir(workspace, &host);
-            let files = workspaces::unit_files(&dir)?;
-            let (name, file) = files.into_iter().find(|(n, _)| *n == unit).ok_or_else(|| {
-                Problem::new(
-                    "no_such_unit",
-                    format!("{} has no unit {}", workspace.name, p_ermit::text::escape_clipped(&unit, 64).text),
-                )
-            })?;
+            let (workspace, name, file) = unit_in(&all, &host, &ws, &unit)?;
             let session = session(&runtime, home).await?;
             let mut links = Vec::new();
             match verb {
@@ -474,7 +574,143 @@ async fn handle(request: Request, home: Home, runtime: PathBuf) -> Result<Value,
             Ok(json!({ "schema_version": SCHEMA_VERSION, "result": "done", "workspace": workspace.name, "unit": name,
                        "verb": verb.as_str(), "links": links, "state": state }))
         }
+        Request::TuneRead { ws, unit } => {
+            let (_, name, file) = unit_in(&all, &host, &ws, &unit)?;
+            let text = read_file(&file)?;
+            let tuning = unitfile::read_tuning(&text).map_err(|why| Problem::new("unit_file_value", why))?;
+            // Without a manager the unit is not running: the file is all there is to read.
+            let cgroup = match session(&runtime, home).await {
+                Ok(session) => session.cgroup(&name).await,
+                Err(_) => None,
+            };
+            Ok(json!({ "file": tuning, "path": file.display().to_string(), "cgroup": cgroup }))
+        }
+        Request::TuneWrite { ws, unit, from, to } => {
+            let (_, name, file) = unit_in(&all, &host, &ws, &unit)?;
+            let target = std::fs::canonicalize(&file)
+                .map_err(|e| Problem::new("unit_file", format!("{}: {}", file.display(), e.kind())))?;
+            let text = read_file(&target)?;
+            let now = unitfile::read_tuning(&text).map_err(|why| Problem::new("unit_file_value", why))?;
+            if now != from {
+                return Err(Problem::new(
+                    "unit_file_moved",
+                    format!("{name} changed since it was read; nothing was written"),
+                ));
+            }
+            let written = unitfile::write_tuning(&text, &from, &to).map_err(|why| Problem::new("unit_file", why))?;
+            let meta = std::fs::metadata(&target).ok();
+            replace_file(&target, &written, meta.as_ref())?;
+            let reloaded = reload(&runtime, home, &name, &file).await;
+            Ok(json!({ "file": to, "path": target.display().to_string(), "reloaded": reloaded }))
+        }
+        Request::Debug { ws, unit, wrapper } => {
+            let (_, name, file) = unit_in(&all, &host, &ws, &unit)?;
+            let path = drop_in_path(&home, &name);
+            let ours = std::fs::read_to_string(&path).ok();
+            if ours.as_ref().is_some_and(|t| unitfile::wrapper_of(t).is_none()) {
+                return Err(Problem::new(
+                    "debug_dropin_foreign",
+                    format!("{} is not one `player debug` wrote; it is not replaced or removed", path.display()),
+                ));
+            }
+            let Some(wrapper) = wrapper else {
+                let removed = ours.is_some() && std::fs::remove_file(&path).is_ok();
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+                let reloaded = removed && reload(&runtime, home, &name, &file).await;
+                return Ok(json!({ "wrapper": null, "removed": removed, "reloaded": reloaded }));
+            };
+            let (prefix, command) =
+                unitfile::exec_start(&read_file(&file)?).map_err(|why| Problem::new("exec_start", why))?;
+            let tool = unitfile::tool_of(&wrapper.command).to_owned();
+            let found = Path::new(&tool).is_file();
+            let dir = path.parent().ok_or_else(|| Problem::new("unit_file", "no directory"))?;
+            std::fs::create_dir_all(dir)
+                .map_err(|e| Problem::new("unit_file", format!("{}: {}", dir.display(), e.kind())))?;
+            replace_file(&path, &unitfile::drop_in(&name, &wrapper, &prefix, &command), None)?;
+            let reloaded = reload(&runtime, home, &name, &file).await;
+            Ok(json!({ "wrapper": wrapper.id, "dropin": path.display().to_string(), "tool": tool,
+                       "tool_found": found, "reloaded": reloaded, "takes_effect": "at the next start" }))
+        }
+        Request::Logs { ws, unit, cursor } => {
+            let (_, name, _) = unit_in(&all, &host, &ws, &unit)?;
+            journal_of(&name, cursor.as_deref())
+        }
     }
+}
+
+/// Asks the manager to read its units again, where it can be reached; whether it did.
+async fn reload(runtime: &Path, home: Home, name: &str, file: &Path) -> bool {
+    let Ok(session) = session(runtime, home).await else { return false };
+    let linked = matches!(session.linked(name, file).await, Ok(Linked { state: Link::Ours, .. }));
+    linked && session.manager.reload().await.is_ok()
+}
+
+/// The most entries of one page of a journal; the first page is the last of these.
+const LOG_PAGE: usize = 200;
+
+/// The journal of a user unit, by `journalctl` run as the person: after `cursor`, or the last [`LOG_PAGE`] entries.
+fn journal_of(name: &str, cursor: Option<&str>) -> Result<Value, Problem> {
+    let mut command = Command::new("/usr/bin/journalctl");
+    command
+        .args(["--user", "--no-pager", "--quiet", "--output=json", "--unit", name])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    match cursor {
+        Some(cursor) => command.arg(format!("--after-cursor={cursor}")),
+        None => command.arg(format!("--lines={LOG_PAGE}")),
+    };
+    let mut child =
+        command.spawn().map_err(|e| Problem::new("journal", format!("cannot run journalctl: {}", e.kind())))?;
+    let mut out = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        // A page is bounded in bytes too: an entry can be large.
+        let _ = stdout.take(MAX_ANSWER_BYTES / 2).read_to_end(&mut out);
+    }
+    let mut why = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(1024).read_to_end(&mut why);
+    }
+    let _ = child.kill();
+    let status = child.wait().ok();
+    let why = String::from_utf8_lossy(&why);
+    if why.contains("No journal files were opened") || why.contains("insufficient permissions") {
+        return Err(Problem::new(
+            "journal_unreadable",
+            "the journal is not readable for you: join the group systemd-journal, or keep the journal persistent",
+        ));
+    }
+    let mut entries = Vec::new();
+    let mut last = cursor.map(str::to_owned);
+    for line in String::from_utf8_lossy(&out).lines().take(LOG_PAGE) {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        let message = match &entry["MESSAGE"] {
+            Value::String(s) => s.clone(),
+            Value::Array(bytes) => {
+                String::from_utf8_lossy(&bytes.iter().filter_map(|b| b.as_u64().map(|b| b as u8)).collect::<Vec<u8>>())
+                    .into_owned()
+            }
+            _ => String::new(),
+        };
+        let micros: Option<u64> = entry["__REALTIME_TIMESTAMP"].as_str().and_then(|t| t.parse().ok());
+        let priority: Option<u8> = entry["PRIORITY"].as_str().and_then(|p| p.parse().ok());
+        if let Some(c) = entry["__CURSOR"].as_str() {
+            last = Some(c.to_owned());
+        }
+        entries.push(json!({
+            "time": micros.map(|m| m / 1_000_000), "priority": priority,
+            "pid": entry["_PID"].as_str().and_then(|p| p.parse::<u32>().ok()),
+            "message": p_ermit::text::escape_clipped(&message, 4000).text,
+        }));
+    }
+    if status.is_some_and(|s| !s.success()) && entries.is_empty() && !why.trim().is_empty() {
+        return Err(Problem::new("journal", p_ermit::text::escape_clipped(why.trim(), 300).text));
+    }
+    Ok(json!({ "schema_version": SCHEMA_VERSION, "unit": name, "entries": entries, "cursor": last }))
 }
 
 /// Whether the manager has the unit under this name, in the workspace's file or as it was when its link was taken
@@ -599,6 +835,10 @@ pub(crate) enum Route {
     Workspaces,
     Units(String),
     Act { ws: String, unit: String, verb: Verb },
+    Tuning { ws: String, unit: String },
+    Debug { ws: String, unit: String },
+    Logs { ws: String, unit: String },
+    Linger(String),
 }
 
 /// The route `path` names, if it is one of these. Other paths below `/api/units/` are not built.
@@ -606,12 +846,22 @@ pub(crate) fn route(path: &str) -> Option<Route> {
     if path == "/api/workspaces" {
         return Some(Route::Workspaces);
     }
+    if let Some(rest) = path.strip_prefix("/api/users/") {
+        let login = rest.strip_suffix("/linger")?;
+        return workspaces::valid_name(login).then(|| Route::Linger(login.to_owned()));
+    }
     let rest = path.strip_prefix("/api/units/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [ws] if workspaces::valid_name(ws) => Some(Route::Units((*ws).to_owned())),
-        [ws, unit, verb] if workspaces::valid_name(ws) && workspaces::valid_unit(unit) => {
-            Some(Route::Act { ws: (*ws).to_owned(), unit: (*unit).to_owned(), verb: Verb::parse(verb)? })
+        [ws, unit, what] if workspaces::valid_name(ws) && workspaces::valid_unit(unit) => {
+            let (ws, unit) = ((*ws).to_owned(), (*unit).to_owned());
+            match *what {
+                "tuning" => Some(Route::Tuning { ws, unit }),
+                "debug" => Some(Route::Debug { ws, unit }),
+                "logs" => Some(Route::Logs { ws, unit }),
+                verb => Some(Route::Act { ws, unit, verb: Verb::parse(verb)? }),
+            }
         }
         _ => None,
     }
@@ -712,12 +962,28 @@ fn spawn(helper: &Path, home: &Home, request: &Request) -> Result<Answer, String
 }
 
 fn problem_status(check: &str) -> StatusCode {
-    if check == "user_manager" { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::UNPROCESSABLE_ENTITY }
+    if matches!(check, "user_manager" | "logind") {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    }
 }
 
 fn refused(r: Refusal) -> Response {
     let reply = crate::act::refused(r, "refused before acting; nothing changed");
     json(reply.status, reply.body)
+}
+
+fn bad(why: &str) -> Response {
+    refusal(StatusCode::BAD_REQUEST, "malformed", why)
+}
+
+/// The response for a problem the helper (or this module) names, and the journal's word for it.
+fn problem(check: &str, message: &str) -> (Response, String) {
+    let ok_check = check.len() <= 32 && check.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    let check = if ok_check { check } else { "failed" };
+    let message = p_ermit::text::escape_clipped(message, 600).text;
+    (refusal(problem_status(check), check, &message), format!("refused:{check}"))
 }
 
 /// The route served, or the answer that refuses it.
@@ -728,9 +994,13 @@ pub(crate) async fn serve(state: Arc<AppState>, route: Route, req: HttpRequest) 
     let (Some(engine), Some(units)) = (state.changes.clone(), state.units.clone()) else {
         return refusal(StatusCode::NOT_FOUND, "path", "no such path, or not built");
     };
-    let acts = matches!(route, Route::Act { .. });
-    let wanted = if acts { Method::POST } else { Method::GET };
-    if req.method() != wanted {
+    let acts = matches!(route, Route::Act { .. } | Route::Tuning { .. } | Route::Debug { .. } | Route::Linger(_));
+    let allowed: &[Method] = match route {
+        Route::Debug { .. } => &[Method::POST, Method::DELETE],
+        _ if acts => &[Method::POST],
+        _ => &[Method::GET],
+    };
+    if !allowed.contains(req.method()) {
         return refusal(StatusCode::METHOD_NOT_ALLOWED, "method", "wrong method for this route");
     }
     if acts {
@@ -745,10 +1015,30 @@ pub(crate) async fn serve(state: Arc<AppState>, route: Route, req: HttpRequest) 
             );
         }
     }
+    let query = req.uri().query().unwrap_or_default().to_owned();
+    let deleting = req.method() == Method::DELETE;
     let request = match &route {
         Route::Workspaces => Request::Workspaces,
         Route::Units(ws) => Request::Units { ws: ws.clone() },
         Route::Act { ws, unit, verb } => Request::Act { ws: ws.clone(), unit: unit.clone(), verb: *verb },
+        Route::Logs { ws, unit } => {
+            let cursor = match cursor_of(&query) {
+                Ok(cursor) => cursor,
+                Err(why) => return bad(why),
+            };
+            Request::Logs { ws: ws.clone(), unit: unit.clone(), cursor }
+        }
+        Route::Tuning { .. } | Route::Debug { .. } | Route::Linger(_) => {
+            let body = if deleting {
+                axum::body::Bytes::new()
+            } else {
+                match changes::json_body(req).await {
+                    Ok(body) => body,
+                    Err(response) => return *response,
+                }
+            };
+            return made_with_body(engine, units, state.debug_wrappers.clone(), uid, route, deleting, &body).await;
+        }
     };
     let done = tokio::task::spawn_blocking(move || make(&engine, &units, uid, &request)).await;
     done.unwrap_or_else(|_| {
@@ -757,15 +1047,141 @@ pub(crate) async fn serve(state: Arc<AppState>, route: Route, req: HttpRequest) 
     })
 }
 
+/// The cursor of a logs query, if it has one: what journalctl gives, which is letters, digits, `=`, `;`, `_` and `-`.
+fn cursor_of(query: &str) -> Result<Option<String>, &'static str> {
+    let pairs: Vec<(String, String)> =
+        serde_urlencoded::from_str(query).map_err(|_| "the query is not key=value pairs")?;
+    let mut cursor = None;
+    for (key, value) in pairs {
+        if key != "cursor" || cursor.is_some() {
+            return Err("only one cursor is a parameter of logs");
+        }
+        let fit = !value.is_empty()
+            && value.len() <= 256
+            && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"=;_-".contains(&b));
+        if !fit {
+            return Err("the cursor is what a logs page gave");
+        }
+        cursor = Some(value);
+    }
+    Ok(cursor)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DebugBody {
+    preset: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LingerBody {
+    enable: bool,
+}
+
+/// The routes with a body, or a DELETE: the tuning, the debug wrapper and lingering.
+async fn made_with_body(
+    engine: Arc<Engine<person::System>>,
+    units: Arc<Units>,
+    wrappers: Vec<Wrapper>,
+    uid: u32,
+    route: Route,
+    deleting: bool,
+    body: &[u8],
+) -> Response {
+    match route {
+        Route::Tuning { ws, unit } => {
+            let Ok(ask) = serde_json::from_slice::<changes::Tuning>(body) else {
+                return bad("the body is not a tuning: affinity, policy, priority and nice only");
+            };
+            let done = tokio::task::spawn_blocking(move || tune_unit(&engine, &units, uid, &ws, &unit, &ask)).await;
+            done.unwrap_or_else(|_| {
+                let reply = crate::act::failed();
+                json(reply.status, reply.body)
+            })
+        }
+        Route::Debug { ws, unit } => {
+            let wrapper = if deleting {
+                None
+            } else {
+                let Ok(ask) = serde_json::from_slice::<DebugBody>(body) else {
+                    return bad("the body is not a wrapper: preset only");
+                };
+                match wrapper_named(&wrappers, &ask.preset) {
+                    Some(w) => Some(w),
+                    None => {
+                        let known: Vec<String> = unitfile::PRESETS
+                            .iter()
+                            .map(|(id, _)| (*id).to_owned())
+                            .chain(wrappers.iter().map(|w| w.id.clone()))
+                            .collect();
+                        return refusal(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "wrapper_unknown",
+                            &format!("no such wrapper; there are {}", known.join(", ")),
+                        );
+                    }
+                }
+            };
+            let request = Request::Debug { ws, unit, wrapper };
+            let done = tokio::task::spawn_blocking(move || make(&engine, &units, uid, &request)).await;
+            done.unwrap_or_else(|_| {
+                let reply = crate::act::failed();
+                json(reply.status, reply.body)
+            })
+        }
+        Route::Linger(login) => {
+            let Ok(ask) = serde_json::from_slice::<LingerBody>(body) else {
+                return bad("the body is not a lingering: enable only");
+            };
+            linger(&engine, uid, &login, ask.enable).await
+        }
+        _ => unreachable!("routes without a body are served by serve"),
+    }
+}
+
+/// The wrapper `id` names: one of the site's `debug_wrapper` entries, else a preset.
+fn wrapper_named(site: &[Wrapper], id: &str) -> Option<Wrapper> {
+    site.iter().find(|w| w.id == id).cloned().or_else(|| {
+        unitfile::PRESETS
+            .iter()
+            .find(|(preset, _)| *preset == id)
+            .map(|(preset, command)| Wrapper { id: (*preset).to_owned(), command: (*command).to_owned() })
+    })
+}
+
+/// What the helper answered to `request` for `home`: its record, or the response and the journal's word for it.
+fn ask(units: &Units, home: &Home, request: &Request) -> Result<Value, Box<(Response, String)>> {
+    match spawn(&units.helper, home, request) {
+        Ok(Answer::Ok(record)) => Ok(record),
+        Ok(Answer::Problem { check, message }) => Err(Box::new(problem(&check, &message))),
+        Err(cause) => {
+            let reply = crate::act::failed();
+            let cause = p_ermit::text::escape_clipped(&cause, 200).text;
+            eprintln!("player: unit helper: login={} uid={}: {cause}", engine::field(&home.login), home.uid);
+            Err(Box::new((json(reply.status, reply.body), format!("failed:{}", engine::field(&cause)))))
+        }
+    }
+}
+
+/// The account of `uid` as the engine names it, for the helper.
+fn home_for(uid: u32, login: &str) -> Result<Home, String> {
+    workspaces::home_of(uid)
+        .map_err(|p| p.message)
+        .and_then(|home| if home.login == login { Ok(home) } else { Err("the account's name changed".to_owned()) })
+}
+
 /// The request made as `uid`, and the journal line for an act.
 fn make(engine: &Engine<person::System>, units: &Arc<Units>, uid: u32, request: &Request) -> Response {
     let login = match engine.login_of(uid) {
         Ok(login) => login,
         Err(r) => return refused(r),
     };
-    let act = matches!(request, Request::Act { .. });
-    if act && let Err(r) = engine.may_manage_units(uid) {
-        journal(&login, uid, request, &format!("refused:{}", r.as_str()));
+    let act = act_of(request);
+    if let Some((ws, unit, verb)) = &act
+        && let Err(r) = engine.may_manage_units(uid)
+    {
+        journal(&login, uid, ws, unit, verb, &format!("refused:{}", r.as_str()));
         return refused(r);
     }
     let Some(_held) = units.take(uid) else {
@@ -775,40 +1191,368 @@ fn make(engine: &Engine<person::System>, units: &Arc<Units>, uid: u32, request: 
             "this account has requests of this kind running already",
         );
     };
-    let outcome = workspaces::home_of(uid)
-        .map_err(|p| p.message)
-        .and_then(|home| if home.login == login { Ok(home) } else { Err("the account's name changed".to_owned()) })
-        .and_then(|home| spawn(&units.helper, &home, request));
-    let (response, result) = match outcome {
-        Ok(Answer::Ok(record)) => (json(StatusCode::OK, record.to_string()), "done".to_owned()),
-        Ok(Answer::Problem { check, message }) => {
-            let ok_check = check.len() <= 32 && check.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-            let check = if ok_check { check } else { "failed".to_owned() };
-            let message = p_ermit::text::escape_clipped(&message, 600).text;
-            (refusal(problem_status(&check), &check, &message), format!("refused:{check}"))
-        }
-        Err(cause) => {
+    let outcome = match home_for(uid, &login) {
+        Ok(home) => ask(units, &home, request),
+        Err(why) => {
             let reply = crate::act::failed();
-            let cause = p_ermit::text::escape_clipped(&cause, 200).text;
-            eprintln!("player: unit helper: login={} uid={uid}: {cause}", engine::field(&login));
-            (json(reply.status, reply.body), format!("failed:{}", engine::field(&cause)))
+            eprintln!("player: unit helper: login={} uid={uid}: {}", engine::field(&login), engine::field(&why));
+            Err(Box::new((json(reply.status, reply.body), format!("failed:{}", engine::field(&why)))))
         }
     };
-    if act {
-        journal(&login, uid, request, &result);
+    let (response, result) = match outcome {
+        Ok(record) => (json(StatusCode::OK, record.to_string()), "done".to_owned()),
+        Err(pair) => *pair,
+    };
+    if let Some((ws, unit, verb)) = &act {
+        journal(&login, uid, ws, unit, verb, &result);
     }
     response
 }
 
-fn journal(login: &str, uid: u32, request: &Request, result: &str) {
-    if let Request::Act { ws, unit, verb } = request {
-        eprintln!(
-            "player: unit login={} uid={uid} ws={} unit={} verb={} result={}",
-            engine::field(login),
-            engine::field(ws),
-            engine::field(unit),
-            verb.as_str(),
-            result
-        );
+/// The workspace, the unit and the word of the journal line, for a request that changes something.
+fn act_of(request: &Request) -> Option<(String, String, String)> {
+    match request {
+        Request::Act { ws, unit, verb } => Some((ws.clone(), unit.clone(), verb.as_str().to_owned())),
+        Request::Debug { ws, unit, wrapper } => {
+            let verb = wrapper.as_ref().map_or_else(|| "debug-clear".to_owned(), |w| format!("debug-{}", w.id));
+            Some((ws.clone(), unit.clone(), verb))
+        }
+        _ => None,
     }
+}
+
+fn journal(login: &str, uid: u32, ws: &str, unit: &str, verb: &str, result: &str) {
+    eprintln!(
+        "player: unit login={} uid={uid} ws={} unit={} verb={} result={}",
+        engine::field(login),
+        engine::field(ws),
+        engine::field(unit),
+        engine::field(verb),
+        result
+    );
+}
+
+// The tuning of a unit.
+
+/// The values a unit's tuning keys come to, as the kernel has them: what a thread carries, or is given.
+struct Effective {
+    cpus: CpuSet,
+    policy: Policy,
+    priority: u8,
+    nice: i32,
+}
+
+/// A systemd CPU list (`0-3 6`, `0,1`) as a set.
+fn systemd_cpus(list: &str) -> Option<CpuSet> {
+    let joined: Vec<&str> = list.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()).collect();
+    CpuSet::parse_list(&joined.join(",")).ok().filter(|s| !s.is_empty())
+}
+
+/// What the file's keys come to: a key it does not set is systemd's default (all online CPUs, `other`, 0, 0).
+fn effective(file: &FileTuning, online: &CpuSet) -> Result<Effective, String> {
+    let cpus = match &file.affinity {
+        Some(list) => systemd_cpus(list).ok_or_else(|| format!("CPUAffinity={list} is not a CPU list"))?,
+        None => online.clone(),
+    };
+    let policy = match &file.policy {
+        Some(word) => Policy::from_short(&word.to_ascii_lowercase())
+            .filter(|p| matches!(p, Policy::Other | Policy::Fifo | Policy::Rr | Policy::Batch | Policy::Idle))
+            .ok_or_else(|| format!("CPUSchedulingPolicy={word} is not one this build reads"))?,
+        None => Policy::Other,
+    };
+    // systemd gives a realtime unit at least priority 1, and no other policy any.
+    let priority = if matches!(policy, Policy::Fifo | Policy::Rr) { file.priority.unwrap_or(1).max(1) } else { 0 };
+    Ok(Effective { cpus, policy, priority, nice: file.nice.unwrap_or(0) })
+}
+
+/// The keys of the file after the tuning `ask` is applied to `file`, or why `ask` is no tuning.
+fn merged(file: &FileTuning, ask: &changes::Tuning) -> Result<FileTuning, String> {
+    let mut to = file.clone();
+    if let Some(list) = &ask.affinity {
+        let set = CpuSet::parse_list(list).map_err(|_| "affinity is not a CPU list")?;
+        if set.is_empty() {
+            return Err("affinity is not a CPU list".into());
+        }
+        if file.affinity.as_deref().and_then(systemd_cpus) != Some(set.clone()) {
+            to.affinity = Some(set.to_string());
+        }
+    }
+    if ask.policy.is_some() || ask.priority.is_some() {
+        let policy = match ask.policy.as_deref() {
+            Some(word) => Policy::from_short(word).filter(|p| matches!(p, Policy::Other | Policy::Fifo | Policy::Rr)),
+            None => match file.policy.as_deref() {
+                None => Some(Policy::Other),
+                Some(word) => Policy::from_short(&word.to_ascii_lowercase())
+                    .filter(|p| matches!(p, Policy::Other | Policy::Fifo | Policy::Rr)),
+            },
+        }
+        .ok_or("policy is other, fifo or rr")?;
+        if policy == Policy::Other {
+            if ask.priority.is_some() {
+                return Err("a priority is for fifo and rr; other has none".into());
+            }
+            if file.policy.as_deref().is_some_and(|w| w != "other") || ask.policy.is_some() {
+                to.policy = Some("other".into());
+            }
+            to.priority = None;
+        } else {
+            let priority = ask.priority.or(file.priority).ok_or("a realtime policy needs a priority")?;
+            if !(1..=99).contains(&priority) {
+                return Err("the priority of fifo and rr is 1 to 99".into());
+            }
+            to.policy = Some(policy.short());
+            to.priority = Some(priority);
+        }
+    }
+    if let Some(nice) = ask.nice {
+        if !(-20..=19).contains(&nice) {
+            return Err("nice is -20 to 19".into());
+        }
+        to.nice = Some(nice);
+    }
+    Ok(to)
+}
+
+/// What of the change from `prev` to `next` a thread that is as `facts` takes: each knob it still has as the file had
+/// it, and only those. Nothing where it carries none.
+fn for_thread(prev: &Effective, next: &Effective, facts: &task::ThreadFacts) -> changes::Tuning {
+    let mut tuning = changes::Tuning::default();
+    if next.cpus != prev.cpus && facts.cpus == prev.cpus {
+        tuning.affinity = Some(next.cpus.to_string());
+    }
+    let now = (facts.scheduling.policy, facts.scheduling.rt_priority);
+    if (next.policy, next.priority) != (prev.policy, prev.priority) && now == (prev.policy, prev.priority) {
+        tuning.policy = Some(next.policy.short());
+        tuning.priority = matches!(next.policy, Policy::Fifo | Policy::Rr).then_some(next.priority);
+    }
+    if next.nice != prev.nice && facts.scheduling.nice == prev.nice {
+        tuning.nice = Some(next.nice);
+    }
+    tuning
+}
+
+/// The most threads of one unit that one tuning goes over.
+const MAX_UNIT_THREADS: usize = 4096;
+
+/// The threads of the processes in a unit's cgroup, as `(tgid, tid)`. The cgroup is what the person's own manager said,
+/// so it is taken only where it is below that person's manager.
+fn unit_threads(root: &Root, cgroup: &str, uid: u32) -> Result<Vec<(i32, i32)>, String> {
+    let below = format!("/user.slice/user-{uid}.slice/user@{uid}.service/");
+    let clean = cgroup.len() <= 512
+        && cgroup.starts_with(&below)
+        && cgroup.split('/').skip(1).all(|part| !part.is_empty() && part != "." && part != "..");
+    if !clean {
+        return Err("the manager named a cgroup that is not below the person's own manager".into());
+    }
+    let procs = root.sys.join("fs/cgroup").join(cgroup.trim_start_matches('/')).join("cgroup.procs");
+    let text = std::fs::read_to_string(&procs).map_err(|e| format!("{}: {}", procs.display(), e.kind()))?;
+    let mut threads = Vec::new();
+    for tgid in text.lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
+        // A process that ended since is no thread to tune.
+        let Ok(tasks) = std::fs::read_dir(root.proc.join(tgid.to_string()).join("task")) else { continue };
+        for tid in tasks.filter_map(Result::ok).filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()) {
+            if threads.len() >= MAX_UNIT_THREADS {
+                return Err(format!("the unit has more than {MAX_UNIT_THREADS} threads"));
+            }
+            threads.push((tgid, tid));
+        }
+    }
+    threads.sort_unstable();
+    Ok(threads)
+}
+
+/// `POST /api/units/<ws>/<unit>/tuning`: gate, then [`tuned`], then the journal line.
+fn tune_unit(
+    engine: &Engine<person::System>,
+    units: &Arc<Units>,
+    uid: u32,
+    ws: &str,
+    unit: &str,
+    ask: &changes::Tuning,
+) -> Response {
+    let login = match engine.login_of(uid) {
+        Ok(login) => login,
+        Err(r) => return refused(r),
+    };
+    if let Err(r) = engine.may_manage_units(uid) {
+        journal(&login, uid, ws, unit, "tune", &format!("refused:{}", r.as_str()));
+        return refused(r);
+    }
+    let Some(_held) = units.take(uid) else {
+        return refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "this account has requests of this kind running already",
+        );
+    };
+    let (response, result) = tuned(engine, units, uid, &login, ws, unit, ask);
+    journal(&login, uid, ws, unit, "tune", &result);
+    response
+}
+
+/// What the helper answers to `TuneRead`.
+#[derive(serde::Deserialize)]
+struct Reading {
+    file: FileTuning,
+    cgroup: Option<String>,
+}
+
+fn tuned(
+    engine: &Engine<person::System>,
+    units: &Arc<Units>,
+    uid: u32,
+    login: &str,
+    ws: &str,
+    unit: &str,
+    ask_for: &changes::Tuning,
+) -> (Response, String) {
+    let failed = |why: &str| {
+        let reply = crate::act::failed();
+        eprintln!("player: unit tuning: login={} uid={uid}: {}", engine::field(login), engine::field(why));
+        (json(reply.status, reply.body), format!("failed:{}", engine::field(why)))
+    };
+    let home = match home_for(uid, login) {
+        Ok(home) => home,
+        Err(why) => return failed(&why),
+    };
+    let read = match ask(units, &home, &Request::TuneRead { ws: ws.to_owned(), unit: unit.to_owned() }) {
+        Ok(record) => match serde_json::from_value::<Reading>(record) {
+            Ok(read) => read,
+            Err(_) => return failed("the helper's answer is not a reading of the unit"),
+        },
+        Err(pair) => return *pair,
+    };
+    let to = match merged(&read.file, ask_for) {
+        Ok(to) => to,
+        Err(why) => return (bad(&why), "refused:malformed".into()),
+    };
+    let root = engine.root();
+    let online = p_roc::cpus::online(root).unwrap_or_default();
+    let (prev, next) = match (effective(&read.file, &online), effective(&to, &online)) {
+        (Ok(prev), Ok(next)) => (prev, next),
+        (Err(why), _) | (_, Err(why)) => return problem("unit_file_value", &why),
+    };
+    // The threads first: where a rule refuses one, the file is as it was.
+    let mut applied: Vec<Value> = Vec::new();
+    let mut threads = 0_usize;
+    if to != read.file
+        && let Some(cgroup) = &read.cgroup
+    {
+        let list = match unit_threads(root, cgroup, uid) {
+            Ok(list) => list,
+            Err(why) => return failed(&why),
+        };
+        for (tgid, tid) in list {
+            let Ok(facts) = task::read_thread_facts(root, tgid, tid) else { continue };
+            let tuning = for_thread(&prev, &next, &facts);
+            if tuning.affinity.is_none() && tuning.policy.is_none() && tuning.nice.is_none() {
+                continue;
+            }
+            threads += 1;
+            let reply = changes::tune_facts(engine, uid, &facts, &tuning);
+            let Ok(mut body) = serde_json::from_str::<Value>(&reply.body) else { return failed("an act's answer") };
+            if reply.status == StatusCode::OK {
+                applied.extend(body["changes"].as_array().cloned().unwrap_or_default());
+                continue;
+            }
+            applied.extend(body["applied"].as_array().cloned().unwrap_or_default());
+            let check = body["error"]["check"].as_str().unwrap_or("failed").to_owned();
+            if !applied.is_empty() {
+                body["applied"] = applied.into();
+            }
+            body["error"]["message"] = format!(
+                "thread {tid} of {unit}: {}; the unit's file is as it was",
+                body["error"]["message"].as_str().unwrap_or_default()
+            )
+            .into();
+            return (json(reply.status, body.to_string()), format!("refused:{check}"));
+        }
+    }
+    let mut written = json!({ "file": to, "reloaded": false });
+    if to != read.file {
+        let request =
+            Request::TuneWrite { ws: ws.to_owned(), unit: unit.to_owned(), from: read.file.clone(), to: to.clone() };
+        written = match ask(units, &home, &request) {
+            Ok(record) => record,
+            Err(pair) => {
+                let (response, result) = *pair;
+                // What was done to threads is in the engine's record and can be undone.
+                if !applied.is_empty() {
+                    eprintln!(
+                        "player: unit tuning: login={} uid={uid}: the file was not written after {} acts",
+                        engine::field(login),
+                        applied.len()
+                    );
+                }
+                return (response, result);
+            }
+        };
+    }
+    let body = json!({
+        "schema_version": SCHEMA_VERSION, "result": "done", "workspace": ws, "unit": unit,
+        "file": { "before": read.file, "after": to, "path": written["path"], "written": to != read.file,
+                  "reloaded": written["reloaded"] },
+        "running": read.cgroup.is_some(), "threads": threads, "changes": applied,
+    });
+    (json(StatusCode::OK, body.to_string()), "done".into())
+}
+
+// Lingering.
+
+/// `POST /api/users/<login>/linger`: an administrator's act, made by logind.
+async fn linger(engine: &Engine<person::System>, uid: u32, target: &str, enable: bool) -> Response {
+    let line = |who: &str, to: &str, result: &str| {
+        eprintln!(
+            "player: linger login={} uid={uid} target={} target_uid={to} enable={} result={result}",
+            engine::field(who),
+            engine::field(target),
+            u8::from(enable)
+        );
+    };
+    let login = match engine.login_of(uid) {
+        Ok(login) => login,
+        Err(r) => return refused(r),
+    };
+    match engine.is_admin(uid) {
+        Ok(true) => {}
+        Ok(false) => {
+            line(&login, "-", "refused:not_admin");
+            return refused(Refusal::NotAdmin);
+        }
+        Err(r) => return refused(r),
+    }
+    let target_uid = match p_ermit::peer::account_id(target) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            line(&login, "-", "refused:person_unknown");
+            return refused(Refusal::PersonUnknown);
+        }
+        Err(_) => return refused(Refusal::AccountDatabaseUnavailable),
+    };
+    let asked = tokio::time::timeout(JOB_WAIT, async {
+        let connection = Connection::system().await?;
+        LoginProxy::new(&connection).await?.set_user_linger(target_uid, enable, false).await
+    })
+    .await;
+    let (response, result) = match asked {
+        Ok(Ok(())) => {
+            let on = lingering(target);
+            let body = json!({ "schema_version": SCHEMA_VERSION, "result": "done", "login": target, "uid": target_uid,
+                               "lingering": on });
+            (json(StatusCode::OK, body.to_string()), "done".to_owned())
+        }
+        Ok(Err(e)) => {
+            let said = manager_said(&e);
+            let check =
+                if said.message.contains("AccessDenied") || said.message.contains("InteractiveAuthorizationRequired") {
+                    "logind_refused"
+                } else {
+                    "logind"
+                };
+            problem(check, &said.message)
+        }
+        Err(_) => problem("logind", "logind did not answer in time"),
+    };
+    line(&login, &target_uid.to_string(), &result);
+    response
 }

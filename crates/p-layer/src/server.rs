@@ -96,13 +96,15 @@ pub struct AppState {
     pub changes: Option<Arc<Engine<person::System>>>,
     /// The helper of the unit routes (`crate::units`); without it they are not served.
     pub units: Option<Arc<crate::units::Units>>,
+    /// The site's debug wrappers (`debug_wrapper` of the configuration), in addition to the presets.
+    pub debug_wrappers: Vec<crate::unitfile::Wrapper>,
 }
 
 impl AppState {
     /// A state on `sampler`, which should give a reading again for at most half of `sample_interval`.
     #[must_use]
     pub fn new(sampler: Sampler, sample_interval: Duration) -> Self {
-        Self { sampler, sample_interval, changes: None, units: None }
+        Self { sampler, sample_interval, changes: None, units: None, debug_wrappers: Vec::new() }
     }
 
     /// This state with the change routes of the view socket served through `engine`.
@@ -114,6 +116,13 @@ impl AppState {
 }
 
 impl AppState {
+    /// This state with the site's debug wrappers offered besides the presets.
+    #[must_use]
+    pub fn with_debug_wrappers(mut self, wrappers: Vec<crate::unitfile::Wrapper>) -> Self {
+        self.debug_wrappers = wrappers;
+        self
+    }
+
     /// This state with the unit routes of the view socket served by running `helper` (this program) as the user.
     #[must_use]
     pub fn with_units(mut self, helper: impl Into<std::path::PathBuf>) -> Self {

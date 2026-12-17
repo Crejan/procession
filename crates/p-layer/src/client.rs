@@ -95,6 +95,15 @@ pub fn post(socket: &Path, path: &str, body: &str, timeout: Duration) -> Result<
     exchange(socket, &post_request(path, body), false, timeout)
 }
 
+/// `DELETE path` on the view socket, as a change (the first message passes a file descriptor).
+///
+/// # Errors
+/// [`GetError`], as for [`get`].
+pub fn delete_change(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, GetError> {
+    let request = format!("DELETE {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n");
+    exchange(socket, &request, true, timeout)
+}
+
 /// `request` written whole to `socket`, and the answer read to the close.
 fn exchange(socket: &Path, request: &str, pass_descriptor: bool, timeout: Duration) -> Result<Reply, GetError> {
     let not_sent = |e: std::io::Error| GetError::NotSent(format!("connect:{}", e.kind()));

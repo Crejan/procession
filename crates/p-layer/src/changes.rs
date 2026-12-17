@@ -87,21 +87,33 @@ struct IrqTuning {
     cpus: String,
 }
 
-#[derive(serde::Deserialize)]
+/// What a tuning asks for: the members given, each checked at the act.
+#[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct Tuning {
-    affinity: Option<String>,
-    policy: Option<String>,
-    priority: Option<u8>,
-    nice: Option<i32>,
+pub(crate) struct Tuning {
+    pub(crate) affinity: Option<String>,
+    pub(crate) policy: Option<String>,
+    pub(crate) priority: Option<u8>,
+    pub(crate) nice: Option<i32>,
+}
+
+fn bad_reply(why: &str) -> act::Reply {
+    let body =
+        serde_json::json!({ "schema_version": SCHEMA_VERSION, "error": { "check": "malformed", "message": why } });
+    act::Reply { status: StatusCode::BAD_REQUEST, body: body.to_string() }
+}
+
+fn refused_reply(r: Refusal) -> act::Reply {
+    act::refused(r, "refused before acting; nothing changed")
 }
 
 fn bad(why: &str) -> Response {
-    refusal(StatusCode::BAD_REQUEST, "malformed", why)
+    let reply = bad_reply(why);
+    json(reply.status, reply.body)
 }
 
 fn refused(r: Refusal) -> Response {
-    let reply = act::refused(r, "refused before acting; nothing changed");
+    let reply = refused_reply(r);
     json(reply.status, reply.body)
 }
 
@@ -169,7 +181,7 @@ fn revert(engine: Arc<Engine<person::System>>, uid: u32, id: &str) -> Response {
 }
 
 /// The JSON body of a change request, or the answer that refuses it.
-async fn json_body(req: Request) -> Result<axum::body::Bytes, Box<Response>> {
+pub(crate) async fn json_body(req: Request) -> Result<axum::body::Bytes, Box<Response>> {
     let json = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) == Some("application/json");
     if !json {
         return Err(Box::new(refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "content_type", "not application/json")));
@@ -235,15 +247,13 @@ async fn tuning(engine: Arc<Engine<person::System>>, uid: u32, tid: i32, req: Re
         return bad("the body is not a tuning: affinity, policy, priority and nice only");
     };
     let done = tokio::task::spawn_blocking(move || tune(&engine, uid, tid, &tuning)).await;
-    done.unwrap_or_else(|_| {
-        let reply = act::failed();
-        json(reply.status, reply.body)
-    })
+    let reply = done.unwrap_or_else(|_| act::failed());
+    json(reply.status, reply.body)
 }
 
 /// What a tuning asks for, read against the thread's values.
-fn wanted(tuning: &Tuning, now: &task::ThreadFacts) -> Result<Vec<Knob>, Box<Response>> {
-    let (bad, refused) = (|why: &str| Box::new(bad(why)), |r: Refusal| Box::new(refused(r)));
+fn wanted(tuning: &Tuning, now: &task::ThreadFacts) -> Result<Vec<Knob>, Box<act::Reply>> {
+    let (bad, refused) = (|why: &str| Box::new(bad_reply(why)), |r: Refusal| Box::new(refused_reply(r)));
     let mut knobs = Vec::new();
     if let Some(list) = &tuning.affinity {
         let to = CpuSet::parse_list(list).map_err(|_| bad("affinity is not a CPU list"))?;
@@ -279,12 +289,15 @@ fn wanted(tuning: &Tuning, now: &task::ThreadFacts) -> Result<Vec<Knob>, Box<Res
     Ok(knobs)
 }
 
-fn tune(engine: &Engine<person::System>, uid: u32, tid: i32, tuning: &Tuning) -> Response {
+/// One thread's tuning, as the route answers it: each knob given is one act through the engine, the first refusal ends
+/// it.
+pub(crate) fn tune(engine: &Engine<person::System>, uid: u32, tid: i32, tuning: &Tuning) -> act::Reply {
     if tid <= 0 {
-        return bad("the tid is above 0");
+        return bad_reply("the tid is above 0");
     }
     let root = engine.root();
-    let gone = |e: &p_roc::Error| refused(if e.is_gone() { Refusal::ThreadGone } else { Refusal::FactsUnreadable });
+    let gone =
+        |e: &p_roc::Error| refused_reply(if e.is_gone() { Refusal::ThreadGone } else { Refusal::FactsUnreadable });
     let tgid = match task::read_status(root, tid, tid) {
         Ok(status) => status.tgid,
         Err(e) => return gone(&e),
@@ -293,19 +306,30 @@ fn tune(engine: &Engine<person::System>, uid: u32, tid: i32, tuning: &Tuning) ->
         Ok(facts) => facts,
         Err(e) => return gone(&e),
     };
-    let knobs = match wanted(tuning, &facts) {
+    tune_facts(engine, uid, &facts, tuning)
+}
+
+/// [`tune`] for a thread whose facts are read.
+pub(crate) fn tune_facts(
+    engine: &Engine<person::System>,
+    uid: u32,
+    facts: &task::ThreadFacts,
+    tuning: &Tuning,
+) -> act::Reply {
+    let (tgid, tid) = (facts.tgid, facts.tid);
+    let knobs = match wanted(tuning, facts) {
         Ok(knobs) => knobs,
-        Err(response) => return *response,
+        Err(reply) => return *reply,
     };
     let login = match engine.login_of(uid) {
         Ok(login) => login,
-        Err(r) => return refused(r),
+        Err(r) => return refused_reply(r),
     };
     let admin = match engine.is_admin(uid) {
         Ok(admin) => admin,
-        Err(r) => return refused(r),
+        Err(r) => return refused_reply(r),
     };
-    let mut sysknobs = SystemKnobs { root: root.clone() };
+    let mut sysknobs = SystemKnobs { root: engine.root().clone() };
     let mut applied: Vec<serde_json::Value> = Vec::new();
     for knob in knobs {
         let request = act::Request {
@@ -324,7 +348,7 @@ fn tune(engine: &Engine<person::System>, uid: u32, tid: i32, tuning: &Tuning) ->
             engine.act_as(Some(uid), &request, &mut sysknobs, log)
         };
         let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&reply.body) else {
-            return json(reply.status, reply.body);
+            return reply;
         };
         if reply.status == StatusCode::OK {
             applied.push(body);
@@ -333,9 +357,9 @@ fn tune(engine: &Engine<person::System>, uid: u32, tid: i32, tuning: &Tuning) ->
         if !applied.is_empty() {
             body["applied"] = applied.into();
         }
-        return json(reply.status, body.to_string());
+        return act::Reply { status: reply.status, body: body.to_string() };
     }
     let body =
         serde_json::json!({ "schema_version": SCHEMA_VERSION, "result": "done", "tid": tid, "changes": applied });
-    json(StatusCode::OK, body.to_string())
+    act::Reply { status: StatusCode::OK, body: body.to_string() }
 }

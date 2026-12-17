@@ -25,7 +25,8 @@ pub struct Config {
     pub user_group: Option<String>,
     #[serde(deserialize_with = "duration")]
     pub sample_interval: Duration,
-    /// Read and checked; nothing uses it before debug wrappers are built.
+    /// Wrappers for `player debug`, in addition to its presets: an id, and the command put in front of the unit's own
+    /// (`{out}` is the output file below `$XDG_RUNTIME_DIR/p-layer/`).
     pub debug_wrapper: Vec<DebugWrapper>,
     /// The one account admitted on the change socket; with `change_socket_group`, or neither (no change socket).
     pub change_socket_account: Option<String>,
@@ -112,6 +113,29 @@ impl Config {
                 humantime::format_duration(self.sample_interval),
                 humantime::format_duration(MIN_SAMPLE_INTERVAL)
             ));
+        }
+        for (i, w) in self.debug_wrapper.iter().enumerate() {
+            let preset = crate::unitfile::PRESETS.iter().any(|(id, _)| *id == w.id);
+            if !crate::unitfile::valid_wrapper_id(&w.id)
+                || preset
+                || self.debug_wrapper[..i].iter().any(|o| o.id == w.id)
+            {
+                return Err(format!(
+                    "debug_wrapper: the id {:?} is not a new name of letters, digits, _ and - (at most 32)",
+                    p_ermit::text::escape_clipped(&w.id, 64).text
+                ));
+            }
+            let words = w.command.split(' ').filter(|t| !t.is_empty()).count();
+            if words == 0
+                || !w.command.starts_with('/')
+                || w.command.chars().any(char::is_control)
+                || w.command.contains('%')
+            {
+                return Err(format!(
+                    "debug_wrapper {}: the command is an absolute path and its arguments, on one line, without %",
+                    w.id
+                ));
+            }
         }
         match (&self.change_socket_account, &self.change_socket_group) {
             (None, None) => {}
