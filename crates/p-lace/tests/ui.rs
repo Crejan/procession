@@ -449,6 +449,8 @@ async fn the_resource_page_offers_what_the_person_may_do() {
     ] {
         assert!(mine.contains(want), "{want}");
     }
+    // the three forms of one reservation make the same request: their buttons keep the focus by the mark
+    assert_eq!(form_marks(&mine, "hx-patch", &format!("/api/v1/reservations/{rid}")), ["end", "share", "hand-over"]);
     assert!(!mine.contains("Reserve</h2>") && !mine.contains(">Reserve</button>"), "held by me: no reserve form");
     assert!(!mine.contains("<h2>Administration</h2>"), "not an administrator");
     // someone else may only look
@@ -553,15 +555,7 @@ async fn the_admin_page_is_for_tokens_and_for_administrators_the_rest() {
         assert!(a.body.contains(want), "{want}");
     }
     // the token forms make the same request: the page script tells their fields apart by the mark
-    let marks: Vec<String> = a
-        .body
-        .split("<form ")
-        .skip(1)
-        .map(|c| format!(" {}", c.split('>').next().unwrap()))
-        .filter(|t| attr(t, "hx-post").as_deref() == Some("/api/v1/tokens"))
-        .map(|t| attr(&t, "data-form").unwrap_or_default())
-        .collect();
-    assert_eq!(marks, ["person", "read", "host"]);
+    assert_eq!(form_marks(&a.body, "hx-post", "/api/v1/tokens"), ["person", "read", "host"]);
     ui.api("alice", "users", "POST", "/api/v1/tokens", json!({"scope": "person:alice"})).await;
     let t = ui.get("alice", "users", "/admin").await.body;
     assert!(t.contains("person:alice") && t.contains("Revoke") && t.contains("hx-delete=\"/api/v1/tokens/"), "{t}");
@@ -763,6 +757,16 @@ fn attr(tag: &str, name: &str) -> Option<String> {
         out.push(c);
     }
     Some(out)
+}
+
+/// The `data-form` marks, in page order, of the forms that make the request `verb` `url`.
+fn form_marks(body: &str, verb: &str, url: &str) -> Vec<String> {
+    body.split("<form ")
+        .skip(1)
+        .map(|c| format!(" {}", c.split('>').next().unwrap()))
+        .filter(|t| attr(t, verb).as_deref() == Some(url))
+        .map(|t| attr(&t, "data-form").unwrap_or_default())
+        .collect()
 }
 
 /// The request an element asks htmx to make: `hx-post`, `hx-put`, `hx-patch` or `hx-delete`.

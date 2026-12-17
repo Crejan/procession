@@ -83,16 +83,16 @@
 {% if !h.shared.is_empty() %}<p class="muted">Shared with:
 {% for s in h.shared %}{{ s.login }} <button type="button" class="danger" hx-patch="{{ h.api }}" hx-swap="none" data-act data-json="{{ s.json }}">Stop sharing</button> {% endfor %}</p>{% endif %}
 {% if h.can_manage %}
-<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act>
+<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act data-form="end">
 <label>End <input type="datetime-local" name="until" data-type="time" data-null-empty></label>
 <button type="submit">Set end</button>
 </form>
 <button type="button" hx-patch="{{ h.api }}" hx-swap="none" data-act data-json="{{ h.open_json }}">No end</button>
-<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act>
+<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act data-form="share">
 <label>Share with <input name="share" data-type="list" placeholder="login login"></label>
 <button type="submit">Share</button>
 </form>
-<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act{% if let Some(c) = h.hand_over_confirm %} hx-confirm="{{ c }}"{% endif %}>
+<form class="inline" hx-patch="{{ h.api }}" hx-swap="none" data-act data-form="hand-over"{% if let Some(c) = h.hand_over_confirm %} hx-confirm="{{ c }}"{% endif %}>
 <label>Hand over to <input name="hand_over" placeholder="login"></label>
 <button type="submit">Hand over</button>
 </form>
