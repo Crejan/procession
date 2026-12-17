@@ -1,0 +1,26 @@
+<h2>Thread {{ q.tid }} <span class="mono">{{ q.comm }}</span> <span class="muted">of process {{ q.pid }}</span></h2>
+<p class="muted">A change is asked of your approval where you approve; this page waits for the answer. Nothing changes if the thread's live value is no longer the one shown here.</p>
+<form hx-post="/web/act" hx-target="#tune-result" hx-swap="innerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="tool" value="affinity">
+<input type="hidden" name="pid" value="{{ q.pid }}"><input type="hidden" name="tid" value="{{ q.tid }}"><input type="hidden" name="start" value="{{ q.start }}"><input type="hidden" name="comm" value="{{ q.comm }}">
+<input type="hidden" name="from" value="{{ q.aff }}">
+<label>CPUs, now {{ q.aff }} <input name="to" value="{{ q.aff }}" required></label>
+<button type="submit">Set affinity</button>
+</form>
+<form hx-post="/web/act" hx-target="#tune-result" hx-swap="innerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="tool" value="nice">
+<input type="hidden" name="pid" value="{{ q.pid }}"><input type="hidden" name="tid" value="{{ q.tid }}"><input type="hidden" name="start" value="{{ q.start }}"><input type="hidden" name="comm" value="{{ q.comm }}">
+<input type="hidden" name="from" value="{{ q.nice }}">
+<label>Nice, now {{ q.nice }} <input name="to" type="number" min="-20" max="19" value="{{ q.nice }}" required></label>
+<button type="submit">Set nice</button>
+</form>
+{% if let Some(from) = policy_from %}<form hx-post="/web/act" hx-target="#tune-result" hx-swap="innerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="tool" value="policy">
+<input type="hidden" name="pid" value="{{ q.pid }}"><input type="hidden" name="tid" value="{{ q.tid }}"><input type="hidden" name="start" value="{{ q.start }}"><input type="hidden" name="comm" value="{{ q.comm }}">
+<input type="hidden" name="from" value="{{ from }}">
+<label>Policy, now {{ from }} <select name="policy"><option value="other">other</option><option value="fifo">fifo</option><option value="rr">rr</option></select></label>
+<label>Priority <input name="priority" type="number" min="0" max="99" value="{{ q.prio }}" required></label>
+<button type="submit">Set policy</button>
+</form>
+{% else %}<p class="muted">This thread's policy ({{ q.policy }}) is not one the page sets.</p>
+{% endif %}<div id="tune-result"></div>

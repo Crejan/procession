@@ -7,6 +7,7 @@
 <title>{% block title %}{% endblock %} - player</title>
 <link rel="stylesheet" href="{{ site.css }}">
 {% if let Some(u) = site.htmx %}<script src="{{ u }}" defer></script>
+{% endif %}{% if let Some(u) = site.session %}<script src="{{ u }}" defer></script>
 {% endif %}{% if let Some(u) = site.ws %}<script src="{{ u }}" defer></script>
 {% endif %}</head>
 <body>

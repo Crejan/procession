@@ -2,7 +2,7 @@
 <p class="muted">{{ v.threads.len() }} threads. The rates are since the previous reading.</p>
 <div class="scroll">
 <table>
-<thead><tr><th class="num">TID</th><th class="num">PID</th><th>Name</th><th>Kind</th><th>Policy</th><th class="num">Prio</th><th class="num">Nice</th><th>Allowed</th><th class="num">Last CPU</th><th>State</th><th class="num">CPU %</th><th class="num">vol/s</th><th class="num">invol/s</th></tr></thead>
+<thead><tr><th class="num">TID</th><th class="num">PID</th><th>Name</th><th>Kind</th><th>Policy</th><th class="num">Prio</th><th class="num">Nice</th><th>Allowed</th><th class="num">Last CPU</th><th>State</th><th class="num">CPU %</th><th class="num">vol/s</th><th class="num">invol/s</th>{% if controls %}<th></th>{% endif %}</tr></thead>
 <tbody>
 {% for t in v.threads %}<tr{% if t.policy.is_rt() %} class="rt"{% endif %}>
 <td class="num">{{ t.tid }}</td>
@@ -18,7 +18,8 @@
 <td class="num">{{ t.cpu_percent|orate }}</td>
 <td class="num">{{ t.voluntary_per_s|orate }}</td>
 <td class="num">{{ t.involuntary_per_s|orate }}</td>
-</tr>
+{% if controls %}<td><button type="button" hx-get="/web/tune?pid={{ t.pid }}&amp;tid={{ t.tid }}&amp;start={{ t.start_time }}&amp;comm={{ t.comm|urlencode_strict }}&amp;aff={{ t.allowed|set|urlencode_strict }}&amp;nice={{ t.nice }}&amp;policy={{ t.policy.short()|urlencode_strict }}&amp;prio={{ t.priority }}" hx-target="#tune" hx-swap="innerHTML">Tune</button></td>
+{% endif %}</tr>
 {% endfor %}</tbody>
 </table>
 </div>

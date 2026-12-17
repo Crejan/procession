@@ -240,6 +240,35 @@ The read-only daemon of phase 1, and changes to a person's own thread
   `player service setup [--if-due]` makes or renews the service's key and
   its certificate as `player@<host>` from the host key.
 
+## The browser session
+
+`player web` (cargo feature `web`, which `service-tests` includes; the
+release build does not carry it yet) is a browser session for a person's own
+threads. It reads the bundle that `pledge agents start` writes from standard
+input, serves the daemon's pages on a socket of your own (mode 0600,
+`/run/user/<uid>/player-web.sock` unless `--socket` names one) and prints the
+address to open, with the session's secret in its fragment:
+
+```sh
+pledge agents start --service player@HOST \
+  | ssh -L 8080:/run/user/UID/player-web.sock HOST player web
+```
+
+The page keeps the secret in the tab's session storage and takes it out of
+the address. The pages are those of the daemon with a `Tune` control on each
+thread: a form for the affinity, the nice value and the policy, each posted
+to `POST /web/act` with the secret in `X-Player-Session`. Without it nothing
+is signed. With it the session composes the call of the tool of that change,
+signs it with the delegation, waits for the approval as an agent's call does
+(a change into realtime is put to you, a nice raise may not be), and shows
+the outcome. The daemon's own sockets are not the session's: a change
+posted there through a forwarded port is refused as before.
+
+Not built: the other acts in the pages (the service has tools for the three
+thread changes only), the live view (the pages are as of the moment they were
+asked for), the Units and Logs pages. No browser has run the page's script:
+`session.js` was run against stubs of the page's objects in `node`.
+
 ## What is not built
 
 - Live updates in the browser. The server side is there
@@ -258,8 +287,8 @@ The read-only daemon of phase 1, and changes to a person's own thread
   below its own (only the unit's own cgroup is read).
 - Every CLI command but `serve`, `check`, `keys`, `service`, the views,
   `tune`, `irq`, `changes`, `undo`, `ws`, `status`, `start`, `stop`,
-  `restart`, `enable`, `disable`, `debug`, `logs` and `linger`; `player web`,
-  and the TUI.
+  `restart`, `enable`, `disable`, `debug`, `logs`, `linger` and `web`; the
+  TUI.
 - A user manager that is reachable only on its own socket
   (`/run/user/<uid>/systemd/private`): systemd names itself there by a
   name zbus 6.3 refuses, so a host needs the user bus (Debian:

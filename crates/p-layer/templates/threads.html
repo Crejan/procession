@@ -19,5 +19,6 @@
 <label>Allowed on CPU <input name="cpu" type="number" min="0" value="{{ cpu }}"></label>
 <button type="submit">Filter</button>
 </form>
-{% include "threads_live.html" %}
+{% if controls %}<div id="tune" class="tune" aria-live="polite"></div>
+{% endif %}{% include "threads_live.html" %}
 {% endblock %}

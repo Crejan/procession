@@ -236,6 +236,24 @@ enum Command {
     #[cfg(feature = "service")]
     #[command(subcommand)]
     Service(ServiceCommand),
+    /// A browser session: reads the delegation `pledge agents start` writes from standard input, prints the address to
+    /// open (its fragment holds the session's secret) and serves the pages on a socket of your own until the session
+    /// ends. A change a page asks for is a call signed with the delegation, approved as an agent's is.
+    #[cfg(feature = "web")]
+    Web {
+        /// The configuration file, as for `serve`: the daemon is read on its `socket`.
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// The port of the address printed: the local port you forward the socket to (`ssh -L PORT:SOCKET host player web`).
+        #[arg(long, default_value_t = p_layer::web::DEFAULT_PORT)]
+        port: u16,
+        /// The session's socket (default: player-web.sock in your runtime directory, /run/user/UID).
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
+        /// The host of the bundle's service `player`, where the bundle names more than one.
+        #[arg(long, value_name = "HOST")]
+        host: Option<String>,
+    },
 }
 
 #[cfg(feature = "service")]
@@ -746,6 +764,12 @@ fn exit(done: Result<(), Failure>) -> ExitCode {
     }
 }
 
+#[cfg(feature = "web")]
+fn web(config: Option<PathBuf>, port: u16, socket: Option<PathBuf>, host: Option<String>) -> Result<(), String> {
+    let cfg = load(config)?;
+    p_layer::web::run(&p_layer::web::Options { daemon: cfg.socket, socket, port, host })
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -824,6 +848,14 @@ fn main() -> ExitCode {
         },
         #[cfg(feature = "service")]
         Command::Service(command) => service(command),
+        #[cfg(feature = "web")]
+        Command::Web { config, port, socket, host } => match web(config, port, socket, host) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("player web: {e}");
+                ExitCode::from(3)
+            }
+        },
     }
 }
 

@@ -225,7 +225,7 @@ pub(crate) fn json(status: StatusCode, body: String) -> Response {
 }
 
 /// What a browser renders or runs: a page or an asset, with the headers that bind it to this origin.
-fn for_browser(content_type: &'static str, cache: &'static str, body: Body) -> Response {
+pub(crate) fn for_browser(content_type: &'static str, cache: &'static str, body: Body) -> Response {
     let mut r = answer(StatusCode::OK, content_type, cache, body);
     let h = r.headers_mut();
     h.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(ui::CSP));
@@ -235,7 +235,7 @@ fn for_browser(content_type: &'static str, cache: &'static str, body: Body) -> R
 }
 
 /// An embedded asset. Its URL in a page carries the hash of the file (`?v=`), so that answer may be kept for good.
-fn asset(file: ui::Asset, versioned: bool) -> Response {
+pub(crate) fn asset(file: ui::Asset, versioned: bool) -> Response {
     let cache = if versioned { "public, max-age=31536000, immutable" } else { "no-cache" };
     for_browser(file.content_type, cache, Body::from(file.body.into_owned()))
 }
@@ -299,15 +299,25 @@ fn check_fetch_site(headers: &HeaderMap) -> Result<(), &'static str> {
     }
 }
 
+/// The three checks every request passes before its path is looked at: the `Host`, the `Origin` and the
+/// `Sec-Fetch-Site`. The refusal to send, if one fails.
+pub(crate) fn check_request(headers: &HeaderMap) -> Option<Response> {
+    if let Err(why) = check_host(headers) {
+        return Some(refusal(StatusCode::FORBIDDEN, "host", why));
+    }
+    if let Err(why) = check_origin(headers) {
+        return Some(refusal(StatusCode::FORBIDDEN, "origin", why));
+    }
+    check_fetch_site(headers).err().map(|why| refusal(StatusCode::FORBIDDEN, "fetch_site", why))
+}
+
+/// The header with which `player web` asks for the pages of a browser session (the script and the controls of
+/// [`Part::Session`]). Any local account may send it: the controls it adds change nothing by themselves.
+pub const SESSION_PAGES_HEADER: &str = "x-player-session-pages";
+
 async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response {
-    if let Err(why) = check_host(req.headers()) {
-        return refusal(StatusCode::FORBIDDEN, "host", why);
-    }
-    if let Err(why) = check_origin(req.headers()) {
-        return refusal(StatusCode::FORBIDDEN, "origin", why);
-    }
-    if let Err(why) = check_fetch_site(req.headers()) {
-        return refusal(StatusCode::FORBIDDEN, "fetch_site", why);
+    if let Some(refused) = check_request(req.headers()) {
+        return refused;
     }
     let path = req.uri().path().to_owned();
     if let Some(route) = crate::changes::route(&path) {
@@ -318,7 +328,8 @@ async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response 
     }
     let query = req.uri().query().unwrap_or_default();
     let file = path.strip_prefix("/assets/").and_then(ui::asset);
-    let page = Shape::Html(Part::Page);
+    let session = req.headers().contains_key(SESSION_PAGES_HEADER);
+    let page = Shape::Html(if session { Part::Session } else { Part::Page });
     let threads = View::Threads(ThreadFilter::default());
     let (mut view, shape) = match path.as_str() {
         "/ws" => (None, Shape::Json),

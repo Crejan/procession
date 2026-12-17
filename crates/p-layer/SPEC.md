@@ -213,6 +213,30 @@ by one path for a person's agent and for a person's browser.
   in the tab's session storage, takes it out of the address and sends it
   with each change. Without it `player web` signs nothing. A view needs
   no secret.
+  Built (`player web`, feature `web`): it reads the bundle from standard
+  input as `pact` does (the key and certificate stay in its memory), serves
+  on a socket of the person's own (mode 0600, only that uid may connect;
+  default `player-web.sock` in `/run/user/<uid>`), and prints
+  `http://localhost:<port>/#<secret>`, the secret being 32 bytes from the
+  system's random source. It serves the daemon's pages as the daemon renders
+  them for a session (the same pages, with the script `session.js` and, on
+  each thread of the Threads page, a `Tune` control that opens the forms of
+  the three thread changes: affinity, nice, policy) and the assets, and only
+  these; the checks on `Host`, `Origin` and `Sec-Fetch-Site` are the
+  daemon's, on every route. A change is `POST /web/act`; the header
+  `X-Player-Session` must hold the secret (compared in constant time) before
+  the body is read, and nothing is signed otherwise. The values of the form
+  are checked by the service's own rule for each position before the call is
+  signed, the call is the tool `player_set_affinity`, `player_set_nice` or
+  `player_set_policy` of the bundle's service `player` (its `host` is the
+  bundle's only one, or `--host`), it waits as an agent's call does, and the
+  page shows the outcome. The session ends when the person's certificate
+  ends, when the connection that carried the command ends (standard output
+  is closed), or on SIGTERM, SIGHUP or SIGINT; the socket file goes with it.
+  The daemon's own change routes are no part of the session, and a change
+  made on the daemon's socket through a forwarded port is refused as before
+  (S1 A). Not built: the other acts as service tools and so in the pages
+  (units, a unit's tuning, debug, lingering, IRQs, the admin acts, undo).
 - **An agent** reaches the service by MCP with its own delegation, as it
   reaches any service.
 
@@ -483,10 +507,11 @@ Both run on the host, as the user, and can do everything the pages can.
     route, asked again every second for `-f`) and `linger <login> [--off]`
     (an administrator's act; not in the list above, for lingering belongs to
     an account, not to a unit).
-  - The browser: `web [--port <n>]` reads a delegation from standard
-    input, prints `http://localhost:<port>/#<secret>` (port 8080 unless
-    given) and serves until it is ended (see Agents and browser
-    sessions). Not built.
+  - The browser: `web [--port <n>] [--socket <path>] [--host <name>]
+    [--config <path>]` reads a delegation from standard input, prints
+    `http://localhost:<port>/#<secret>` (port 8080 unless given) and serves
+    until it is ended (see Agents and browser sessions). Built, for the
+    three thread changes.
 - `player tui`: the views live (CPU map, threads, IRQs, units, a unit's
   log), JSON over the WebSocket, and on the selected row every action the
   CLI has for it, sent as the request the CLI sends. Not built.
@@ -575,6 +600,8 @@ re-prioritise any process.
 4. The service `player` and `player web`:
    - `player service` with the views, for agents. Built.
    - A person's own thread (affinity, nice, policy), for agents. Built.
+   - `player web`: the browser session, with the three thread changes as
+     the forms of the Threads page. Built.
    - The other acts the CLI has, for agents and, through `player web`, for
      the controls in the pages. Not built.
 5. The TUI: the views and the actions of the CLI.

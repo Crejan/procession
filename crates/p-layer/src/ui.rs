@@ -28,6 +28,9 @@ const PAGES: [(&str, &str); 4] = [("/", "Host"), ("/threads", "Threads"), ("/irq
 pub enum Part {
     /// The whole page.
     Page,
+    /// The whole page of a browser session (`player web`): as [`Part::Page`], with the script that keeps the session's
+    /// secret and, on each thread, the control that opens its form.
+    Session,
     /// The live part alone, marked for an out-of-band swap by its id.
     Fragment,
 }
@@ -65,13 +68,16 @@ struct Site {
     ws: Option<String>,
     /// Where the page connects; `None` without the extension, and for a topic the server would refuse.
     connect: Option<String>,
+    /// The script of a browser session; `None` on the daemon's own pages.
+    session: Option<String>,
 }
 
 impl Site {
-    fn new(here: &'static str, topic: &str) -> Self {
+    fn new(here: &'static str, topic: &str, part: Part) -> Self {
         let ws = asset_url("vendor/ws.js");
         Self {
             here,
+            session: (part == Part::Session).then(|| asset_url("session.js")).flatten(),
             css: asset_url("style.css").unwrap_or_default(),
             htmx: asset_url("vendor/htmx.min.js"),
             connect: ws.as_ref().and_then(|_| crate::ws::page_url(topic)),
@@ -248,6 +254,7 @@ struct ThreadsPage<'a> {
     site: Site,
     v: &'a ThreadsView,
     oob: bool,
+    controls: bool,
     text: &'a str,
     kind: &'a str,
     policy: &'a str,
@@ -259,6 +266,7 @@ struct ThreadsPage<'a> {
 struct ThreadsLive<'a> {
     v: &'a ThreadsView,
     oob: bool,
+    controls: bool,
 }
 
 #[derive(Template)]
@@ -313,7 +321,7 @@ pub(crate) fn unreadable(id: &str, why: &str) -> askama::Result<String> {
 pub fn host(v: &HostView, part: Part) -> askama::Result<String> {
     let map = Map::of(&v.cpus);
     match part {
-        Part::Page => HostPage { site: Site::new("Host", "host"), v, map, oob: false }.render(),
+        Part::Page | Part::Session => HostPage { site: Site::new("Host", "host", part), v, map, oob: false }.render(),
         Part::Fragment => HostLive { v, map, oob: true }.render(),
     }
 }
@@ -324,17 +332,18 @@ pub fn host(v: &HostView, part: Part) -> askama::Result<String> {
 /// As [`host`].
 pub fn threads(v: &ThreadsView, filter: &ThreadFilter, part: Part) -> askama::Result<String> {
     match part {
-        Part::Page => ThreadsPage {
-            site: Site::new("Threads", &filter.topic()),
+        Part::Page | Part::Session => ThreadsPage {
+            site: Site::new("Threads", &filter.topic(), part),
             v,
             oob: false,
+            controls: part == Part::Session,
             text: filter.text.as_deref().unwrap_or_default(),
             kind: filter.kind.as_deref().unwrap_or_default(),
             policy: filter.policy.as_deref().unwrap_or_default(),
             cpu: filter.cpu.map(|c| c.to_string()).unwrap_or_default(),
         }
         .render(),
-        Part::Fragment => ThreadsLive { v, oob: true }.render(),
+        Part::Fragment => ThreadsLive { v, oob: true, controls: false }.render(),
     }
 }
 
@@ -344,7 +353,7 @@ pub fn threads(v: &ThreadsView, filter: &ThreadFilter, part: Part) -> askama::Re
 /// As [`host`].
 pub fn irqs(v: &IrqsView, part: Part) -> askama::Result<String> {
     match part {
-        Part::Page => IrqsPage { site: Site::new("IRQs", "irqs"), v, oob: false }.render(),
+        Part::Page | Part::Session => IrqsPage { site: Site::new("IRQs", "irqs", part), v, oob: false }.render(),
         Part::Fragment => IrqsLive { v, oob: true }.render(),
     }
 }
@@ -355,7 +364,7 @@ pub fn irqs(v: &IrqsView, part: Part) -> askama::Result<String> {
 /// As [`host`].
 pub fn kernel(v: &KernelView, part: Part) -> askama::Result<String> {
     match part {
-        Part::Page => KernelPage { site: Site::new("Kernel", "kernel"), v, oob: false }.render(),
+        Part::Page | Part::Session => KernelPage { site: Site::new("Kernel", "kernel", part), v, oob: false }.render(),
         Part::Fragment => KernelLive { v, oob: true }.render(),
     }
 }

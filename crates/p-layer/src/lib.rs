@@ -20,5 +20,7 @@ pub mod ui;
 pub mod unitfile;
 pub mod units;
 pub mod view;
+#[cfg(feature = "web")]
+pub mod web;
 pub mod workspaces;
 pub mod ws;

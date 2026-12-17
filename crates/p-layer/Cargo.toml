@@ -20,7 +20,15 @@ path = "src/bin/player.rs"
 # `ring` through p-act; without it the root daemon stays checkable for Linux without a C cross compiler.
 service = ["dep:p-act"]
 # For tests only, never for a release: the scripted broker and the site around it (`p_act::service::broker_testkit`).
-service-tests = ["service", "p-act/broker-test-support"]
+service-tests = ["service", "web", "p-act/broker-test-support"]
+# `player web`: a browser session. It is `pact`'s signer (with its TLS client, for the site's services) and the service's call
+# formats, in the person's own process; nothing of it runs in the root daemon. The tests of it need `ssh-keygen`.
+web = ["service", "p-act/pact-tls"]
+
+[[test]]
+name = "web"
+path = "tests/web.rs"
+required-features = ["service-tests"]
 
 [[test]]
 name = "service"

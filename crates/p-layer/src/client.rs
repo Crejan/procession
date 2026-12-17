@@ -70,6 +70,23 @@ pub fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, GetErr
     )
 }
 
+/// `GET path` on the daemon's socket for a page of a browser session: HTML, with the controls the pages of a session have
+/// ([`crate::server::SESSION_PAGES_HEADER`]).
+///
+/// # Errors
+/// [`GetError`], as for [`get`].
+pub fn get_session_page(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, GetError> {
+    exchange(
+        socket,
+        &format!(
+            "GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: text/html\r\n{}: 1\r\n\r\n",
+            crate::server::SESSION_PAGES_HEADER
+        ),
+        false,
+        timeout,
+    )
+}
+
 /// `POST path` with the JSON `body` on the view socket, as a change: the first message passes a file descriptor
 /// (`crate::fdpass`), which is what the daemon accepts a change on.
 ///
