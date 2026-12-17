@@ -27,6 +27,7 @@ mac/apps/Sources/FrontChecks/Harness.swift	hangGuardDate	guard	func hangGuardDat
 mac/apps/Sources/FrontChecks/Harness.swift	hangGuardTime	guard	func hangGuardTime() -> DispatchTime { .now() + hangGuard }	the hang guard's own pause or clock
 mac/apps/Sources/FrontChecks/Harness.swift	awaited	guard	if Date() > hangGuardAt { return false }	the hang guard's own pause or clock
 mac/apps/Sources/FrontChecks/Harness.swift	awaited	guard	usleep(50_000)	the hang guard's own pause or clock
+mac/apps/Sources/FrontChecks/WindowChecks.swift	windowChecks	duration	let session = PreserveSession(socketPath: path, retry: 0.1, answerWithin: 0.5) { seen.put($0) }	the session's answer deadline is the subject: the peers here never answer, so the check ends when the deadline does, and it names no shorter way to know it ran out; the hang guard is the ceiling beside it
 crates/p-act/src/testing.rs	until	guard	let begun = Instant::now();	the hang guard's own pause or clock
 crates/p-act/src/testing.rs	until	guard	assert!(begun.elapsed() < HANG_GUARD, "never came, in {HANG_GUARD:?}: {what}");	the hang guard's own pause or clock
 crates/p-act/src/testing.rs	until	guard	std::thread::sleep(Duration::from_millis(2));	the hang guard's own pause or clock
