@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 
 use crate::api::{Reply, ReservationRecord};
 use crate::config::HostConfig;
-use crate::host::{Gate, NoticeBody, NoticeFile, busy, gate, notice_text, read_notice_file, write_notice_file};
+use crate::host::{
+    Gate, NoticeBody, NoticeFile, REFUSED_FILE, busy, gate, notice_text, read_notice_file, write_notice_file,
+};
 use crate::validate;
 
 /// Where the copy of the reservation lives on a host.
@@ -565,11 +567,27 @@ pub fn run_busy(state_dir: &Path, now: Timestamp, stale_after: Duration, fail_op
 /// The mark at the end of every PAM line `install` writes, so that `uninstall` removes exactly those.
 pub const PAM_MARK: &str = "# p-lace host";
 
-fn pam_lines(binary: &str) -> (String, String) {
-    (
-        format!("session optional pam_exec.so stdout quiet {binary} host notice {PAM_MARK}"),
-        format!("account requisite pam_exec.so stdout quiet {binary} host gate {PAM_MARK}"),
-    )
+/// A service of the greeter (`gdm-password`, `gdm-fingerprint`, `gdm-smartcard`, `gdm-authd`): there the gate is followed
+/// by `pam_nologin` and `pam_deny`, so that the refusal carries a text the greeter shows (SPEC 8.2).
+fn is_greeter(service: &str) -> bool {
+    service.starts_with("gdm-")
+}
+
+/// The warn line, and the gate's lines: one for every service but a greeter's, three for a greeter's. The gate exits 0 and
+/// both other lines are skipped; it refuses (or cannot run) and `pam_nologin` shows `refused` as an error message
+/// to anyone but uid 0 and returns, and `pam_deny` refuses whatever the text file did.
+fn pam_lines(binary: &str, greeter: bool) -> (String, Vec<String>) {
+    let session = format!("session optional pam_exec.so stdout quiet {binary} host notice {PAM_MARK}");
+    let account = if greeter {
+        vec![
+            format!("account [success=2 default=ignore] pam_exec.so quiet {binary} host gate {PAM_MARK}"),
+            format!("account requisite pam_nologin.so file={DEFAULT_STATE_DIR}/{REFUSED_FILE} {PAM_MARK}"),
+            format!("account requisite pam_deny.so {PAM_MARK}"),
+        ]
+    } else {
+        vec![format!("account requisite pam_exec.so stdout quiet {binary} host gate {PAM_MARK}")]
+    };
+    (session, account)
 }
 
 fn autostart(binary: &str) -> String {
@@ -598,17 +616,15 @@ fn write_file(path: &Path, content: &str, mode: u32) -> std::io::Result<()> {
 }
 
 /// `with` the PAM lines in `original`: the gate before the first `account` (or `@include`) line, the notice at the end.
-fn with_pam_lines(original: &str, binary: &str) -> String {
-    let (session, account) = pam_lines(binary);
+fn with_pam_lines(original: &str, binary: &str, greeter: bool) -> String {
+    let (session, account) = pam_lines(binary, greeter);
     let mut lines: Vec<String> = original.lines().filter(|l| !l.contains(PAM_MARK)).map(str::to_owned).collect();
     let at = lines.iter().position(|l| {
         let t = l.trim_start();
         t.starts_with("account") || t.starts_with("@include")
     });
-    match at {
-        Some(i) => lines.insert(i, account),
-        None => lines.push(account),
-    }
+    let at = at.unwrap_or(lines.len());
+    lines.splice(at..at, account);
     lines.push(session);
     let mut out = lines.join("\n");
     out.push('\n');
@@ -623,11 +639,69 @@ fn without_pam_lines(original: &str) -> String {
     out
 }
 
+/// What a PAM service name stands for under a root.
+enum Service {
+    /// This file, and the link it was reached through, if it is one.
+    File { path: PathBuf, link: Option<PathBuf> },
+    /// There is none (or a link that leads nowhere).
+    Missing,
+    /// A link that does not stay under `<root>/etc`, or goes on for too long: not ours to write through.
+    Left(PathBuf),
+}
+
+/// `<root>/etc/pam.d/<name>`, with a symbolic link followed to the file it names, as long as that stays under
+/// `<root>/etc`. On Debian `gdm-smartcard` is such a link (the alternatives system points it at one of three files);
+/// a write by rename onto the link would replace it with a file and the alternatives system would lose it, so the
+/// lines are written into the file and the link stays a link. An absolute link is read as under `root`.
+fn service_file(root: &Path, name: &str) -> std::io::Result<Service> {
+    let start = root.join("etc/pam.d").join(name);
+    let mut path = start.clone();
+    for _ in 0..8 {
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Service::Missing),
+            Err(e) => return Err(e),
+            Ok(m) if !m.file_type().is_symlink() => {
+                let link = (path != start).then_some(start);
+                return Ok(Service::File { path, link });
+            }
+            Ok(_) => {
+                let to = std::fs::read_link(&path)?;
+                let joined = if to.is_absolute() {
+                    root.join(to.strip_prefix("/").unwrap_or(&to))
+                } else {
+                    path.parent().unwrap_or(root).join(to)
+                };
+                path = lexically_clean(&joined);
+                if !path.starts_with(root.join("etc")) {
+                    return Ok(Service::Left(path));
+                }
+            }
+        }
+    }
+    Ok(Service::Left(path))
+}
+
+fn lexically_clean(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// What `install` did, one line each.
 pub type Report = Vec<String>;
 
 /// Write the PAM lines into the named service files under `root` (`/etc/pam.d/<name>`), the autostart file, the unit and the
-/// tmpfiles line. Idempotent. A named PAM service that has no file is reported and skipped.
+/// tmpfiles line. Idempotent; lines of an earlier release are replaced, not doubled. A named PAM service that has no file
+/// is reported and skipped; a link is written through (see [`service_file`]).
 ///
 /// # Errors
 /// I/O, naming the file.
@@ -636,17 +710,25 @@ pub fn install(root: &Path, cfg: &HostConfig, binary: &str) -> Result<Report, St
     let mut report = Report::new();
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), e.kind());
     for svc in &cfg.pam_services {
-        let path = root.join("etc/pam.d").join(svc);
-        match std::fs::read_to_string(&path) {
-            Ok(original) => {
+        let shown = root.join("etc/pam.d").join(svc);
+        match service_file(root, svc).map_err(|e| io(&shown, e))? {
+            Service::File { path, link } => {
+                let original = std::fs::read_to_string(&path).map_err(|e| io(&path, e))?;
                 let mode = std::fs::metadata(&path).map_err(|e| io(&path, e))?.permissions().mode() & 0o7777;
-                write_file(&path, &with_pam_lines(&original, binary), mode).map_err(|e| io(&path, e))?;
-                report.push(format!("pam: {}", path.display()));
+                write_file(&path, &with_pam_lines(&original, binary, is_greeter(svc)), mode)
+                    .map_err(|e| io(&path, e))?;
+                report.push(match link {
+                    Some(l) => format!("pam: {} (through the link {})", path.display(), l.display()),
+                    None => format!("pam: {}", path.display()),
+                });
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                report.push(format!("skipped, no such PAM service file: {}", path.display()))
-            }
-            Err(e) => return Err(io(&path, e)),
+            Service::Missing => report.push(format!("skipped, no such PAM service file: {}", shown.display())),
+            Service::Left(to) => report.push(format!(
+                "skipped, {} is a link that leaves {}/etc: {}",
+                shown.display(),
+                root.display(),
+                to.display()
+            )),
         }
     }
     let files: [(PathBuf, String, u32); 3] = [
@@ -661,7 +743,7 @@ pub fn install(root: &Path, cfg: &HostConfig, binary: &str) -> Result<Report, St
     Ok(report)
 }
 
-/// Remove exactly what `install` wrote.
+/// Remove exactly what `install` wrote, and the text of the last refusal.
 ///
 /// # Errors
 /// I/O, naming the file.
@@ -670,22 +752,21 @@ pub fn uninstall(root: &Path, cfg: &HostConfig) -> Result<Report, String> {
     let mut report = Report::new();
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), e.kind());
     for svc in &cfg.pam_services {
-        let path = root.join("etc/pam.d").join(svc);
-        match std::fs::read_to_string(&path) {
-            Ok(original) if original.contains(PAM_MARK) => {
+        let shown = root.join("etc/pam.d").join(svc);
+        if let Service::File { path, .. } = service_file(root, svc).map_err(|e| io(&shown, e))? {
+            let original = std::fs::read_to_string(&path).map_err(|e| io(&path, e))?;
+            if original.contains(PAM_MARK) {
                 let mode = std::fs::metadata(&path).map_err(|e| io(&path, e))?.permissions().mode() & 0o7777;
                 write_file(&path, &without_pam_lines(&original), mode).map_err(|e| io(&path, e))?;
                 report.push(format!("pam: {}", path.display()));
             }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io(&path, e)),
         }
     }
     for rel in [
         "etc/xdg/autostart/place-notice.desktop",
         "etc/systemd/system/p-lace-host.service",
         "etc/tmpfiles.d/p-lace.conf",
+        "run/place/refused",
     ] {
         let path = root.join(rel);
         match std::fs::remove_file(&path) {

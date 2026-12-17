@@ -603,6 +603,8 @@ fn place_host_gate_denies_only_when_sure() {
     let o = gate(&h);
     assert_eq!(o.code, 1, "{o:?}");
     assert!(o.stdout.contains("Name alice") && o.stdout.contains("work"), "{o:?}");
+    // the text a greeter shows through `pam_nologin`: what the gate printed, without the line end, written before it exits
+    assert_eq!(std::fs::read_to_string(h.state.path().join("refused")).unwrap(), o.stdout.trim_end());
     for (user, code) in [("alice", 0), ("sharee", 0), ("root", 0), ("admin1", 0), ("dave", 1)] {
         h.env.vars.as_mut().unwrap().insert("PAM_USER".into(), user.into());
         assert_eq!(gate(&h).code, code, "{user}");
@@ -751,13 +753,30 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
     let root = dir();
     let pam = root.path().join("etc/pam.d");
     std::fs::create_dir_all(&pam).unwrap();
-    for (n, c, m) in [("sshd", SSHD, 0o644), ("gdm-password", GDM, 0o600)] {
+    std::fs::create_dir_all(root.path().join("etc/alternatives")).unwrap();
+    for (n, c, m) in [
+        ("sshd", SSHD, 0o644),
+        ("gdm-password", GDM, 0o600),
+        ("gdm-fingerprint", GDM, 0o644),
+        ("gdm-smartcard-sssd-or-password", GDM, 0o644),
+    ] {
         std::fs::write(pam.join(n), c).unwrap();
         std::fs::set_permissions(pam.join(n), std::fs::Permissions::from_mode(m)).unwrap();
     }
+    // Debian's `gdm-smartcard`: a link to the alternatives system, which points at one of the files (absolute, as dpkg
+    // makes it: it is read as under the root, never as the host's own)
+    std::os::unix::fs::symlink("/etc/alternatives/gdm-smartcard", pam.join("gdm-smartcard")).unwrap();
+    std::os::unix::fs::symlink(
+        "/etc/pam.d/gdm-smartcard-sssd-or-password",
+        root.path().join("etc/alternatives/gdm-smartcard"),
+    )
+    .unwrap();
     let cfg = HostConfig::default();
     let report = hostcmd::install(root.path(), &cfg, "/usr/bin/place").unwrap();
-    assert_eq!(report.len(), 5, "{report:?}");
+    // five services (gdm-authd has no file here: said, not written) and the three other files
+    assert_eq!(report.len(), 8, "{report:?}");
+    assert!(report.iter().any(|l| l.starts_with("skipped") && l.contains("gdm-authd")), "{report:?}");
+    assert!(report.iter().any(|l| l.contains("gdm-smartcard-sssd-or-password") && l.contains("through the link")));
     let sshd = std::fs::read_to_string(pam.join("sshd")).unwrap();
     let lines: Vec<&str> = sshd.lines().collect();
     let gate = lines
@@ -770,13 +789,34 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
         lines.last().unwrap(),
         &"session optional pam_exec.so stdout quiet /usr/bin/place host notice # p-lace host"
     );
-    assert!(lines.iter().filter(|l| l.contains("# p-lace host")).count() == 2);
-    let gdm = std::fs::read_to_string(pam.join("gdm-password")).unwrap();
-    assert!(gdm.find("host gate").unwrap() < gdm.find("pam_permit").unwrap());
+    assert!(lines.iter().filter(|l| l.contains("# p-lace host")).count() == 2, "sshd keeps its one gate line");
+    // every greeter service that logs a person in: the gate, then the text, then the refusal, before the other account
+    // lines, and the gate's line without `stdout` (the greeter drops an info message)
+    for n in ["gdm-password", "gdm-fingerprint", "gdm-smartcard-sssd-or-password"] {
+        let gdm = std::fs::read_to_string(pam.join(n)).unwrap();
+        let at =
+            gdm.find("account [success=2 default=ignore] pam_exec.so quiet /usr/bin/place host gate # p-lace host\n");
+        let at = at.unwrap_or_else(|| panic!("{n}: {gdm}"));
+        let tail = &gdm[at..];
+        assert!(
+            tail.lines().skip(1).take(2).eq([
+                "account requisite pam_nologin.so file=/run/place/refused # p-lace host",
+                "account requisite pam_deny.so # p-lace host",
+            ]),
+            "{n}: {gdm}"
+        );
+        assert!(at < gdm.find("pam_permit").unwrap(), "{n}");
+        assert_eq!(gdm.matches("# p-lace host").count(), 4, "{n}: three account lines and the notice");
+    }
     assert_eq!(
         std::fs::metadata(pam.join("gdm-password")).unwrap().permissions().mode() & 0o7777,
         0o600,
         "the mode of the file stays"
+    );
+    // the link is still a link, to the same place, and its file has the lines
+    assert_eq!(
+        std::fs::read_link(pam.join("gdm-smartcard")).unwrap().to_str(),
+        Some("/etc/alternatives/gdm-smartcard")
     );
     // the other files
     let desktop = std::fs::read_to_string(root.path().join("etc/xdg/autostart/place-notice.desktop")).unwrap();
@@ -797,7 +837,17 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
     // idempotent
     hostcmd::install(root.path(), &cfg, "/usr/bin/place").unwrap();
     assert_eq!(std::fs::read_to_string(pam.join("sshd")).unwrap(), sshd);
-    // a host with the gate line without `stdout`, which told a refused person nothing: replaced, not doubled
+    let greeter = std::fs::read_to_string(pam.join("gdm-password")).unwrap();
+    // a host installed by an earlier release: the one gate line, with `stdout`, is replaced by the stack, not doubled
+    let old = GDM.replacen(
+        "account required",
+        "account requisite pam_exec.so stdout quiet /usr/bin/place host gate # p-lace host\naccount required",
+        1,
+    ) + "session optional pam_exec.so stdout quiet /usr/bin/place host notice # p-lace host\n";
+    std::fs::write(pam.join("gdm-password"), old).unwrap();
+    hostcmd::install(root.path(), &cfg, "/usr/bin/place").unwrap();
+    assert_eq!(std::fs::read_to_string(pam.join("gdm-password")).unwrap(), greeter);
+    // and a host with the gate line without `stdout`, which told a refused person nothing: replaced, not doubled
     let old = sshd.replace("stdout quiet /usr/bin/place host gate", "quiet /usr/bin/place host gate");
     assert_ne!(old, sshd);
     std::fs::write(pam.join("sshd"), old).unwrap();
@@ -805,9 +855,12 @@ fn install_writes_exactly_its_lines_once_and_uninstall_removes_exactly_them() {
     assert_eq!(std::fs::read_to_string(pam.join("sshd")).unwrap(), sshd);
     // uninstall: the original files, byte for byte, and the other files gone
     let out = hostcmd::uninstall(root.path(), &cfg).unwrap();
-    assert_eq!(out.len(), 5, "{out:?}");
+    assert_eq!(out.len(), 7, "{out:?}");
     assert_eq!(std::fs::read_to_string(pam.join("sshd")).unwrap(), SSHD);
-    assert_eq!(std::fs::read_to_string(pam.join("gdm-password")).unwrap(), GDM);
+    for n in ["gdm-password", "gdm-fingerprint", "gdm-smartcard-sssd-or-password"] {
+        assert_eq!(std::fs::read_to_string(pam.join(n)).unwrap(), GDM, "{n}");
+    }
+    assert!(std::fs::symlink_metadata(pam.join("gdm-smartcard")).unwrap().file_type().is_symlink());
     for f in [
         "etc/xdg/autostart/place-notice.desktop",
         "etc/systemd/system/p-lace-host.service",

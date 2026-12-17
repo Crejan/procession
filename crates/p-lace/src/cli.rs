@@ -1476,6 +1476,14 @@ fn host_command(command: HostCommand, config: &Config, host: &HostEnv, env: &Env
             match hostcmd::run_gate(&state_dir, &user, host.accounts().as_ref(), env.now, stale) {
                 crate::host::Gate::Allow => ok(String::new()),
                 crate::host::Gate::Deny(why) => {
+                    // The greeter's services show this text through `pam_nologin` (SPEC 8.2); a text that cannot be written
+                    // changes nothing about the refusal.
+                    if let Err(e) = crate::host::write_refused_text(&state_dir, &why) {
+                        host.tell_admin(&format!(
+                            "place host gate: the text of the refusal was not written: {}",
+                            e.kind()
+                        ));
+                    }
                     Outcome { code: crate::host::EXIT_REFUSED, stdout: format!("{why}\n"), stderr: String::new() }
                 }
             }

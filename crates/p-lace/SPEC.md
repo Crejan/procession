@@ -879,7 +879,9 @@ one per poll.
 PAM through `pam_exec`, reading only the local file:
 
 - **Warn** (session phase), in the PAM service files named in
-  `pam_services` (default `sshd`, `gdm-password`):
+  `pam_services` (default `sshd` and the services of the greeter that log a
+  person in: `gdm-password`, `gdm-fingerprint`, `gdm-smartcard`,
+  `gdm-authd`):
   `session optional pam_exec.so stdout quiet /usr/bin/place host notice`.
   For a login not in `allowed_logins` it prints: reserved by NAME (login)
   since ..., until ... or open-ended, purpose. sshd shows PAM info
@@ -888,7 +890,9 @@ PAM through `pam_exec`, reading only the local file:
   entry (`/etc/xdg/autostart/place-notice.desktop`) runs
   `place host notice --desktop`, which shows the same text as a desktop
   notification (`notify-send`).
-- **Enforce** (account phase, only when `mode` is `enforce`):
+- **Enforce** (account phase, only when `mode` is `enforce`), in the same
+  files. In `sshd`, and in any named service whose name does not start
+  with `gdm-`, one line:
   `account requisite pam_exec.so stdout quiet /usr/bin/place host gate`.
   It exits non-zero (login refused, the holder printed) when the resource
   is held, the file is fresh, `mode` is `enforce`, and `PAM_USER` is not
@@ -898,9 +902,60 @@ PAM through `pam_exec`, reading only the local file:
   printed line to the service that asked; without it `pam_exec` discards
   it. `ssh` shows it to the refused person: as a banner before the
   connection closes, or with keyboard-interactive as the text of a
-  request. GDM's greeter replaces it at once with its own "authentication
-  didn't work", so a person refused there is not told why. GDM does not
-  apply the refusal to a screen unlock.
+  request.
+- **Enforce in the greeter's services** (names that start with `gdm-`):
+  GNOME Shell drops a queued info message of a service when GDM sends its
+  own error ("authentication didn't work"), so the gate's line would tell a
+  refused person nothing there; GDM sends a PAM *error* message first and
+  Shell queues it before its own. Three lines take its place:
+
+  ```
+  account [success=2 default=ignore] pam_exec.so quiet /usr/bin/place host gate
+  account requisite pam_nologin.so file=/run/place/refused
+  account requisite pam_deny.so
+  ```
+
+  The gate exits 0 and the other two lines are skipped: the rest of the
+  stack runs as it does without place. The gate refuses, or `pam_exec`
+  cannot run it, and `pam_nologin` runs: for an account that is not uid 0
+  it returns `PAM_AUTH_ERR` and sends the text file as an error message;
+  with the file missing, or for uid 0, it returns `PAM_IGNORE`; `pam_deny`
+  then refuses, so the refusal never depends on the text file. The gate's
+  line has no `stdout`: the info message would be dropped, and kept it
+  would show twice. A uid-0 account of another name than `root` is
+  refused by the gate and not told why: the text changes who is told,
+  never who is refused.
+
+  The gate writes `/run/place/refused` itself, the line it prints without
+  its line end, through a temporary file of its own and a rename, just
+  before it exits non-zero; a text it cannot write is said to the system
+  log and changes nothing about the refusal. The text is not the sync's
+  copy: `claim` and `unclaim` write the copy without the sync, and a text
+  written beside it could name a former holder. It is the same for every
+  refused person (the holders of the copy the gate read), so two refusals at
+  the same moment write the same text, or, if the copy changed between
+  them, one of two copies that were each current; a reader gets one whole
+  text, and the one that is shown can be a former holder only within the
+  lag the copy already has (`poll`). `pam_nologin` reads the file and
+  nothing else does; whoever can write `/run/place` can write the notice
+  (5.5), so the text adds no trust. A text that stays after a refusal is
+  shown again only when `pam_exec` cannot run the gate (below), and then it
+  may name a former holder; `uninstall` removes it, and `/run` is empty
+  after a reboot. GDM does not apply the refusal to a screen unlock.
+- **What the default gates, and what passes it.** Under `enforce`, while
+  the host's copy is fresh, a new login through a service in
+  `pam_services` by an account that is not root, not let in by the
+  reservation and in no exempt group is refused: over ssh, and at the
+  greeter by password, fingerprint, smart card and (where authd is
+  installed) authd. Outside the gate: a session that already runs and the
+  unlock of its screen; the console `login`, `su`, `sudo`, `cron` and
+  `systemd-user`; the greeter's own session service
+  (`gdm-launch-environment`, which logs the login screen in, so that the
+  host still shows one while it is reserved) and automatic login
+  (`gdm-autologin`); every service not named. Not read, and outside the
+  gate until a site names their service in `pam_services`: remote
+  desktops that authenticate by a PAM service of their own (DCV, xrdp,
+  GNOME Remote Desktop).
 - **A fault of the check itself lets the login go on.** With a settings
   file that `gate` cannot use (missing, unreadable, refused for its owner
   or mode, not TOML, a value it cannot take) it exits 0; `notice` then
@@ -910,6 +965,16 @@ PAM through `pam_exec`, reading only the local file:
   person: `pam_exec` hands the service both output streams. A program that
   cannot be run is not covered: `pam_exec` counts that as a failed command,
   so the `requisite` line then refuses every login on those services.
+
+The names are those of gdm3 of Debian 13 (`gdm-password`, `gdm-fingerprint`,
+`gdm-smartcard`) and of authd (`gdm-authd`, Ubuntu); `install` skips a named
+service that has no file and says so, so one list serves both. On Debian
+`gdm-smartcard` is a link of the alternatives system to one of three
+files: `install` and `uninstall` write through a link that stays under
+`/etc` and leave it a link, and skip one that leaves it (they say which); after
+the alternatives system points the link at another file, `install` is run
+again. A host installed by an earlier release gets the stack once: lines of
+`install` are replaced, not added to.
 
 Installed into the named PAM service files only, never into a common
 stack: `cron`, `sudo`, `su`, `systemd-user` and the console `login` must
@@ -1250,7 +1315,7 @@ token_file = "/etc/p-lace/host-token"
 resource = ""                       # default: the short host name
 poll = "30s"
 stale_after = "15m"
-pam_services = ["sshd", "gdm-password"]
+pam_services = ["sshd", "gdm-password", "gdm-fingerprint", "gdm-smartcard", "gdm-authd"]
 ```
 
 - Database: SQLite through `rusqlite` (feature `bundled`), WAL mode, one

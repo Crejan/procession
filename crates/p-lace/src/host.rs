@@ -210,16 +210,33 @@ pub fn read_notice_file(path: &Path) -> std::result::Result<Option<NoticeFile>, 
 /// I/O.
 pub fn write_notice_file(dir: &Path, file: &NoticeFile) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(file).map_err(std::io::Error::other)?;
-    // A name of its own for every write: the sync service and a claim or release on the host write beside each other.
+    write_whole(dir, "reservation.json", &bytes)
+}
+
+/// The text a login that the gate refused is shown on a greeter (SPEC 8.2), `dir/refused`: what the gate printed,
+/// written just before it exits non-zero, whole or not at all.
+///
+/// # Errors
+/// I/O.
+pub fn write_refused_text(dir: &Path, text: &str) -> std::io::Result<()> {
+    write_whole(dir, REFUSED_FILE, text.as_bytes())
+}
+
+/// The name of the refusal text in the directory of the copy; the PAM line of the greeter services names it.
+pub const REFUSED_FILE: &str = "refused";
+
+/// A temporary file of a name of its own in `dir` (writers run beside each other: the sync service, a claim or release
+/// on the host, two refused logins), mode 0644 set explicitly, flushed, then renamed over `dir/name`.
+fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let nth = WRITES.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".reservation.json.{}.{nth}.tmp", std::process::id()));
+    let tmp = dir.join(format!(".{name}.{}.{nth}.tmp", std::process::id()));
     let written = (|| {
         let mut f = OpenOptions::new().write(true).create_new(true).mode(0o644).open(&tmp)?;
         f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, dir.join("reservation.json"))
+        std::fs::rename(&tmp, dir.join(name))
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);

@@ -2,7 +2,7 @@
 id: the-gate-covers-the-greeters-person-logins-and-tells-why
 title: The gate covers every greeter service that logs a person in, and a person it refuses there is told why
 date: 2026-12-11
-status: proposed
+status: accepted
 ---
 # The gate covers every greeter service that logs a person in, and a person it refuses there is told why
 
@@ -123,8 +123,10 @@ printed". Protects: nothing to build.
 
 ## Decision
 
-Proposed: the default `pam_services` is `sshd` plus the greeter services
-that log a person in (B); in those services the gate is followed by
+Decided by the mayor on 2026-12-11, as working out the earlier decisions that
+the default gates the greeter and that a refused person is told why (the
+operator can object): the default `pam_services` is `sshd` plus the greeter
+services that log a person in (B); in those services the gate is followed by
 `pam_nologin` with a text the gate writes and by `pam_deny` (a).
 
 ### Why
@@ -137,10 +139,14 @@ release candidate: the gate refuses on the services named, as the SPEC
 states, and the SPEC's import example puts `enforce` on a realtime host and
 `warn` on a workstation (SPEC 4).
 
-Before (a) is built, two readings of the builder are to be confirmed in
-the sources: that GNOME Shell keeps a PAM error message and shows it before
-GDM's own, and that `pam_nologin` sends the file as `PAM_ERROR_MSG` in the
-account phase.
+Confirmed in the sources before (a) was built (Debian trixie: pam 1.7.0-5,
+gnome-shell 48.7-0+deb13u2, gdm3 48.0-2, from the signed archive): GDM's
+worker sends a PAM error message as `problem` and, when the account phase
+fails, its own "Sorry, that didn't work" as a second `problem`; GNOME Shell
+keeps a queued message of the same type (it drops only those of a lower
+type, the info messages) and shows the earlier one first. `pam_nologin`
+sends the file as `PAM_ERROR_MSG` in the account phase for an account that
+is not uid 0 and returns `PAM_IGNORE` for uid 0 and with the file missing.
 
 ## Consequences
 

@@ -24,7 +24,7 @@ fn an_empty_file_is_the_defaults_of_the_spec() {
     );
     assert_eq!((s.adapter_retries, s.adapter_parallel), (5, 8));
     assert_eq!(c.host.token_file, "/etc/p-lace/host-token");
-    assert_eq!(c.host.pam_services, vec!["sshd", "gdm-password"]);
+    assert_eq!(c.host.pam_services, vec!["sshd", "gdm-password", "gdm-fingerprint", "gdm-smartcard", "gdm-authd"]);
     let p = c.policy();
     assert_eq!(p.max_until.as_secs(), 90 * 86400);
     assert_eq!(p.groups_max_age.as_secs(), 7 * 86400);

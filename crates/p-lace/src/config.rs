@@ -102,7 +102,11 @@ default_fn!(d_timeout, Dur, Dur::secs(60));
 default_fn!(d_token_file, String, "/etc/p-lace/host-token".into());
 default_fn!(d_poll, Dur, Dur::secs(30));
 default_fn!(d_stale, Dur, Dur::secs(15 * 60));
-default_fn!(d_pam, Vec<String>, vec!["sshd".into(), "gdm-password".into()]);
+default_fn!(
+    d_pam,
+    Vec<String>,
+    ["sshd", "gdm-password", "gdm-fingerprint", "gdm-smartcard", "gdm-authd"].map(String::from).to_vec()
+);
 
 /// `[server]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
