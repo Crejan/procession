@@ -63,21 +63,36 @@ fn a_change_is_sent_only_after_the_confirmation() {
     assert!(screen.contains(shown), "the confirmation shows the request: {screen}");
     assert!(screen.contains("nice 0 -> 5"), "and the live value beside the new one: {screen}");
 
-    // Nothing but `y` confirms: not Enter, not `Y`, not a key that confirms elsewhere. Each cancels and sends nothing.
-    for key in every_key().into_iter().filter(|k| *k != Key::Char('y')) {
+    // A change a Change can undo: nothing but Enter sends. Esc leaves; any other key does nothing and stays.
+    for key in every_key().into_iter().filter(|k| *k != Key::Enter) {
         let mut tried = app_at_confirmation();
         assert!(!matches!(tried.key(key), Effect::Send(_)), "{key:?} sent a change");
-        assert!(tried.live(), "{key:?} did not leave the confirmation");
+        let screen = tried.render(100, 30).join("\n");
+        assert_eq!(screen.contains(shown), key != Key::Esc, "{key:?}: Esc leaves, every other key stays: {screen}");
     }
 
-    // `y` sends exactly the request that was shown, once; a second `y` while it waits sends nothing.
-    let effects = vec![app.key(Key::Char('y')), app.key(Key::Char('y'))];
+    // Enter sends exactly the request that was shown, once; a second Enter while it waits sends nothing.
+    let effects = vec![app.key(Key::Enter), app.key(Key::Enter)];
     assert_eq!(sends(&effects), 1);
     let Effect::Send(act) = &effects[0] else { panic!("y did not send") };
     assert_eq!(act.request_line(), shown);
     assert_eq!(act.method, Method::Post);
 
-    // From the views, from a form and from an answer: any one key, then any second one that is not `y`, sends nothing.
+    // What a Change cannot undo (a unit's start): Enter alone does not send it; the second key, `y`, does, once;
+    // nothing else after Enter sends, Enter and Esc included.
+    for key in every_key().into_iter().filter(|k| *k != Key::Char('y')) {
+        let mut unit = app_at_unit_start();
+        assert_eq!(unit.key(Key::Enter), Effect::None, "Enter alone sent an act a Change cannot undo");
+        assert!(!matches!(unit.key(key), Effect::Send(_)), "{key:?} sent after Enter");
+    }
+    let mut unit = app_at_unit_start();
+    let effects = vec![unit.key(Key::Enter), unit.key(Key::Char('y')), unit.key(Key::Char('y'))];
+    assert_eq!(sends(&effects), 1);
+    let Effect::Send(act) = &effects[1] else { panic!("y after Enter did not send") };
+    assert_eq!(act.request_line(), "POST /api/units/ws/a.service/start");
+
+    // From the views, from a form and from an answer: two keys send nothing, for a change takes a form or an act's key,
+    // then Enter (and, for what a Change cannot undo, the second key).
     type Start = Box<dyn Fn() -> App>;
     let starts: Vec<(&str, Start)> = vec![
         (
@@ -127,7 +142,7 @@ fn a_change_is_sent_only_after_the_confirmation() {
             "an answer",
             Box::new(|| {
                 let mut a = app_at_confirmation();
-                a.key(Key::Char('y'));
+                a.key(Key::Enter);
                 a.answered(vec!["done".into()]);
                 a
             }),
@@ -135,10 +150,18 @@ fn a_change_is_sent_only_after_the_confirmation() {
     ];
     for (name, start) in &starts {
         for first in every_key() {
-            for second in every_key().into_iter().filter(|k| *k != Key::Char('y')) {
+            for second in every_key() {
                 let mut a = start();
                 let effects = [a.key(first), a.key(second)];
-                assert_eq!(sends(&effects), 0, "{name}: {first:?} then {second:?} sent a change");
+                // Two keys send only for what a Change can undo or that T1 does not name: the undo of the person's last
+                // change (`u`), and on the units a plain enable or disable (`e`, `d`), each with Enter.
+                let plain = match *name {
+                    "threads" => first == Key::Char('u'),
+                    "units" => matches!(first, Key::Char('u' | 'e' | 'd')),
+                    _ => false,
+                };
+                let direct = plain && second == Key::Enter;
+                assert_eq!(sends(&effects), usize::from(direct), "{name}: {first:?} then {second:?}");
             }
         }
     }
@@ -149,5 +172,13 @@ fn app_at_confirmation() -> App {
     for key in [Key::Char('2'), Key::Char('t'), Key::Tab, Key::Tab, Key::Tab, Key::Char('5'), Key::Enter] {
         app.key(key);
     }
+    app
+}
+
+/// The Units tab with `s` pressed: the confirmation of a start, which a Change cannot undo.
+fn app_at_unit_start() -> App {
+    let mut app = fixture();
+    app.key(Key::Char('5'));
+    app.key(Key::Char('s'));
     app
 }

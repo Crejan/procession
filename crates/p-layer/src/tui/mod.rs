@@ -1,6 +1,6 @@
 //! The state of `player tui`: what the screen shows, which key does what, and the one rule that matters: **a change
-//! leaves this module only as [`Effect::Send`], and that comes out of exactly one place, the key `y` on the
-//! confirmation screen.** The screen of the confirmation is built from the request itself (its method, its path and its
+//! leaves this module only as [`Effect::Send`], and that comes out of exactly one place, the confirmation screen:
+//! `Enter` sends what a change can undo; what it cannot undo needs a second key, `y`, after `Enter`.** The screen of the confirmation is built from the request itself (its method, its path and its
 //! body are the last line of it), so what the person confirms is what is sent. While a form, a confirmation or an
 //! answer is on the screen the views stand still, so that the act does not change under the person's eyes.
 //!
@@ -104,6 +104,9 @@ pub struct Act {
     pub shape: Shape,
     /// What it does, in words, from the rows on the screen.
     pub what: Vec<String>,
+    /// True for what a Change cannot undo (a unit's start, stop, restart, enable with replace, a debug wrapper): `Enter`
+    /// alone does not send it, a second key does (T1, answer b).
+    pub second_key: bool,
 }
 
 impl Act {
@@ -154,7 +157,8 @@ struct Form {
 enum Mode {
     Browse,
     Form(Form),
-    Confirm(Act),
+    /// The act on the screen; the flag is true once `Enter` was pressed on an act that needs the second key.
+    Confirm(Act, bool),
     /// The request is out; its answer fills this (see [`App::answered`]).
     Waiting,
     Result(Vec<String>),
@@ -393,21 +397,47 @@ impl App {
         match std::mem::replace(&mut self.mode, Mode::Browse) {
             Mode::Browse => self.browse(key),
             Mode::Form(form) => self.form(form, key),
-            Mode::Confirm(act) => {
-                // The only way out of this module for a change.
-                if key == Key::Char('y') {
-                    self.mode = Mode::Waiting;
-                    Effect::Send(act)
-                } else {
-                    self.note = "cancelled: nothing was sent".into();
-                    Effect::None
-                }
-            }
+            Mode::Confirm(act, asked) => self.confirm(act, asked, key),
             Mode::Waiting => {
                 self.mode = Mode::Waiting;
                 Effect::None
             }
             Mode::Result(_) => Effect::Refresh,
+        }
+    }
+
+    /// T1, answer b: `Enter` applies, `Esc` leaves. An act a Change cannot undo needs a second key, `y`, after `Enter`.
+    /// Any other key does nothing, and the note says so. The only way out of this module for a change.
+    fn confirm(&mut self, act: Act, asked: bool, key: Key) -> Effect {
+        match (key, asked) {
+            (Key::Esc, _) => {
+                self.note = "cancelled: nothing was sent".into();
+                Effect::None
+            }
+            (Key::Enter, false) if !act.second_key => {
+                self.note.clear();
+                self.mode = Mode::Waiting;
+                Effect::Send(act)
+            }
+            (Key::Enter, false) => {
+                self.mode = Mode::Confirm(act, true);
+                Effect::None
+            }
+            (Key::Char('y'), true) => {
+                self.note.clear();
+                self.mode = Mode::Waiting;
+                Effect::Send(act)
+            }
+            _ => {
+                self.note = if asked {
+                    "nothing sent: y sends it, Esc leaves; no other key does anything"
+                } else {
+                    "nothing sent: Enter applies, Esc leaves; no other key does anything"
+                }
+                .into();
+                self.mode = Mode::Confirm(act, asked);
+                Effect::None
+            }
         }
     }
 
@@ -496,14 +526,18 @@ impl App {
                 self.open(FormKind::UnitDebug, Some(target.clone()), &title, vec!["preset"]);
             }
             (Target::Unit { ws, row }, 'B') => {
-                self.mode = Mode::Confirm(unit_act(
-                    ws,
-                    row,
-                    "debug",
-                    Method::Delete,
-                    Shape::UnitDebug,
-                    "take the debug wrapper away from",
-                ));
+                self.mode = Mode::Confirm(
+                    unit_act(
+                        ws,
+                        row,
+                        "debug",
+                        Method::Delete,
+                        Shape::UnitDebug,
+                        "take the debug wrapper away from",
+                        true,
+                    ),
+                    false,
+                );
             }
             (Target::Unit { ws, row }, 'l') => {
                 self.journal = Journal { ws: ws.clone(), unit: name_of(row), ..Journal::default() };
@@ -511,15 +545,18 @@ impl App {
                 self.note.clear();
             }
             (Target::Unit { ws, row }, verb @ ('s' | 'x' | 'r' | 'e' | 'E' | 'd')) => {
-                let (route, words) = match verb {
-                    's' => ("start", "start"),
-                    'x' => ("stop", "stop"),
-                    'r' => ("restart", "restart"),
-                    'e' => ("enable", "enable"),
-                    'E' => ("force-enable", "enable, replacing a conflicting link of"),
-                    _ => ("disable", "disable"),
+                // Start, stop, restart and the replacing enable are what T1 names as not undone by a Change; enable and
+                // disable are not in its list.
+                let (route, words, second_key) = match verb {
+                    's' => ("start", "start", true),
+                    'x' => ("stop", "stop", true),
+                    'r' => ("restart", "restart", true),
+                    'e' => ("enable", "enable", false),
+                    'E' => ("force-enable", "enable, replacing a conflicting link of", true),
+                    _ => ("disable", "disable", false),
                 };
-                self.mode = Mode::Confirm(unit_act(ws, row, route, Method::Post, Shape::UnitDone, words));
+                self.mode =
+                    Mode::Confirm(unit_act(ws, row, route, Method::Post, Shape::UnitDone, words, second_key), false);
             }
             _ => {}
         }
@@ -537,25 +574,29 @@ impl App {
             other => plain(other),
         };
         let id = plain(&change["id"]);
-        self.mode = Mode::Confirm(Act {
-            method: Method::Post,
-            path: format!("/api/changes/{id}/revert"),
-            body: String::new(),
-            shape: Shape::Done,
-            what: vec![
-                format!("Undo your last change {id}:"),
-                format!(
-                    "  {} of thread {} {} was {} and was set to {}; it is {} now",
-                    plain(&change["knob"]),
-                    plain(&change["tid"]),
-                    plain(&change["comm"]),
-                    value(&change["from"]),
-                    value(&change["to"]),
-                    value(&change["effective"])
-                ),
-                format!("  the old value {} is put back, if the daemon's rules take it", value(&change["from"])),
-            ],
-        });
+        self.mode = Mode::Confirm(
+            Act {
+                second_key: false,
+                method: Method::Post,
+                path: format!("/api/changes/{id}/revert"),
+                body: String::new(),
+                shape: Shape::Done,
+                what: vec![
+                    format!("Undo your last change {id}:"),
+                    format!(
+                        "  {} of thread {} {} was {} and was set to {}; it is {} now",
+                        plain(&change["knob"]),
+                        plain(&change["tid"]),
+                        plain(&change["comm"]),
+                        value(&change["from"]),
+                        value(&change["to"]),
+                        value(&change["effective"])
+                    ),
+                    format!("  the old value {} is put back, if the daemon's rules take it", value(&change["from"])),
+                ],
+            },
+            false,
+        );
     }
 
     fn form(&mut self, mut form: Form, key: Key) -> Effect {
@@ -582,7 +623,7 @@ impl App {
                 }
                 match build(&form) {
                     Ok(act) => {
-                        self.mode = Mode::Confirm(act);
+                        self.mode = Mode::Confirm(act, false);
                         return Effect::None;
                     }
                     Err(why) => form.error = why,
@@ -604,7 +645,7 @@ impl App {
         let (lines, selected) = match &self.mode {
             Mode::Browse => self.body(),
             Mode::Form(form) => (form_lines(form), None),
-            Mode::Confirm(act) => (confirm_lines(act), None),
+            Mode::Confirm(act, asked) => (confirm_lines(act, *asked), None),
             Mode::Waiting => (vec!["sent; waiting for the daemon's answer".into()], None),
             Mode::Result(lines) => (lines.clone(), None),
         };
@@ -672,14 +713,18 @@ impl App {
                 _ => "q quit  1-6 tab  u undo my last change",
             },
             Mode::Form(_) => "Enter to the confirmation  Tab next field  Esc cancel",
-            Mode::Confirm(_) => "y sends it, any other key cancels",
+            Mode::Confirm(act, asked) => match (act.second_key, asked) {
+                (false, _) => "Enter applies  Esc leaves",
+                (true, false) => "Enter asks once more  Esc leaves",
+                (true, true) => "y sends it  Esc leaves",
+            },
             Mode::Waiting => "",
             Mode::Result(_) => "any key goes back",
         }
     }
 }
 
-fn unit_act(ws: &str, row: &Value, route: &str, method: Method, shape: Shape, words: &str) -> Act {
+fn unit_act(ws: &str, row: &Value, route: &str, method: Method, shape: Shape, words: &str, second_key: bool) -> Act {
     let name = name_of(row);
     let now = if row["linked"].as_bool() == Some(true) {
         format!("{} {}", plain(&row["active_state"]), plain(&row["sub_state"]))
@@ -687,6 +732,7 @@ fn unit_act(ws: &str, row: &Value, route: &str, method: Method, shape: Shape, wo
         format!("link {}", plain(&row["link"]))
     };
     Act {
+        second_key,
         method,
         path: format!("/api/units/{ws}/{name}/{route}"),
         body: String::new(),
@@ -732,6 +778,7 @@ fn build(form: &Form) -> Result<Act, String> {
             let cpus = value(0).ok_or("name the CPUs")?;
             let irq = plain(&row["irq"]);
             Ok(Act {
+                second_key: false,
                 method: Method::Post,
                 path: format!("/api/irqs/{irq}/affinity"),
                 body: serde_json::json!({ "cpus": cpus }).to_string(),
@@ -789,11 +836,12 @@ fn build(form: &Form) -> Result<Act, String> {
                 what.push(format!("  nice {} -> {n}", live("nice")));
             }
             let shape = if now.is_some() { Shape::Done } else { Shape::UnitTuned };
-            Ok(Act { method: Method::Post, path, body, shape, what })
+            Ok(Act { second_key: false, method: Method::Post, path, body, shape, what })
         }
         (FormKind::UnitDebug, Target::Unit { ws, row }) => {
             let preset = value(0).ok_or("name the preset")?;
             Ok(Act {
+                second_key: true,
                 method: Method::Post,
                 path: format!("/api/units/{ws}/{}/debug", name_of(row)),
                 body: serde_json::json!({ "preset": preset }).to_string(),
@@ -829,13 +877,24 @@ fn form_lines(form: &Form) -> Vec<String> {
     out
 }
 
-fn confirm_lines(act: &Act) -> Vec<String> {
+fn confirm_lines(act: &Act, asked: bool) -> Vec<String> {
     let mut out = act.what.clone();
     out.push(String::new());
     out.push("It is sent as:".into());
     out.push(format!("  {}", table::shown(&act.request_line())));
     out.push(String::new());
-    out.push("Press y to send it. Any other key cancels, and nothing is sent.".into());
+    out.extend(match (act.second_key, asked) {
+        (false, _) => vec!["Enter applies it. Esc leaves, and nothing is sent.".to_owned()],
+        (true, false) => vec![
+            "A change cannot undo this.".to_owned(),
+            "Enter, and then a second key (y) that the next screen names, sends it. Esc leaves, and nothing is sent."
+                .to_owned(),
+        ],
+        (true, true) => vec![
+            "A change cannot undo this. Nothing is sent yet.".to_owned(),
+            "Press y to send it. Esc leaves, and nothing is sent. Enter and every other key do nothing.".to_owned(),
+        ],
+    });
     out
 }
 

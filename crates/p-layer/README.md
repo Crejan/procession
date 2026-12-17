@@ -310,8 +310,11 @@ the text filter, `q` quits. On the selected row:
 **The confirmation.** No key makes a change by itself. A form's `Enter`, or
 the key of a unit's act or `u`, opens a screen that says what will be done
 with the values read from the row beside the new ones, and as its last line
-the request as it is sent (method, path, body). `y` sends it; every other
-key cancels and sends nothing. While a form, a confirmation or an answer is
+the request as it is sent (method, path, body). `Enter` sends it and `Esc`
+leaves; for what a change cannot undo (a unit's `s`, `x`, `r`, `E` and the
+debug wrapper `b`, `B`) `Enter` opens a second screen, which names the key
+`y` that sends it. Any other key does nothing and the line above the hints
+says so; nothing is sent until the act's own keys have been pressed. While a form, a confirmation or an answer is
 on the screen the views are not read again, so the act does not change under
 your eyes; the answer (or the daemon's refusal with the check that refused
 it) stays until a key. The daemon does not take the live value you saw as a

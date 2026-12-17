@@ -522,7 +522,11 @@ Both run on the host, as the user, and can do everything the pages can.
   the selected row the action the CLI has for it, sent as the request the CLI
   sends. **T1, the confirmation:** a change is sent only after a screen that
   shows what will be done, the live values beside the new ones and the
-  request itself; one key, `y`, sends it and every other cancels. Built, as
+  request itself; `Enter` applies and `Esc` leaves, and for what a Change
+  cannot undo (a unit's start, stop, restart, enable replacing a link, a debug
+  wrapper set or cleared) `Enter` is followed by a second key, `y`, that the
+  screen names, so a stopped realtime process is never one key away; any other
+  key does nothing, and says so. Built, as
   the CLI does it: the views are read over the HTTP routes once a second,
   not over the WebSocket (whose topics for units and logs are not built).
   Not in it: `ws add|remove` and `linger`, which are commands of their own.
