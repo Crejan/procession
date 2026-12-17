@@ -101,6 +101,20 @@ call for login root retune any thread whose four uids are 0, within the
 target's limits. Built for an approved call through the service and for the
 CLI's own threads (the person is the uid the kernel read from the socket).
 
+An administrator is root (uid 0) or an account that is a member of
+`admin_group`, read from the account database at every act like `user_group`
+(the account's uid must name the same login back). The CLI's acts are made
+as the one the kernel read from the socket: an administrator tunes any
+thread, a kernel thread and an IRQ thread included, and an IRQ's affinity;
+the rows that bound a person (the thread's owner, a kernel thread, the
+allowed set, the target's limits) do not bound them, and `user_group` does
+not either. What stays is what makes a value one the kernel can take: a
+policy offered (other, fifo, rr), CPUs that are online, a value in its range.
+Anyone else is refused `not_admin` on an IRQ, and keeps the person's rows on
+a thread (`not_own_thread`, `kernel_thread`): asking for the act another way
+gives no more. Built for the CLI; not built for the service and the pages,
+which need the delegation to name the admin group.
+
 A thread is a person's own when all four of its uids (real, effective,
 saved, filesystem) equal the person's uid. A kernel thread is never
 changed for a person.
@@ -182,7 +196,7 @@ by one path for a person's agent and for a person's browser.
   groups the host gives it, `user_group` among them (see Authorization); an
   admin act also needs the delegation to name the admin group. The journal
   records the uid and the call's identifier. Built for a person's own
-  thread; the admin act is not built.
+  thread; the admin act is not built for the service.
 - **A browser session is a delegation.** The person opens it as they
   start an agent: `pledge agents start`, with its presence check, piped
   into `ssh -L 8080:<socket of player web> host player web`. `player web`
@@ -235,7 +249,12 @@ undo of a nice raise is refused. The old value comes from the daemon's own
 record, never from the call. An undo does not outlive a daemon restart. A
 change that has a later change of the same knob on the same thread is not
 undone before that one (`not_latest_change`); an undone change leaves the
-record. Built for a person's own threads; not built for IRQs.
+record. Built for the CLI: a person's own threads, and an administrator's acts
+on any thread and on IRQs (an administrator's act is undone by the
+administrator's rules, and refused `not_admin` once they are none). An IRQ
+is a subject of its own: a later change of another IRQ holds nothing back.
+Undoing an IRQ's affinity writes the old mask back; the CPU the kernel picks
+inside the mask (`effective_affinity_list`) may not be the one before.
 
 - **Unit (persistent).** `CPUAffinity`, `CPUSchedulingPolicy`,
   `CPUSchedulingPriority`, `Nice` written into the workspace unit file
@@ -391,18 +410,19 @@ Both run on the host, as the user, and can do everything the pages can.
   - Tuning: `tune --tid <tid> [--cpus] [--policy] [--priority] [--nice]`
     (a thread, and as admin a kernel thread or an IRQ thread), `irq <n>
     --cpus`, `changes` (the caller's recent changes, each with its id),
-    `undo [<id>]` (reverts one, by default the caller's last). Built for a
-    person's own thread (`tune`, `changes`, `undo`): `tune` takes the live
+    `undo [<id>]` (reverts one, by default the caller's last). Built:
+    `tune`, `irq`, `changes`, `undo`. `tune` takes the live
     values as `from`, applies affinity, policy and nice in that order and stops
     at the first refusal, naming what it did before; the routes are
-    `POST /api/threads/<tid>/tuning`, `GET /api/changes` and
-    `POST /api/changes/<id>/revert`, and a change is accepted only on a
+    `POST /api/threads/<tid>/tuning`, `POST /api/irqs/<n>/affinity`,
+    `GET /api/changes` and `POST /api/changes/<id>/revert`, and a change is accepted only on a
     connection whose first message passed a file descriptor (S1 A: an SSH
     channel carries bytes only, so nothing sent to a forwarded port can
     pass one; the daemon reads the first bytes of every connection with
     `recvmsg` and closes what came with them). A relay that the user writes
-    and runs on the host to speak the handshake is the residual. The kernel
-    thread, IRQ and other-person acts of an admin, and `irq`, are not built.
+    and runs on the host to speak the handshake is the residual. The
+    priority of an IRQ thread is `tune` on its tid. `irq` takes the IRQ's live
+    affinity as `from` and answers with the CPUs the kernel serves it on.
   - Units: `ws list`, `ws add|remove <dir>`, `status [<unit>]`,
     `start|stop|restart|enable|disable <unit>`, `enable <unit> --replace`
     (replaces a conflicting link), `tune <unit> [--cpus] [--policy]
@@ -424,7 +444,7 @@ Both run on the host, as the user, and can do everything the pages can.
 ```toml
 socket = "/run/p-layer/p-layer.sock"
 # listen = "127.0.0.1:3100"          # read-only TCP, off by default
-admin_group = "wheel"
+admin_group = "wheel"                # root and its members are administrators
 sample_interval = "1s"               # at least 100ms
 
 [[debug_wrapper]]                    # in addition to the presets
@@ -448,8 +468,8 @@ container; the hardening is a drop-in beside it
 drop-in fits the daemon, drops none of the capabilities named below and
 hides no process. It carries no `RestrictRealtime`, which would refuse a
 realtime policy on a person's own thread. One of its lines goes when IRQ
-tuning is built: `ProtectKernelTunables` (it makes `/proc/irq` read-only);
-another, `ProtectHome`, goes with workspaces. It needs `CAP_SYS_NICE`
+tuning is built: `ProtectKernelTunables` (it made `/proc/irq` read-only; it is
+gone from the drop-in); another, `ProtectHome`, goes with workspaces. It needs `CAP_SYS_NICE`
 (other users' threads), write access to `/proc/irq/*` (root-owned files) and
 `CAP_SETUID`/`CAP_SETGID` (acting as a user); in practice root. Without
 them it serves read-only and says which capability is missing.
@@ -491,9 +511,10 @@ re-prioritise any process.
 1. Read-only daemon: socket, identity, WebSocket, Host, Threads, IRQs and
    Kernel pages.
 2. The CLI on the views; tuning of threads and IRQs with authorization,
-   the change journal and undo, in the CLI. Built for a person's own
-   threads (`tune`, `changes`, `undo`, S1 A); not built: IRQs (`irq`), the
-   admin acts, and a change journal beyond the daemon's stderr lines.
+   the change journal and undo, in the CLI. Built (`tune`, `irq`, `changes`,
+   `undo`, S1 A): a person's own threads, and the administrator's acts on
+   any thread and on IRQs; not built: a change journal beyond the daemon's
+   stderr lines.
 3. Workspaces and lifecycle, logs, debug wrappers, in the CLI.
 4. The service `player` and `player web`:
    - `player service` with the views, for agents. Built.

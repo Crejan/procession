@@ -17,6 +17,10 @@
 //! A revert (`Engine::revert`) is an act like any other, from the record's `to` back to its `from`; its line has one
 //! more member at the end, `revert_of=<call of the act it undoes>`.
 //!
+//! An administrator's act (`Engine::act_admin`, `Engine::irq_act`) has `admin=1` after `uid`, also where it was
+//! refused for the person is no administrator. An act on an IRQ's affinity has `irq=<n>` in the place of `tgid`,
+//! `tid`, `start_time` and `comm`. A revert is made under the authority of the act it undoes.
+//!
 //! `result` is `done`, `refused:<check>` or `failed:<cause>`; `uid` is `-` before the person is resolved; `effective`
 //! is there whenever a value was read back. An act that may have hit a replaced or vanished thread adds a line of its
 //! own before it, `player: alarm: acted on a replaced or vanished thread:` with the same fields.
@@ -29,12 +33,12 @@ use std::time::SystemTime;
 
 use p_roc::change::{Applied, Change};
 use p_roc::sys::{self, Knobs};
-use p_roc::{Root, cpus, limits, task, usher};
+use p_roc::{CpuSet, Root, cpus, limits, task, usher};
 
 use crate::act::{self, Knob, Reply, Request};
-use crate::authz::{AllowedCpus, Facts, Refusal, TargetLimits};
+use crate::authz::{AllowedCpus, Facts, Refusal, Role, TargetLimits};
 use crate::config::Config;
-use crate::person::{self, Accounts};
+use crate::person::{self, Accounts, Person};
 
 /// The most acts the record keeps per uid; the oldest is dropped.
 pub const RECORD_PER_UID: usize = 64;
@@ -54,18 +58,20 @@ pub struct Act {
     pub login: String,
     /// The person's uid.
     pub uid: u32,
-    /// The process.
+    /// The process; 0 for an IRQ.
     pub tgid: i32,
-    /// The thread.
+    /// The thread; 0 for an IRQ.
     pub tid: i32,
-    /// The thread's start time.
+    /// The thread's start time; 0 for an IRQ.
     pub start_time: u64,
-    /// The thread's name, as the threads view shows it.
+    /// The thread's name, as the threads view shows it; `irq <n>` for an IRQ.
     pub comm: String,
     /// What was applied, with the call's `from` and `to`.
     pub change: Change,
     /// The value read back after the write, in the text form of p-roc's `Change::live`.
     pub effective: String,
+    /// Whether the act was made as an administrator; its undo is too.
+    pub admin: bool,
     /// When the act was done.
     pub time: SystemTime,
 }
@@ -76,15 +82,39 @@ impl Act {
     pub fn describe(&self) -> (&'static str, String, String) {
         match knob_of(&self.change) {
             Some(knob) => knob_text(&knob),
-            None => ("irq", self.change.from_text(), self.change.revert().from_text()),
+            None => (act::IRQ_AFFINITY, self.change.from_text(), self.change.revert().from_text()),
         }
     }
+
+    /// The IRQ of an act on an IRQ.
+    #[must_use]
+    pub fn irq(&self) -> Option<u32> {
+        match self.change {
+            Change::SetIrqAffinity { irq, .. } | Change::SetIrqThreadPriority { irq, .. } => Some(irq),
+            _ => None,
+        }
+    }
+}
+
+/// An act on an IRQ's affinity: the CPUs it has (`from`, as the caller read them) and the ones asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrqRequest {
+    /// The person's login, as the daemon read it from the kernel's uid.
+    pub login: String,
+    /// The call.
+    pub call_id: String,
+    /// The IRQ.
+    pub irq: u32,
+    /// The live value; the act writes only while it is still this.
+    pub from: CpuSet,
+    /// The value asked for.
+    pub to: CpuSet,
 }
 
 /// The engine: the lock, the record, and where it reads and whom it asks.
 pub struct Engine<A> {
     accounts: A,
-    /// Only `user_group` of the daemon's configuration.
+    /// Only `user_group` and `admin_group` of the daemon's configuration.
     config: Config,
     root: Root,
     usher_config: PathBuf,
@@ -101,13 +131,67 @@ enum End {
     Failed { cause: String, effective: Option<String>, alarm: Option<&'static str> },
 }
 
+/// Under whose rows an act is made: the person's (they must be in `user_group`), or an administrator's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Authority {
+    Person,
+    Admin,
+}
+
+/// What a journal line says of a request, whichever its subject.
+struct Entry {
+    call_id: String,
+    login: String,
+    /// The members after `uid`: the thread's, or the IRQ's.
+    subject: String,
+    knob: &'static str,
+    from: String,
+    to: String,
+}
+
+impl Entry {
+    fn of(request: &Request) -> Self {
+        let (knob, from, to) = knob_text(&request.knob);
+        Self {
+            call_id: request.call_id.clone(),
+            login: request.login.clone(),
+            subject: format!(
+                "tgid={} tid={} start_time={} comm={}",
+                request.tgid,
+                request.tid,
+                request.start_time,
+                field(&request.comm)
+            ),
+            knob,
+            from,
+            to,
+        }
+    }
+
+    fn of_irq(request: &IrqRequest) -> Self {
+        Self {
+            call_id: request.call_id.clone(),
+            login: request.login.clone(),
+            subject: format!("irq={}", request.irq),
+            knob: act::IRQ_AFFINITY,
+            from: request.from.to_string(),
+            to: request.to.to_string(),
+        }
+    }
+}
+
 impl<A: Accounts> Engine<A> {
-    /// An engine entitling the members of `config`'s `user_group`, asking `accounts`, reading every file under
-    /// `root`, and p-usher's configuration at `usher_config` (on a host: [`usher::CONFIG_PATH`]).
+    /// An engine entitling the members of `config`'s `user_group` and treating root and the members of its
+    /// `admin_group` as administrators, asking `accounts`, reading every file under `root`, and p-usher's
+    /// configuration at `usher_config` (on a host: [`usher::CONFIG_PATH`]).
     pub fn new(config: &Config, accounts: A, root: Root, usher_config: impl Into<PathBuf>) -> Self {
         Self {
             accounts,
-            config: Config { user_group: config.user_group.clone(), ..Config::default() },
+            config: Config {
+                user_group: config.user_group.clone(),
+                admin_group: config.admin_group.clone(),
+                ..Config::default()
+            },
             root,
             usher_config: usher_config.into(),
             record: Mutex::default(),
@@ -130,14 +214,40 @@ impl<A: Accounts> Engine<A> {
         knobs: &mut dyn Knobs,
         log: &mut dyn FnMut(&str),
     ) -> Reply {
-        self.act_inner(uid, request, None, knobs, log)
+        self.act_inner(uid, request, None, Authority::Person, knobs, log)
+    }
+
+    /// [`Engine::act_as`] as an administrator: any thread, a kernel thread included, bound by no limit of the
+    /// target and not by `user_group`. A caller who is neither root nor in `admin_group` is refused `not_admin`
+    /// before the target is read.
+    pub fn act_admin(&self, uid: u32, request: &Request, knobs: &mut dyn Knobs, log: &mut dyn FnMut(&str)) -> Reply {
+        self.act_inner(Some(uid), request, None, Authority::Admin, knobs, log)
+    }
+
+    /// An administrator's act on an IRQ's affinity. A caller who is no administrator is refused `not_admin` before
+    /// the IRQ is read.
+    pub fn irq_act(&self, uid: u32, request: &IrqRequest, knobs: &mut dyn Knobs, log: &mut dyn FnMut(&str)) -> Reply {
+        self.irq_inner(uid, request, None, knobs, log)
+    }
+
+    /// Whether the account with `uid` is an administrator: root, or a member of `admin_group`.
+    ///
+    /// # Errors
+    /// `person_unknown`, `person_uid_shared`, or `account_database_unavailable`.
+    pub fn is_admin(&self, uid: u32) -> Result<bool, Refusal> {
+        let login = self.login_of(uid)?;
+        match person::resolve_admin(&login, &self.config, &self.accounts) {
+            Ok(_) => Ok(true),
+            Err(Refusal::NotAdmin) => Ok(false),
+            Err(r) => Err(r),
+        }
     }
 
     /// Reverts the act of `uid` whose call is `id` (or is the only one that starts with it): the value the act wrote
-    /// is put back to the one it replaced, checked by the same rules as any change, so it is refused where they
-    /// would refuse the old value. The reverted act leaves the record. A call that is not in `uid`'s record, in
-    /// any way, is refused `not_own_change`; an act with a later change of the same knob on the same thread is
-    /// refused `not_latest_change`.
+    /// is put back to the one it replaced, checked by the same rules as any change (an administrator's act by the
+    /// administrator's), so it is refused where they would refuse the old value. The reverted act leaves the record.
+    /// A call that is not in `uid`'s record, in any way, is refused `not_own_change`; an act with a later change of
+    /// the same knob on the same subject is refused `not_latest_change`.
     pub fn revert(&self, uid: u32, id: &str, knobs: &mut dyn Knobs, log: &mut dyn FnMut(&str)) -> Reply {
         let unavailable = |r: Refusal| act::refused(r, REFUSED);
         let login = match self.login_of(uid) {
@@ -151,14 +261,16 @@ impl<A: Accounts> Engine<A> {
                 (0..mine.len()).filter(|&i| !id.is_empty() && mine[i].call_id.starts_with(id)).collect();
             let [at] = matching.as_slice() else { return unavailable(Refusal::NotOwnChange) };
             let found = mine[*at];
-            let same_knob = |a: &Act| {
-                a.tid == found.tid && std::mem::discriminant(&a.change) == std::mem::discriminant(&found.change)
-            };
-            if mine[at + 1..].iter().any(|a| same_knob(a)) {
+            if mine[at + 1..].iter().any(|a| found.change.then(&a.change).is_some()) {
                 return unavailable(Refusal::NotLatestChange);
             }
             found.clone()
         };
+        let authority = if original.admin { Authority::Admin } else { Authority::Person };
+        if let Change::SetIrqAffinity { irq, from, to } = &original.change {
+            let request = IrqRequest { login, call_id: new_call_id(), irq: *irq, from: to.clone(), to: from.clone() };
+            return self.irq_inner(uid, &request, Some(&original.call_id), knobs, log);
+        }
         let Some(knob) = knob_of(&original.change.revert()) else { return unavailable(Refusal::AdminOnly) };
         let request = Request {
             login,
@@ -169,7 +281,7 @@ impl<A: Accounts> Engine<A> {
             comm: original.comm.clone(),
             knob,
         };
-        self.act_inner(Some(uid), &request, Some(&original.call_id), knobs, log)
+        self.act_inner(Some(uid), &request, Some(&original.call_id), authority, knobs, log)
     }
 
     fn act_inner(
@@ -177,29 +289,24 @@ impl<A: Accounts> Engine<A> {
         expected: Option<u32>,
         request: &Request,
         revert_of: Option<&str>,
+        authority: Authority,
         knobs: &mut dyn Knobs,
         log: &mut dyn FnMut(&str),
     ) -> Reply {
-        let (uid, end) = self.run(request, expected, revert_of, knobs);
-        let line = |result: &str, effective: Option<&str>| fields(request, uid, result, effective, revert_of);
-        match end {
-            End::Done { reply, effective } => {
-                log(&format!("player: act {}", line("done", Some(&effective))));
-                reply
-            }
-            End::Refused(r) => {
-                log(&format!("player: act {}", line(&format!("refused:{r}"), None)));
-                act::refused(r, REFUSED)
-            }
-            End::Failed { cause, effective, alarm } => {
-                if let Some(why) = alarm {
-                    let fields = line(&format!("failed:{why}"), effective.as_deref());
-                    log(&format!("player: alarm: acted on a replaced or vanished thread: {fields}"));
-                }
-                log(&format!("player: act {}", line(&format!("failed:{cause}"), effective.as_deref())));
-                act::failed()
-            }
-        }
+        let (uid, end) = self.run(request, expected, revert_of, authority, knobs);
+        finish(&Entry::of(request), uid, end, revert_of, authority, log)
+    }
+
+    fn irq_inner(
+        &self,
+        expected: u32,
+        request: &IrqRequest,
+        revert_of: Option<&str>,
+        knobs: &mut dyn Knobs,
+        log: &mut dyn FnMut(&str),
+    ) -> Reply {
+        let (uid, end) = self.run_irq(request, expected, revert_of, knobs);
+        finish(&Entry::of_irq(request), uid, end, revert_of, Authority::Admin, log)
     }
 
     /// The login of the account with `uid`, for a change on that person's behalf.
@@ -235,53 +342,137 @@ impl<A: Accounts> Engine<A> {
         self.record.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The person `login` names, entitled or an administrator as `authority` says, and, where the caller's uid is
+    /// known, the same uid. A refusal comes with the uid it is logged under: the login's, once it resolved.
+    fn person(
+        &self,
+        login: &str,
+        expected: Option<u32>,
+        authority: Authority,
+    ) -> Result<Person, (Option<u32>, Refusal)> {
+        let person = match authority {
+            Authority::Person => person::resolve(login, &self.config, &self.accounts),
+            Authority::Admin => person::resolve_admin(login, &self.config, &self.accounts),
+        }
+        .map_err(|r| (None, r))?;
+        if expected.is_some_and(|uid| uid != person.uid) {
+            return Err((Some(person.uid), Refusal::PersonUidShared));
+        }
+        Ok(person)
+    }
+
     fn run(
         &self,
         request: &Request,
         expected: Option<u32>,
         revert_of: Option<&str>,
+        authority: Authority,
         knobs: &mut dyn Knobs,
     ) -> (Option<u32>, End) {
-        let person = match person::resolve(&request.login, &self.config, &self.accounts) {
+        let person = match self.person(&request.login, expected, authority) {
             Ok(p) => p,
-            Err(r) => return (None, End::Refused(r)),
+            Err((uid, r)) => return (uid, End::Refused(r)),
         };
-        if expected.is_some_and(|uid| uid != person.uid) {
-            return (Some(person.uid), End::Refused(Refusal::PersonUidShared));
-        }
         let mut record = self.locked();
-        let change = match self.check(request, person.uid) {
+        let role = match authority {
+            Authority::Person => Role::Person(person.uid),
+            Authority::Admin => Role::Admin,
+        };
+        let change = match self.check(request, role) {
             Ok(change) => change,
             Err(r) => return (Some(person.uid), End::Refused(r)),
         };
         let end = apply(request, &change, knobs);
-        if let (End::Done { .. }, Some(of)) = (&end, revert_of) {
-            if let Some(acts) = record.get_mut(&person.uid) {
-                acts.retain(|a| a.call_id != of);
+        if let End::Done { effective, .. } = &end {
+            remember(
+                &mut record,
+                revert_of,
+                Act {
+                    call_id: request.call_id.clone(),
+                    login: person.login,
+                    uid: person.uid,
+                    tgid: request.tgid,
+                    tid: request.tid,
+                    start_time: request.start_time,
+                    comm: request.comm.clone(),
+                    change,
+                    effective: effective.clone(),
+                    admin: authority == Authority::Admin,
+                    time: SystemTime::now(),
+                },
+            );
+        }
+        (Some(person.uid), end)
+    }
+
+    fn run_irq(
+        &self,
+        request: &IrqRequest,
+        expected: u32,
+        revert_of: Option<&str>,
+        knobs: &mut dyn Knobs,
+    ) -> (Option<u32>, End) {
+        let person = match self.person(&request.login, Some(expected), Authority::Admin) {
+            Ok(p) => p,
+            Err((uid, r)) => return (uid, End::Refused(r)),
+        };
+        let mut record = self.locked();
+        let online = match cpus::online(&self.root) {
+            Ok(online) => online,
+            Err(_) => return (Some(person.uid), End::Refused(Refusal::FactsUnreadable)),
+        };
+        if request.to.is_empty() || !request.to.difference(&online).is_empty() {
+            return (Some(person.uid), End::Refused(Refusal::CpusNotOnline));
+        }
+        let change = Change::SetIrqAffinity { irq: request.irq, from: request.from.clone(), to: request.to.clone() };
+        let end = match change.apply(knobs) {
+            Applied::Skipped { .. } => End::Refused(Refusal::ValueMoved),
+            Applied::Gone => End::Refused(Refusal::IrqGone),
+            Applied::Refused { .. } => End::Refused(Refusal::KernelRefused),
+            Applied::Failed { errno } => {
+                End::Failed { cause: format!("read_errno_{errno}"), effective: None, alarm: None }
             }
-        } else if let End::Done { effective, .. } = &end {
-            let acts = record.entry(person.uid).or_default();
-            if acts.len() >= RECORD_PER_UID {
-                acts.pop_front();
+            Applied::Done { read_back } => {
+                let kernel = irq_effective(&self.root, request.irq);
+                let reply = act::irq_done(
+                    &request.call_id,
+                    request.irq,
+                    &request.from,
+                    &request.to,
+                    &read_back,
+                    kernel.as_ref(),
+                    change.side_effect(),
+                );
+                match reply {
+                    Ok(reply) => End::Done { reply, effective: read_back },
+                    Err(_) => End::Failed { cause: "reply_unbuilt".into(), effective: Some(read_back), alarm: None },
+                }
             }
-            acts.push_back(Act {
-                call_id: request.call_id.clone(),
-                login: person.login,
-                uid: person.uid,
-                tgid: request.tgid,
-                tid: request.tid,
-                start_time: request.start_time,
-                comm: request.comm.clone(),
-                change,
-                effective: effective.clone(),
-                time: SystemTime::now(),
-            });
+        };
+        if let End::Done { effective, .. } = &end {
+            remember(
+                &mut record,
+                revert_of,
+                Act {
+                    call_id: request.call_id.clone(),
+                    login: person.login,
+                    uid: person.uid,
+                    tgid: 0,
+                    tid: 0,
+                    start_time: 0,
+                    comm: format!("irq {}", request.irq),
+                    change,
+                    effective: effective.clone(),
+                    admin: true,
+                    time: SystemTime::now(),
+                },
+            );
         }
         (Some(person.uid), end)
     }
 
     /// The facts read afresh, compared with the call, and the table's answer.
-    fn check(&self, request: &Request, uid: u32) -> Result<Change, Refusal> {
+    fn check(&self, request: &Request, role: Role) -> Result<Change, Refusal> {
         let target = task::read_thread_facts(&self.root, request.tgid, request.tid)
             .map_err(|e| if e.is_gone() { Refusal::ThreadGone } else { Refusal::FactsUnreadable })?;
         if target.start_time != request.start_time || !request.names_comm(&target.stat_comm) {
@@ -296,7 +487,57 @@ impl<A: Accounts> Engine<A> {
         let allowed =
             usher::allowed_set(&self.root, keys, drop).map_or(AllowedCpus::Unreadable, |a| AllowedCpus::Cpus(a.cpus));
         let online = cpus::online(&self.root).map_err(|_| Refusal::FactsUnreadable)?;
-        request.authorize(uid, &target, &Facts { allowed, online, limits })
+        request.authorize_as(role, &target, &Facts { allowed, online, limits })
+    }
+}
+
+/// Puts a done act into the record, or, for a revert, takes the act it undoes out.
+fn remember(record: &mut HashMap<u32, VecDeque<Act>>, revert_of: Option<&str>, act: Act) {
+    let acts = record.entry(act.uid).or_default();
+    if let Some(of) = revert_of {
+        acts.retain(|a| a.call_id != of);
+        return;
+    }
+    if acts.len() >= RECORD_PER_UID {
+        acts.pop_front();
+    }
+    acts.push_back(act);
+}
+
+/// The CPUs the kernel runs `irq` on, where it tells.
+fn irq_effective(root: &Root, irq: u32) -> Option<CpuSet> {
+    let path = root.proc.join("irq").join(irq.to_string()).join("effective_affinity_list");
+    CpuSet::parse_list(&p_roc::text::read_to_string(path).ok()?).ok()
+}
+
+/// The reply and the journal line of an end.
+fn finish(
+    entry: &Entry,
+    uid: Option<u32>,
+    end: End,
+    revert_of: Option<&str>,
+    authority: Authority,
+    log: &mut dyn FnMut(&str),
+) -> Reply {
+    let admin = authority == Authority::Admin;
+    let line = |result: &str, effective: Option<&str>| fields(entry, uid, admin, result, effective, revert_of);
+    match end {
+        End::Done { reply, effective } => {
+            log(&format!("player: act {}", line("done", Some(&effective))));
+            reply
+        }
+        End::Refused(r) => {
+            log(&format!("player: act {}", line(&format!("refused:{r}"), None)));
+            act::refused(r, REFUSED)
+        }
+        End::Failed { cause, effective, alarm } => {
+            if let Some(why) = alarm {
+                let fields = line(&format!("failed:{why}"), effective.as_deref());
+                log(&format!("player: alarm: acted on a replaced or vanished thread: {fields}"));
+            }
+            log(&format!("player: act {}", line(&format!("failed:{cause}"), effective.as_deref())));
+            act::failed()
+        }
     }
 }
 
@@ -383,24 +624,23 @@ fn field(value: &str) -> String {
 }
 
 fn fields(
-    request: &Request,
+    entry: &Entry,
     uid: Option<u32>,
+    admin: bool,
     result: &str,
     effective: Option<&str>,
     revert_of: Option<&str>,
 ) -> String {
-    let (knob, from, to) = knob_text(&request.knob);
     let uid = uid.map_or_else(|| "-".to_owned(), |u| u.to_string());
+    let admin = if admin { " admin=1" } else { "" };
     let mut line = format!(
-        "call={} login={} uid={uid} tgid={} tid={} start_time={} comm={} knob={knob} from={} to={} result={}",
-        field(&request.call_id),
-        field(&request.login),
-        request.tgid,
-        request.tid,
-        request.start_time,
-        field(&request.comm),
-        field(&from),
-        field(&to),
+        "call={} login={} uid={uid}{admin} {} knob={} from={} to={} result={}",
+        field(&entry.call_id),
+        field(&entry.login),
+        entry.subject,
+        entry.knob,
+        field(&entry.from),
+        field(&entry.to),
         field(result),
     );
     if let Some(e) = effective {
@@ -434,7 +674,10 @@ mod tests {
     const TID: i32 = 4243;
     const START: u64 = 987_654;
 
-    /// `jan` (1000) is in `rt`; `bob` (1001) is not.
+    const ANN: u32 = 1002;
+
+    /// `jan` (1000) is in `rt`; `bob` (1001) is not; `ann` (1002) is in `wheel`, the administrators' group, and not
+    /// in `rt`; `root` is root.
     struct Db;
 
     impl Accounts for Db {
@@ -442,6 +685,8 @@ mod tests {
             Ok(match login {
                 "jan" => Some(Account { uid: ME, gid: ME }),
                 "bob" => Some(Account { uid: 1001, gid: 1001 }),
+                "ann" => Some(Account { uid: ANN, gid: ANN }),
+                "root" => Some(Account { uid: 0, gid: 0 }),
                 _ => None,
             })
         }
@@ -450,12 +695,18 @@ mod tests {
             Ok(match uid {
                 ME => Some("jan".into()),
                 1001 => Some("bob".into()),
+                ANN => Some("ann".into()),
+                0 => Some("root".into()),
                 _ => None,
             })
         }
 
         fn groups(&self, login: &str, _gid: u32) -> Result<Vec<String>, Unanswered> {
-            Ok(if login == "jan" { vec!["jan".into(), "rt".into()] } else { vec![login.into()] })
+            Ok(match login {
+                "jan" => vec!["jan".into(), "rt".into()],
+                "ann" => vec!["ann".into(), "wheel".into()],
+                _ => vec![login.into()],
+            })
         }
     }
 
@@ -468,6 +719,7 @@ mod tests {
     /// The thread `TGID`/`TID` of the fake host.
     struct Thread {
         uid: u32,
+        kthread: bool,
         comm: &'static str,
         policy: (Policy, u8),
         nice: i8,
@@ -475,7 +727,7 @@ mod tests {
     }
 
     fn mine() -> Thread {
-        Thread { uid: ME, comm: "worker", policy: (Policy::Other, 0), nice: 0, rtprio_limit: 0 }
+        Thread { uid: ME, kthread: false, comm: "worker", policy: (Policy::Other, 0), nice: 0, rtprio_limit: 0 }
     }
 
     fn host() -> Host {
@@ -505,9 +757,10 @@ mod tests {
                 _ => 0,
             };
             let (comm, nice, uid) = (t.comm, t.nice, t.uid);
+            let flags = if t.kthread { 0x0020_0000 } else { 0 };
             let prio = if rt > 0 { -1 - i32::from(rt) } else { 20 + i32::from(nice) };
             let stat = format!(
-                "{TID} ({comm}) S 1 {TGID} {TGID} 0 -1 0 101 0 0 0 7 3 0 0 {prio} {nice} 1 0 {START} 8388608 200 \
+                "{TID} ({comm}) S 1 {TGID} {TGID} 0 -1 {flags} 101 0 0 0 7 3 0 0 {prio} {nice} 1 0 {START} 8388608 200 \
                  18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 {rt} {raw} 0 0 0 0 0 0 0 0 0 0 0\n"
             );
             let status = format!(
@@ -706,6 +959,135 @@ mod tests {
         let (reply, _) = run(&engine, &nice(0, 5), &mut k);
         assert_eq!(check_of(&reply), "thread_gone");
         assert!(k.log.is_empty());
+    }
+
+    const CALL2: &str = "4f1c2a4e-9b7d-4c2e-8f10-2a3b4c5d6e7f";
+    const IRQ: u32 = 45;
+
+    fn cpus(list: &str) -> CpuSet {
+        CpuSet::parse_list(list).unwrap()
+    }
+
+    /// The request as `login` makes it, under its own call.
+    fn by(login: &str, call: &str, mut r: Request) -> Request {
+        r.login = login.into();
+        r.call_id = call.into();
+        r
+    }
+
+    fn knobs_with_irq(t: &Thread) -> FakeKnobs {
+        let mut k = knobs_of(t);
+        k.irqs.insert(IRQ, p_roc::sys::FakeIrq { affinity: cpus("0-3"), managed: false });
+        k
+    }
+
+    fn irq_request(login: &str, call: &str, from: &str, to: &str) -> IrqRequest {
+        IrqRequest { login: login.into(), call_id: call.into(), irq: IRQ, from: cpus(from), to: cpus(to) }
+    }
+
+    fn undone(engine: &Engine<Db>, uid: u32, id: &str, knobs: &mut dyn Knobs) -> (Reply, Vec<String>) {
+        let mut lines = Vec::new();
+        let reply = engine.revert(uid, &id[..8], knobs, &mut |l: &str| lines.push(l.to_owned()));
+        (reply, lines)
+    }
+
+    #[test]
+    fn undo_restores_the_replaced_value_under_the_same_rules() {
+        // A person's own thread: an affinity change is put back, and the undone act leaves the record.
+        let t = mine();
+        let h = Host::with(&t);
+        let engine = h.engine();
+        let mut k = knobs_of(&t);
+        let (reply, _) = run(&engine, &request("affinity", &json!("0-3"), &json!("1")), &mut k);
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let (reply, lines) = undone(&engine, ME, CALL, &mut k);
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(k.tasks[&TID].affinity, cpus("0-3"));
+        assert!(engine.acts_of(ME).is_empty());
+        assert!(lines[0].contains(&format!(" revert_of={CALL}")), "{}", lines[0]);
+
+        // The person's rules: with stock limits a nice raise is not undone, for lowering nice is above them. The
+        // act stays in the record and nothing is written.
+        let (reply, _) = run(&engine, &nice(0, 5), &mut k);
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let written = k.log.len();
+        h.thread(&Thread { nice: 5, ..mine() });
+        let (reply, _) = undone(&engine, ME, CALL, &mut k);
+        assert_eq!(check_of(&reply), "nice_below_limit");
+        assert_eq!((k.log.len(), k.tasks[&TID].nice, engine.acts_of(ME).len()), (written, 5, 1));
+
+        // An administrator's: the same undo of another person's thread is theirs to make, and so is an IRQ's.
+        let t = Thread { uid: 1001, ..mine() };
+        let h = Host::with(&t);
+        let engine = h.engine();
+        let mut k = knobs_with_irq(&t);
+        let (reply, _) = engine_admin(&engine, ANN, &by("ann", CALL, nice(0, 5)), &mut k);
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let mut lines = Vec::new();
+        let reply = engine.irq_act(ANN, &irq_request("ann", CALL2, "0-3", "2"), &mut k, &mut |l: &str| {
+            lines.push(l.to_owned());
+        });
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(k.irqs[&IRQ].affinity, cpus("2"));
+        // The later change of the same knob goes first; another IRQ or thread does not hold an undo back.
+        let (reply, _) = undone(&engine, ANN, CALL2, &mut k);
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(k.irqs[&IRQ].affinity, cpus("0-3"));
+        let (reply, lines) = undone(&engine, ANN, CALL, &mut k);
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(k.tasks[&TID].nice, 0, "{lines:?}");
+        assert!(lines[0].contains(" uid=1002 admin=1 "), "{}", lines[0]);
+        assert!(engine.acts_of(ANN).is_empty());
+        // Nobody undoes what is another's.
+        let (reply, _) = engine_admin(&engine, ANN, &by("ann", CALL, nice(0, 5)), &mut k);
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(check_of(&undone(&engine, 0, CALL, &mut k).0), "not_own_change");
+    }
+
+    fn engine_admin(engine: &Engine<Db>, uid: u32, request: &Request, knobs: &mut dyn Knobs) -> (Reply, Vec<String>) {
+        let mut lines = Vec::new();
+        let reply = engine.act_admin(uid, request, knobs, &mut |l: &str| lines.push(l.to_owned()));
+        (reply, lines)
+    }
+
+    #[test]
+    fn an_admin_act_is_refused_to_a_person_who_is_no_admin() {
+        let kernel = Thread { uid: 0, kthread: true, comm: "irq/45-lan0", policy: (Policy::Fifo, 50), ..mine() };
+        let h = Host::with(&kernel);
+        let engine = h.engine();
+        let mut k = knobs_with_irq(&kernel);
+        let mut kernel_nice = by("ann", CALL, nice(0, 5));
+        kernel_nice.comm = "irq/45-lan0".into();
+        // jan is entitled to tune her own threads and bob is nobody; neither is root or in `wheel`.
+        for (uid, login) in [(ME, "jan"), (1001, "bob")] {
+            assert_eq!(engine.is_admin(uid), Ok(false), "{login}");
+            let (reply, lines) = engine_admin(&engine, uid, &by(login, CALL, kernel_nice.clone()), &mut k);
+            assert_eq!(check_of(&reply), "not_admin", "{login}: a kernel thread");
+            assert!(lines[0].contains(" admin=1 ") && lines[0].ends_with("result=refused:not_admin"), "{}", lines[0]);
+            let mut lines = Vec::new();
+            let reply = engine.irq_act(uid, &irq_request(login, CALL, "0-3", "1"), &mut k, &mut |l: &str| {
+                lines.push(l.to_owned());
+            });
+            assert_eq!(check_of(&reply), "not_admin", "{login}: an IRQ");
+            assert!(lines[0].contains(" irq=45 "), "{}", lines[0]);
+        }
+        // Asked as an ordinary act, the thread is still not hers.
+        let (reply, _) = run(&engine, &by("jan", CALL, kernel_nice.clone()), &mut k);
+        assert_eq!(check_of(&reply), "kernel_thread");
+        // A login that is not the caller's is no way to be an administrator.
+        let (reply, lines) = engine_admin(&engine, ME, &by("ann", CALL, kernel_nice.clone()), &mut k);
+        assert_eq!(check_of(&reply), "person_uid_shared");
+        assert!(lines[0].contains(" uid=1002 "), "{}", lines[0]);
+        assert!(k.log.is_empty(), "{:?}", k.log);
+        assert_eq!(k.irqs[&IRQ].affinity, cpus("0-3"));
+
+        // Root and a member of `wheel` are administrators, without `user_group`, and bound by no limit of the thread.
+        assert_eq!((engine.is_admin(0), engine.is_admin(ANN)), (Ok(true), Ok(true)));
+        let (reply, _) = engine_admin(&engine, ANN, &by("ann", CALL, kernel_nice), &mut k);
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let reply = engine.irq_act(0, &irq_request("root", CALL2, "0-3", "1"), &mut k, &mut |_: &str| {});
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(k.log, ["set_nice 4243 5", "set_irq_affinity 45 1"]);
     }
 
     /// [`FakeKnobs`] shared between threads, with a step of the test's own after each read of a value: the window

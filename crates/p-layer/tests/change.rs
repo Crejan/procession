@@ -207,6 +207,12 @@ async fn a_change_on_the_view_socket_needs_a_descriptor_passed_with_its_first_me
         let with = client::post_change(&path, route, body, timeout).unwrap();
         assert_eq!(with.status, 422, "{}", with.body);
         assert_ne!(with.check(), "descriptor", "{}", with.body);
+        let irq_body = r#"{"cpus":"0"}"#;
+        let irq = "/api/irqs/45/affinity";
+        let without = client::post(&path, irq, irq_body, timeout).unwrap();
+        assert_eq!((without.status, without.check().as_str()), (403, "descriptor"), "{}", without.body);
+        let with = client::post_change(&path, irq, irq_body, timeout).unwrap();
+        assert_ne!(with.check(), "descriptor", "{}", with.body);
         let revert = client::post(&path, "/api/changes/3f1c2a4e-9b7d/revert", "", timeout).unwrap();
         assert_eq!((revert.status, revert.check().as_str()), (403, "descriptor"), "{}", revert.body);
         let list = client::get(&path, "/api/changes", timeout).unwrap();

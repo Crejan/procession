@@ -1,6 +1,7 @@
-//! Who a login is, for a change made on their behalf: [`resolve`]. Everything is read from the account database at
+//! Who a login is, for a change made on their behalf: [`resolve`], and whether they are an administrator:
+//! [`resolve_admin`]. Everything is read from the account database at
 //! every call; nothing is cached. The checks are these and no others: a well-formed login, an account by that name,
-//! its uid naming the same login back, and membership of `user_group`.
+//! its uid naming the same login back, and membership of `user_group` (an administrator: of `admin_group`, or uid 0).
 //!
 //! Membership is what `getgrouplist` says ([`p_ermit::peer::account_groups`]): the group of the account's own primary
 //! gid, and every group whose member list holds the login. A member list holds names, not uids, so a group that lists
@@ -65,12 +66,8 @@ impl Accounts for System {
     }
 }
 
-/// The person `login` names, if `config` entitles them to have their own threads changed.
-///
-/// # Errors
-/// `person_unknown`, `person_uid_shared`, `person_not_entitled`, or `account_database_unavailable` when a lookup
-/// did not answer; the first that applies, in that order of the lookups.
-pub fn resolve(login: &str, config: &Config, accounts: &impl Accounts) -> Result<Person, Refusal> {
+/// The account `login` names: well-formed, an account by that name, and its uid naming the same login back.
+fn named(login: &str, accounts: &impl Accounts) -> Result<Person, Refusal> {
     let unavailable = |Unanswered| Refusal::AccountDatabaseUnavailable;
     if !p_ermit::text::is_login(login) {
         return Err(Refusal::PersonUnknown);
@@ -79,11 +76,40 @@ pub fn resolve(login: &str, config: &Config, accounts: &impl Accounts) -> Result
     if accounts.login_of(account.uid).map_err(unavailable)?.as_deref() != Some(login) {
         return Err(Refusal::PersonUidShared);
     }
+    Ok(Person { login: login.to_owned(), uid: account.uid, gid: account.gid })
+}
+
+/// The person `login` names, if `config` entitles them to have their own threads changed.
+///
+/// # Errors
+/// `person_unknown`, `person_uid_shared`, `person_not_entitled`, or `account_database_unavailable` when a lookup
+/// did not answer; the first that applies, in that order of the lookups.
+pub fn resolve(login: &str, config: &Config, accounts: &impl Accounts) -> Result<Person, Refusal> {
+    let person = named(login, accounts)?;
     let group = config.user_group().ok_or(Refusal::PersonNotEntitled)?;
-    if !accounts.groups(login, account.gid).map_err(unavailable)?.iter().any(|g| g == group) {
+    let groups = accounts.groups(login, person.gid).map_err(|Unanswered| Refusal::AccountDatabaseUnavailable)?;
+    if !groups.iter().any(|g| g == group) {
         return Err(Refusal::PersonNotEntitled);
     }
-    Ok(Person { login: login.to_owned(), uid: account.uid, gid: account.gid })
+    Ok(person)
+}
+
+/// The person `login` names, if they are an administrator: root (uid 0), or a member of `config`'s `admin_group`.
+/// `user_group` does not enter: an administrator is not bound by it.
+///
+/// # Errors
+/// As [`resolve`], with `not_admin` in place of `person_not_entitled`.
+pub fn resolve_admin(login: &str, config: &Config, accounts: &impl Accounts) -> Result<Person, Refusal> {
+    let person = named(login, accounts)?;
+    if person.uid == 0 {
+        return Ok(person);
+    }
+    let group = config.admin_group.as_str();
+    let groups = accounts.groups(login, person.gid).map_err(|Unanswered| Refusal::AccountDatabaseUnavailable)?;
+    if group.is_empty() || !groups.iter().any(|g| g == group) {
+        return Err(Refusal::NotAdmin);
+    }
+    Ok(person)
 }
 
 #[cfg(test)]

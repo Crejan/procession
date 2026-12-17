@@ -151,7 +151,8 @@ pub fn changes(record: &Value) -> String {
     out
 }
 
-/// `player tune` and `player undo`: a line per change done, with the id `undo` takes.
+/// `player tune`, `player irq` and `player undo`: a line per change done, with the id `undo` takes; for an IRQ, the
+/// CPUs the kernel serves it on and what an undo does not restore.
 #[must_use]
 pub fn done(record: &Value) -> String {
     let mut out = String::new();
@@ -169,6 +170,12 @@ pub fn done(record: &Value) -> String {
             value(&c["effective"]),
             plain(&c["call_id"]),
         );
+        if c["effective_affinity"].is_string() {
+            let _ = writeln!(out, "  the kernel serves it on CPUs {}", plain(&c["effective_affinity"]));
+        }
+        if c["note"].is_string() {
+            let _ = writeln!(out, "  {}", plain(&c["note"]));
+        }
     }
     out
 }

@@ -39,7 +39,7 @@ use p_roc::{CpuSet, Policy};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::authz::{self, Action, Class, Decision, Facts, NewPolicy, Refusal};
+use crate::authz::{self, Action, Class, Decision, Facts, NewPolicy, Refusal, Role};
 use crate::view::{self, SCHEMA_VERSION};
 
 /// The bound of a request body.
@@ -112,7 +112,16 @@ impl Request {
     /// # Errors
     /// The table's refusal. A nice `from` outside i8 is `value_moved`: no live value can equal it.
     pub fn authorize(&self, person_uid: u32, target: &ThreadFacts, facts: &Facts) -> Result<Change, Refusal> {
-        if let Decision::Refused(r) = authz::decide(person_uid, target, &self.knob.action(), facts) {
+        self.authorize_as(Role::Person(person_uid), target, facts)
+    }
+
+    /// [`Request::authorize`] for `role`: an administrator is bound by the table's rows for a value, not by those
+    /// for the thread's owner or the target's limits.
+    ///
+    /// # Errors
+    /// As [`Request::authorize`].
+    pub fn authorize_as(&self, role: Role, target: &ThreadFacts, facts: &Facts) -> Result<Change, Refusal> {
+        if let Decision::Refused(r) = authz::decide_as(role, target, &self.knob.action(), facts) {
             return Err(r);
         }
         let tid = self.tid;
@@ -286,6 +295,42 @@ pub fn done(request: &Request, read_back: &str) -> Result<Reply, String> {
     let body = serde_json::to_string(&body).map_err(|e| e.to_string())?;
     Ok(Reply { status: StatusCode::OK, body })
 }
+
+/// 200 for the done act on an IRQ's affinity, `read_back` being the value read after the write. `effective` is the
+/// CPUs the kernel runs the IRQ on, where it tells (`effective_affinity_list`), and `note` what undoing it does not
+/// restore.
+///
+/// ```json
+/// 200 {"schema_version":1,"result":"done","call_id":"...","knob":"irq_affinity","irq":45,"from":"0-3","to":"2",
+///      "effective":"2","effective_affinity":"2","note":"..."}
+/// ```
+///
+/// # Errors
+/// Why the body does not serialize.
+pub fn irq_done(
+    call_id: &str,
+    irq: u32,
+    from: &CpuSet,
+    to: &CpuSet,
+    read_back: &str,
+    kernel_effective: Option<&CpuSet>,
+    note: Option<&str>,
+) -> Result<Reply, String> {
+    let mut body = serde_json::json!({
+        "schema_version": SCHEMA_VERSION, "result": "done", "call_id": call_id, "knob": IRQ_AFFINITY, "irq": irq,
+        "from": from, "to": to, "effective": read_back,
+    });
+    if let Some(cpus) = kernel_effective {
+        body["effective_affinity"] = serde_json::json!(cpus);
+    }
+    if let Some(note) = note {
+        body["note"] = note.into();
+    }
+    Ok(Reply { status: StatusCode::OK, body: serde_json::to_string(&body).map_err(|e| e.to_string())? })
+}
+
+/// The knob's name in the reply and the journal for an IRQ's affinity.
+pub const IRQ_AFFINITY: &str = "irq_affinity";
 
 /// The read-back text of p-roc's `Change::live`: a CPU list, a nice value, or `fifo 50`.
 fn effective(knob: &Knob, read_back: &str) -> Option<Effective> {

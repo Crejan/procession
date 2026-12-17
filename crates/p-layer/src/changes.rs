@@ -2,9 +2,15 @@
 //!
 //! ```text
 //! POST /api/threads/<tid>/tuning      { "affinity"?: "0-3", "policy"?: "fifo", "priority"?: 10, "nice"?: 5 }
+//! POST /api/irqs/<n>/affinity         { "cpus": "0-3" }
 //! GET  /api/changes
 //! POST /api/changes/<id>/revert
 //! ```
+//!
+//! A caller who is an administrator (root, or a member of `admin_group`) tunes any thread, a kernel thread and an
+//! IRQ thread included, bound by no limit of the target; an IRQ's affinity is theirs alone. Anyone else is refused
+//! `not_admin` on an IRQ and tunes only threads that are their own, as before. The route decides nothing of this: the
+//! engine does, at each act.
 //!
 //! The person is the caller: the uid the kernel read from the socket, as a login. A change is accepted only on a
 //! connection that passed a file descriptor with its first message ([`crate::fdpass`]), so a connection that came
@@ -27,6 +33,8 @@
 //!   "from":"0","to":"5","effective":"5","time":1767225600}]}
 //! ```
 //!
+//! An act on an IRQ has `knob` `irq_affinity`, `irq` in place of `tgid` and `tid` (null), and `comm` `irq <n>`.
+//!
 //! `revert` takes the call of one of them, or the first eight or more characters of it that no other has.
 
 use std::sync::Arc;
@@ -35,12 +43,12 @@ use std::time::UNIX_EPOCH;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode, header};
 use axum::response::Response;
-use p_roc::sys::SystemKnobs;
+use p_roc::sys::{Knobs, SystemKnobs};
 use p_roc::{CpuSet, Policy, task};
 
 use crate::act::{self, Knob, Values};
 use crate::authz::{NewPolicy, Refusal};
-use crate::engine::{Act, Engine, new_call_id};
+use crate::engine::{Act, Engine, IrqRequest, new_call_id};
 use crate::person;
 use crate::server::{AppState, CHANGE_BODY_TIMEOUT, Caller, Passed, json, refusal};
 use crate::view::{SCHEMA_VERSION, shown_comm};
@@ -51,6 +59,7 @@ pub const MIN_ID_CHARS: usize = 8;
 /// A route of this module.
 pub(crate) enum Route {
     Tuning(i32),
+    IrqAffinity(u32),
     List,
     Revert(String),
 }
@@ -64,8 +73,18 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         let tid = rest.strip_suffix("/tuning")?;
         return tid.bytes().all(|b| b.is_ascii_digit()).then(|| tid.parse().ok()).flatten().map(Route::Tuning);
     }
+    if let Some(rest) = path.strip_prefix("/api/irqs/") {
+        let irq = rest.strip_suffix("/affinity")?;
+        return irq.bytes().all(|b| b.is_ascii_digit()).then(|| irq.parse().ok()).flatten().map(Route::IrqAffinity);
+    }
     let id = path.strip_prefix("/api/changes/")?.strip_suffix("/revert")?;
     Some(Route::Revert(id.to_owned()))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IrqTuning {
+    cpus: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -113,6 +132,7 @@ pub(crate) async fn serve(state: Arc<AppState>, route: Route, req: Request) -> R
     }
     match route {
         Route::Tuning(tid) => tuning(engine, uid, tid, req).await,
+        Route::IrqAffinity(irq) => irq_affinity(engine, uid, irq, req).await,
         Route::Revert(id) => revert(engine, uid, &id),
         Route::List => unreachable!("served above"),
     }
@@ -126,10 +146,16 @@ fn list(engine: &Engine<person::System>, uid: u32) -> Response {
 fn shown(a: &Act) -> serde_json::Value {
     let (knob, from, to) = a.describe();
     let time = a.time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    serde_json::json!({
+    let mut shown = serde_json::json!({
         "id": a.call_id, "tgid": a.tgid, "tid": a.tid, "comm": a.comm, "knob": knob, "from": from, "to": to,
         "effective": a.effective, "time": time,
-    })
+    });
+    if let Some(irq) = a.irq() {
+        shown["irq"] = irq.into();
+        shown["tgid"] = serde_json::Value::Null;
+        shown["tid"] = serde_json::Value::Null;
+    }
+    shown
 }
 
 fn revert(engine: Arc<Engine<person::System>>, uid: u32, id: &str) -> Response {
@@ -142,15 +168,68 @@ fn revert(engine: Arc<Engine<person::System>>, uid: u32, id: &str) -> Response {
     json(reply.status, reply.body)
 }
 
-async fn tuning(engine: Arc<Engine<person::System>>, uid: u32, tid: i32, req: Request) -> Response {
-    let json_body = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) == Some("application/json");
-    if !json_body {
-        return refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "content_type", "not application/json");
+/// The JSON body of a change request, or the answer that refuses it.
+async fn json_body(req: Request) -> Result<axum::body::Bytes, Box<Response>> {
+    let json = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) == Some("application/json");
+    if !json {
+        return Err(Box::new(refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "content_type", "not application/json")));
     }
     let read = axum::body::to_bytes(req.into_body(), act::MAX_BODY_BYTES);
-    let body = match tokio::time::timeout(CHANGE_BODY_TIMEOUT, read).await {
-        Ok(Ok(body)) => body,
-        _ => return bad("the body did not arrive in time or is too large"),
+    match tokio::time::timeout(CHANGE_BODY_TIMEOUT, read).await {
+        Ok(Ok(body)) => Ok(body),
+        _ => Err(Box::new(bad("the body did not arrive in time or is too large"))),
+    }
+}
+
+async fn irq_affinity(engine: Arc<Engine<person::System>>, uid: u32, irq: u32, req: Request) -> Response {
+    let body = match json_body(req).await {
+        Ok(body) => body,
+        Err(response) => return *response,
+    };
+    let Ok(tuning) = serde_json::from_slice::<IrqTuning>(&body) else {
+        return bad("the body is not an IRQ's tuning: cpus only");
+    };
+    let Ok(to) = CpuSet::parse_list(&tuning.cpus) else { return bad("cpus is not a CPU list") };
+    let done = tokio::task::spawn_blocking(move || tune_irq(&engine, uid, irq, to)).await;
+    done.unwrap_or_else(|_| {
+        let reply = act::failed();
+        json(reply.status, reply.body)
+    })
+}
+
+fn tune_irq(engine: &Engine<person::System>, uid: u32, irq: u32, to: CpuSet) -> Response {
+    let login = match engine.login_of(uid) {
+        Ok(login) => login,
+        Err(r) => return refused(r),
+    };
+    let mut knobs = SystemKnobs { root: engine.root().clone() };
+    // What the person is shown as `from` is the live value; a caller who is no administrator has the IRQ refused by
+    // the engine before it is read again, and sees only what the IRQs view shows anyone.
+    let from = match knobs.irq_affinity(irq) {
+        Ok(from) => from,
+        Err(e) if p_roc::sys::is_gone(&e) => return refused(Refusal::IrqGone),
+        Err(_) => return refused(Refusal::FactsUnreadable),
+    };
+    let done = |body: Vec<serde_json::Value>| {
+        let body =
+            serde_json::json!({ "schema_version": SCHEMA_VERSION, "result": "done", "irq": irq, "changes": body });
+        json(StatusCode::OK, body.to_string())
+    };
+    if from == to && engine.is_admin(uid) == Ok(true) {
+        return done(Vec::new());
+    }
+    let request = IrqRequest { login, call_id: new_call_id(), irq, from, to };
+    let reply = engine.irq_act(uid, &request, &mut knobs, &mut |line| eprintln!("{line}"));
+    match serde_json::from_str::<serde_json::Value>(&reply.body) {
+        Ok(body) if reply.status == StatusCode::OK => done(vec![body]),
+        _ => json(reply.status, reply.body),
+    }
+}
+
+async fn tuning(engine: Arc<Engine<person::System>>, uid: u32, tid: i32, req: Request) -> Response {
+    let body = match json_body(req).await {
+        Ok(body) => body,
+        Err(response) => return *response,
     };
     let Ok(tuning) = serde_json::from_slice::<Tuning>(&body) else {
         return bad("the body is not a tuning: affinity, policy, priority and nice only");
@@ -222,6 +301,10 @@ fn tune(engine: &Engine<person::System>, uid: u32, tid: i32, tuning: &Tuning) ->
         Ok(login) => login,
         Err(r) => return refused(r),
     };
+    let admin = match engine.is_admin(uid) {
+        Ok(admin) => admin,
+        Err(r) => return refused(r),
+    };
     let mut sysknobs = SystemKnobs { root: root.clone() };
     let mut applied: Vec<serde_json::Value> = Vec::new();
     for knob in knobs {
@@ -234,7 +317,12 @@ fn tune(engine: &Engine<person::System>, uid: u32, tid: i32, tuning: &Tuning) ->
             comm: shown_comm(&facts.stat_comm),
             knob,
         };
-        let reply = engine.act_as(Some(uid), &request, &mut sysknobs, &mut |line| eprintln!("{line}"));
+        let log = &mut |line: &str| eprintln!("{line}");
+        let reply = if admin {
+            engine.act_admin(uid, &request, &mut sysknobs, log)
+        } else {
+            engine.act_as(Some(uid), &request, &mut sysknobs, log)
+        };
         let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&reply.body) else {
             return json(reply.status, reply.body);
         };

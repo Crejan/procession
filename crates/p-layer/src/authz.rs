@@ -3,10 +3,23 @@
 //! wins. A target other than a thread cannot be expressed here, so the row for it (`admin_only`) has no code.
 //! The bounds are the target process's own soft `RLIMIT_NICE` and `RLIMIT_RTPRIO`, as the kernel checks them for
 //! an unprivileged caller. No revert action.
+//!
+//! An administrator ([`Role::Admin`], decided by `person::resolve_admin`) is bound by none of the rows that bound a
+//! person: not the thread's owner, not a kernel thread, not the allowed set and not the limits. What stays is what
+//! makes a value one the kernel can take: a policy offered, CPUs that are online, a value in its range.
 
 use p_roc::limits::{Limits, Value};
 use p_roc::task::ThreadFacts;
 use p_roc::{CpuSet, Policy};
+
+/// Whose rows decide an act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A person with this uid, on a thread of their own, within the target's limits.
+    Person(u32),
+    /// An administrator: any thread, no limit of the target.
+    Admin,
+}
 
 /// What a person asks to do to a thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,6 +225,10 @@ refusals! {
     RtNotPermitted = "rt_not_permitted", NotAllowed;
     /// A realtime priority above the limit.
     RtPriorityOverLimit = "rt_priority_over_limit", NotAllowed;
+    /// The act is an administrator's, and the person is neither root nor a member of `admin_group`.
+    NotAdmin = "not_admin", NotAllowed;
+    /// At the act: the IRQ does not exist.
+    IrqGone = "irq_gone", Invalid;
     /// The change to revert is not the person's.
     NotOwnChange = "not_own_change", NotAllowed;
     /// A later change of the same knob on the same thread exists.
@@ -237,7 +254,13 @@ impl std::fmt::Display for Refusal {
 /// Whether `person_uid` may do `action` to `target`, given `facts`.
 #[must_use]
 pub fn decide(person_uid: u32, target: &ThreadFacts, action: &Action, facts: &Facts) -> Decision {
-    match check(person_uid, target, action, facts) {
+    decide_as(Role::Person(person_uid), target, action, facts)
+}
+
+/// Whether `role` may do `action` to `target`, given `facts`.
+#[must_use]
+pub fn decide_as(role: Role, target: &ThreadFacts, action: &Action, facts: &Facts) -> Decision {
+    match check(role, target, action, facts) {
         Ok(()) => Decision::Allowed,
         Err(r) => Decision::Refused(r),
     }
@@ -247,16 +270,22 @@ fn refuse_if(cond: bool, refusal: Refusal) -> Result<(), Refusal> {
     if cond { Err(refusal) } else { Ok(()) }
 }
 
-fn check(person_uid: u32, target: &ThreadFacts, action: &Action, facts: &Facts) -> Result<(), Refusal> {
-    let u = target.uids;
+fn check(role: Role, target: &ThreadFacts, action: &Action, facts: &Facts) -> Result<(), Refusal> {
     let current = target.scheduling;
-    refuse_if(target.kthread, Refusal::KernelThread)?;
-    refuse_if([u.real, u.effective, u.saved, u.filesystem].iter().any(|&id| id != person_uid), Refusal::NotOwnThread)?;
+    let person = match role {
+        Role::Person(uid) => {
+            let u = target.uids;
+            refuse_if(target.kthread, Refusal::KernelThread)?;
+            refuse_if([u.real, u.effective, u.saved, u.filesystem].iter().any(|&id| id != uid), Refusal::NotOwnThread)?;
+            true
+        }
+        Role::Admin => false,
+    };
     refuse_if(!matches!(current.policy, Policy::Other | Policy::Fifo | Policy::Rr), Refusal::PolicyNotOffered)?;
     match action {
         Action::SetAffinity(cpus) => {
             refuse_if(cpus.is_empty() || !cpus.difference(&facts.online).is_empty(), Refusal::CpusNotOnline)?;
-            if !current.policy.is_rt() {
+            if !person || !current.policy.is_rt() {
                 return Ok(());
             }
             match &facts.allowed {
@@ -268,7 +297,7 @@ fn check(person_uid: u32, target: &ThreadFacts, action: &Action, facts: &Facts) 
         }
         Action::SetNice(n) => {
             refuse_if(!(-20..=19).contains(n), Refusal::InvalidValue)?;
-            if *n >= current.nice {
+            if !person || *n >= current.nice {
                 return Ok(());
             }
             let (nice_limit, _) = facts.limits.soft()?;
@@ -277,6 +306,9 @@ fn check(person_uid: u32, target: &ThreadFacts, action: &Action, facts: &Facts) 
         Action::SetPolicy(NewPolicy::Other) => Ok(()),
         Action::SetPolicy(wanted @ (NewPolicy::Fifo(p) | NewPolicy::Rr(p))) => {
             refuse_if(!(1..=99).contains(p), Refusal::InvalidValue)?;
+            if !person {
+                return Ok(());
+            }
             let (_, rt_limit) = facts.limits.soft()?;
             let a = match &facts.allowed {
                 AllowedCpus::Unreadable => return Err(Refusal::AllowedSetUnreadable),

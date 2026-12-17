@@ -72,15 +72,29 @@ The read-only daemon of phase 1, and changes to a person's own thread
     [--nice N]`: reads the thread, takes its live values as `from`, and
     applies affinity, policy, nice in that order; the first refusal stops it
     and what was done before is printed. A value the thread already has is
-    left alone. Prints a line per change with its id.
+    left alone. Prints a line per change with its id. For an administrator
+    (root, or a member of `admin_group`) it takes any thread, a kernel
+    thread and an IRQ thread included, bound by no limit of the target and
+    not by `user_group`; for anyone else, only their own threads, as before.
+  - `player irq N --cpus LIST`: an administrator's act (root, or a member of
+    `admin_group`): the CPUs IRQ N may be served on, written to
+    `/proc/irq/N/smp_affinity_list` while the live value is the one read for
+    the call. Prints the change with its id, the CPUs the kernel serves it on
+    (`effective_affinity_list`) where it tells, and that an undo does not
+    restore the kernel's pick inside the mask. Not kept over a reboot. A
+    caller who is no administrator is refused `not_admin`; an IRQ that does
+    not exist `irq_gone`; the kernel's refusal (a managed IRQ, or a daemon
+    without the capability) `kernel_refused`. The priority of an IRQ thread
+    is `player tune --tid <its tid> --policy fifo --priority N`.
   - `player changes`: your recent changes in the daemon's record (64 per uid,
     lost on restart; agents' acts for you are in it), oldest first.
   - `player undo [ID]`: puts the old value of one change back (by default the
     last; ID is its id or the first eight or more characters), by the same
     rules as any change, so it is refused where they refuse the old value
-    (with stock limits, the undo of a nice raise). An undone change leaves the
-    record; an undo of a change with a later one of the same knob on the same
-    thread is refused `not_latest_change`.
+    (with stock limits, the undo of a nice raise; an administrator's act is
+    undone by the administrator's rules, and by an administrator still). An
+    undone change leaves the record; an undo of a change with a later one of
+    the same knob on the same thread or IRQ is refused `not_latest_change`.
 
   Exit 0, 3 when the daemon cannot be reached (the message names the
   socket) or fails, 4 when it refuses the request (the message is its
@@ -160,17 +174,18 @@ The read-only daemon of phase 1, and changes to a person's own thread
   the reading of the moment it was asked for; reload it for a new one.
 - The Units and Logs pages, and p-usher's state and p-rover's findings on
   the Host page.
-- Tuning of IRQs and the admin acts (another person's thread, a kernel
-  thread; `player irq`), workspaces and units, logs, debug wrappers, the change
-  journal (an act's line goes to stderr only), the change routes of units
-  and IRQs, the topics `units/...`, `unit/...`, `logs/...` and `events`, the
-  `unit` filter of threads.
+- The admin acts for agents and the pages (the service's acts and
+  `POST /act` are for a person's own thread only), workspaces and units,
+  logs, debug wrappers, the change journal (an act's line goes to stderr
+  only), the change routes of units, the topics `units/...`, `unit/...`,
+  `logs/...` and `events`, the `unit` filter of threads.
 - Every CLI command but `serve`, `check`, `keys`, `service`, the four views,
-  `tune`, `changes` and `undo`; `player web`, and the TUI.
+  `tune`, `irq`, `changes` and `undo`; `player web`, and the TUI.
 - A cap of changes per person per minute, and the service's units.
-- Any privilege code and acting as a user. The keys
-  `admin_group` and `[[debug_wrapper]]` are read and checked and have no
-  effect.
+- Any privilege code and acting as a user: the daemon writes as it runs,
+  and the admin acts need it to run as root (or with `CAP_SYS_NICE` and write
+  access to `/proc/irq`). The key `[[debug_wrapper]]` is read and checked and
+  has no effect.
 - p-usher's state and p-rover's findings in the host view (phase 5).
 - No test opens a page in a browser.
 
@@ -273,7 +288,9 @@ sample_interval = "1s"
 changed through p-layer. Absent or empty, nobody may; a value with a NUL,
 whitespace or ':', or longer than 256 bytes, refuses the start. A group
 that is not on the host does not stop the start; `player check` says so,
-or that the key is not set, in one line. `admin_group` is another key.
+or that the key is not set, in one line. `admin_group` (default `wheel`)
+names the group whose members, and root, are administrators; it is looked up
+at every act and a group that is not on the host leaves root the only one.
 
 Who may have changes made: the login of a call is resolved at every act,
 from the account database, nothing cached (`src/person.rs`). It must be a

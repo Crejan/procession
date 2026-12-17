@@ -79,7 +79,9 @@ enum Command {
     /// The kernel view of the running daemon: command line parameters, isolation, RT throttling, irqbalance.
     Kernel(ViewArgs),
     /// Change one of your own threads: its CPUs, policy, priority or nice, each checked by the daemon against the same
-    /// rules as an agent's change. The ids it prints are the ones `undo` takes.
+    /// rules as an agent's change. As an administrator (root, or a member of the daemon's `admin_group`) any thread,
+    /// a kernel thread and an IRQ thread (`irqs` shows its tid) included, bound by no limit of the thread. The ids it
+    /// prints are the ones `undo` takes.
     Tune {
         #[command(flatten)]
         view: ViewArgs,
@@ -98,6 +100,18 @@ enum Command {
         /// The nice value, -20 to 19.
         #[arg(long, allow_hyphen_values = true)]
         nice: Option<i32>,
+    },
+    /// Change the CPUs an IRQ may be served on (an administrator's act: root, or a member of the daemon's
+    /// `admin_group`). The change is not kept over a reboot, and a boot-time pinning or irqbalance may undo it.
+    /// The id it prints is the one `undo` takes.
+    Irq {
+        #[command(flatten)]
+        view: ViewArgs,
+        /// The IRQ, as the first column of `irqs`.
+        irq: u32,
+        /// The CPUs, as a list: 0-3,6.
+        #[arg(long)]
+        cpus: String,
     },
     /// Your recent changes, the oldest first, each with the id `undo` takes. They do not outlive the daemon.
     Changes(ViewArgs),
@@ -455,6 +469,10 @@ fn main() -> ExitCode {
         Command::Tune { view: args, tid, cpus, policy, priority, nice } => {
             let body = tuning_body(cpus, policy, priority, nice);
             exit(change(args, &format!("/api/threads/{tid}/tuning"), &body, table::done))
+        }
+        Command::Irq { view: args, irq, cpus } => {
+            let body = serde_json::json!({ "cpus": cpus }).to_string();
+            exit(change(args, &format!("/api/irqs/{irq}/affinity"), &body, table::done))
         }
         Command::Changes(args) => exit(view(args, "/api/changes", "", table::changes)),
         Command::Undo { view: args, id } => exit(undo(args, id)),
