@@ -185,9 +185,16 @@ stand-ins and needs nobody. A time limit in one is `time_limit` of
 - the full sweep: every one, in `ci/hand-test/tests/` and
   `crates/*/mac/hand-test/tests/`;
 - `--since <commit>`: where a file in a hand-test directory other than a `.md`
-  changed, every test of that directory; `flow-ci-session`, which also checks
-  the options and record lines of the real scripts, where a hand script in any
-  of those directories changed.
+  changed, the tests of that directory that reach the file (`ci/sweep/flows.py`:
+  a test that names the file, or a script that names it, and so on, by whole
+  file names; every test of the directory where none does); `flow-ci-session`,
+  which also checks the options and record lines of the real scripts, where a
+  hand script in any of those directories changed. A change to `window-run.sh`
+  runs `window-run-test.sh` (4 s) and not `setup-run-test.sh` and `run-test.sh`
+  (about 135 s each); a change to `found.sh`, which the scripts source, runs
+  eight of them. The selection reads file names only: a file that a script reads
+  by a name it builds at run time is not seen, and the full sweep runs every
+  test.
 
 A change of a page that a test reads (`crates/p-ledge/doc/`) runs none of them
 with `--since`.
