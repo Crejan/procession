@@ -51,8 +51,9 @@ both: which one a program has is fixed when it is built.
 label small, the value below it in a fixed-width type. A value wraps; a word
 longer than a line breaks inside the word; lines that do not fit the window
 are reached by scrolling, and a sentence under them says so until the last
-line is in view. Below stand the window's own words, that it cannot approve
-(where the show has buttons of its own: that only the touch does), and its
+line is in view. Below stand the window's own words, that the key holder approves at the
+Mac's own Touch ID prompt and that the button here only declines (where the
+show has buttons of its own: that a button is only a step before the touch), and its
 buttons: those of the show, each with the label pledge gave it, then `Decline`
 at the right edge. They stand in a row where they fit and one under the other
 where they do not, so that no label is cut. A button of the show says its
@@ -188,7 +189,7 @@ the run's directory, removes it, and says what is still there.
 | 8 | pledge's own code, the question of a setup | `go on: the person went on to the touch (this is no yes)` for the button, `go on: no` for `Decline` |
 | 9 | pledge's own code, an unknown program that may be admitted generally | `admit once`, `admit generally`, `block`, `decline once` for the four buttons |
 | 10 | the same for a program that may not be admitted generally, the first window held up | `block` and `admit once`. Asked: the buttons are `Admit once`, `Block this program` and `Decline`, no `Admit generally` |
-| 11 | a request, held up | `request: declined`. Asked: `Decline` is the only button, the sentence that the window can only decline |
+| 11 | a request, held up | `request: declined`. Asked: `Decline` is the only button, the sentence that the key holder approves at the Mac's own Touch ID prompt and the button here only declines |
 | 12 | the question is no longer wanted after 3 seconds | the window goes away by itself; `the question was no longer wanted` |
 | 13 | nothing of the run is left | no process under the run's directory |
 

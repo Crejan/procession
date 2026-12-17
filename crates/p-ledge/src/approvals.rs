@@ -200,20 +200,34 @@ impl Approvals {
     /// bytes, the dialog closes and the request is over. Ignored, and said so,
     /// for a request pledge does not hold.
     pub fn cancel(&self, hash: &DocumentHash, responder: u64, now: i64) {
-        let key = hash.to_string();
-        let Ok(mut open) = self.inflight.lock() else { return };
-        match open.get_mut(&key) {
-            Some(entry) => {
-                let before = entry.responders.len();
-                entry.responders.retain(|r| r.id != responder);
-                entry.late.retain(|r| r.id != responder);
-                if before > 0 && entry.responders.is_empty() {
-                    entry.closing = true;
-                    entry.cancelled.store(now.max(1), Ordering::SeqCst);
-                }
-            }
-            None => eprintln!("pledge: cancel for a request it does not hold: {key}"),
+        if !self.cancel_held(hash, responder, now) {
+            eprintln!(
+                "pledge: cancel for a request it does not hold (answered, over or never submitted; ignored): {hash}"
+            );
         }
+    }
+
+    /// The end of a connection: every request it submitted is cancelled. One that was answered meanwhile is no longer
+    /// held, which is the usual order and nothing to say.
+    pub fn cancel_all(&self, hashes: &[DocumentHash], responder: u64, now: i64) {
+        for hash in hashes {
+            self.cancel_held(hash, responder, now);
+        }
+    }
+
+    /// Whether pledge held the request.
+    fn cancel_held(&self, hash: &DocumentHash, responder: u64, now: i64) -> bool {
+        let key = hash.to_string();
+        let Ok(mut open) = self.inflight.lock() else { return true };
+        let Some(entry) = open.get_mut(&key) else { return false };
+        let before = entry.responders.len();
+        entry.responders.retain(|r| r.id != responder);
+        entry.late.retain(|r| r.id != responder);
+        if before > 0 && entry.responders.is_empty() {
+            entry.closing = true;
+            entry.cancelled.store(now.max(1), Ordering::SeqCst);
+        }
+        true
     }
 
     /// Refuses what is waiting (its dialog closes) for a reason that arrived while it waited: a block, a
@@ -246,13 +260,6 @@ impl Approvals {
             closed += 1;
         }
         closed
-    }
-
-    /// Every connection that has these requests open is gone.
-    pub fn cancel_all(&self, hashes: &[DocumentHash], responder: u64, now: i64) {
-        for hash in hashes {
-            self.cancel(hash, responder, now);
-        }
     }
 
     /// How many submitters hold the request `hash` open; `None` if pledge does not hold it.

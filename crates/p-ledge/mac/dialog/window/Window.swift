@@ -9,10 +9,10 @@ import AppKit
 private enum Words {
     static let name = "pledge"
     static let decline = "Decline"
-    static let cannotApprove = "This window cannot approve anything. It can only decline."
+    static let declineOnly = "The key holder approves at the Mac's own Touch ID prompt. The button here only declines."
     /// Where the show has buttons of its own: what they release is a step, never the yes.
-    static let cannotApproveBeside =
-        "This window cannot approve anything. Where the Mac asks for your touch, only the touch does."
+    static let stepsBeside =
+        "The key holder approves at the Mac's own Touch ID prompt. A button here is only a step before it, or declines."
     static let more = "There is more below. Scroll to read every line."
 }
 
@@ -108,7 +108,7 @@ private final class RequestWindow: NSObject, NSWindowDelegate {
         // What the window says about itself, then the buttons: the ones the show named, then the one that declines, at
         // the right edge. A row where they fit, one under the other where they do not: no label is cut.
         let note = textLabel(
-            show.choices.isEmpty ? Words.cannotApprove : Words.cannotApproveBeside, .systemFont(ofSize: 11), width: inner)
+            show.choices.isEmpty ? Words.declineOnly : Words.stepsBeside, .systemFont(ofSize: 11), width: inner)
         note.textColor = .secondaryLabelColor
         y = place(note, in: content, x: Measure.margin, y: y, gap: Measure.gap)
         var buttons: [NSButton] = []

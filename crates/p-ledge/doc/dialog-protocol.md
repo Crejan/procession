@@ -150,8 +150,9 @@ before the window was up.
   word for what the button does and is shown as given; the dialog process
   gives no meaning to a button and knows none.
 - Besides the message the window has words of its own, the same for every
-  question: its name, the button that declines, and that it cannot approve:
-  where the Mac asks for the person's touch, only the touch does. The button
+  question: its name, the button that declines, and where the approval is
+  given: the key holder approves at the Mac's own Touch ID prompt, and a button
+  here only declines or is a step before it. The button
   that declines is always there. Nothing in the window approves.
 
 ## 6. One question, stop, the deadline, and the end of either side
