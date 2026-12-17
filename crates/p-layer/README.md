@@ -250,9 +250,20 @@ input, serves the daemon's pages on a socket of your own (mode 0600,
 address to open, with the session's secret in its fragment:
 
 ```sh
-pledge agents start --service player@HOST \
-  | ssh -L 8080:/run/user/UID/player-web.sock HOST player web
+HOST=host.example   # the machine that runs the daemon
+HOST_UID=1000       # your user id there (ssh $HOST id -u)
+PORT=8080           # the port to open on this machine
+pledge agents start --service player@$HOST \
+  | ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:$PORT:/run/user/$HOST_UID/player-web.sock $HOST player web
 ```
+
+The forward names `127.0.0.1` and the command prints
+`http://127.0.0.1:<port>/#<secret>`. A forward to `localhost` binds
+`127.0.0.1` and `::1`, and ssh goes on where only one of them could be
+bound, so an account of this machine that holds the other could serve the
+page and read the secret from the address. With one named address, a port
+that another account holds stops ssh before `player web` runs, and no secret
+is printed. Open the address as printed, not under `localhost`.
 
 The page keeps the secret in the tab's session storage and takes it out of
 the address. The pages are those of the daemon with a `Tune` control on each

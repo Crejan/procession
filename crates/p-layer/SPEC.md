@@ -199,7 +199,8 @@ by one path for a person's agent and for a person's browser.
   thread; the admin act is not built for the service.
 - **A browser session is a delegation.** The person opens it as they
   start an agent: `pledge agents start`, with its presence check, piped
-  into `ssh -L 8080:<socket of player web> host player web`. `player web`
+  into `ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:<socket of player web>
+  host player web`. `player web`
   holds the delegated key in memory, serves the pages over a socket of
   the user's own, and signs a call for each change a page asks for. The
   delegation's two ceilings decide what the person is asked: an act rated
@@ -217,8 +218,12 @@ by one path for a person's agent and for a person's browser.
   input as `pact` does (the key and certificate stay in its memory), serves
   on a socket of the person's own (mode 0600, only that uid may connect;
   default `player-web.sock` in `/run/user/<uid>`), and prints
-  `http://localhost:<port>/#<secret>`, the secret being 32 bytes from the
-  system's random source. It serves the daemon's pages as the daemon renders
+  `http://127.0.0.1:<port>/#<secret>`, the secret being 32 bytes from the
+  system's random source. The forward and the address name one loopback
+  address, `127.0.0.1`, because a port held by another account of the client
+  machine then stops ssh (`ExitOnForwardFailure=yes`) before the command
+  runs, so no secret is printed; `localhost` would bind two addresses and ssh
+  goes on with one. It serves the daemon's pages as the daemon renders
   them for a session (the same pages, with the script `session.js` and, on
   each thread of the Threads page, a `Tune` control that opens the forms of
   the three thread changes: affinity, nice, policy) and the assets, and only
@@ -509,7 +514,7 @@ Both run on the host, as the user, and can do everything the pages can.
     an account, not to a unit).
   - The browser: `web [--port <n>] [--socket <path>] [--host <name>]
     [--config <path>]` reads a delegation from standard input, prints
-    `http://localhost:<port>/#<secret>` (port 8080 unless given) and serves
+    `http://127.0.0.1:<port>/#<secret>` (port 8080 unless given) and serves
     until it is ended (see Agents and browser sessions). Built, for the
     three thread changes.
 - `player tui`: the views live (CPU map, threads, IRQs, units, a unit's

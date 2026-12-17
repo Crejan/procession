@@ -1,5 +1,5 @@
 //! `player web`: a browser session. The person opened it as they start an agent (`pledge agents start`, piped into
-//! `ssh -L 8080:<socket> host player web`); this process holds the delegated key in memory, serves the daemon's pages
+//! `ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:<socket> host player web`); this process holds the delegated key in memory, serves the daemon's pages
 //! on a socket of the person's own, and signs a call for each change a page asks for. What is the page's is the form
 //! on each thread and its answer; what a call is, who approves it and what is done with it is the approval system's and
 //! the service's (`crate::service`).
@@ -71,10 +71,12 @@ impl Session {
         Self { ctx, daemon, host, secret }
     }
 
-    /// The address to open: this session's secret is in its fragment, and the page keeps it from there.
+    /// The address to open: this session's secret is in its fragment, and the page keeps it from there. It names
+    /// `127.0.0.1`, the one address the documented forward binds, not `localhost`, which a browser may resolve to
+    /// `::1` or to either.
     #[must_use]
     pub fn address(&self, port: u16) -> String {
-        format!("http://localhost:{port}/#{}", self.secret)
+        format!("http://127.0.0.1:{port}/#{}", self.secret)
     }
 
     /// Whether `given` is this session's secret. The time it takes does not depend on how much of it is right.
