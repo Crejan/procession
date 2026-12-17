@@ -140,6 +140,39 @@ pub fn threads(record: &Value) -> String {
     out
 }
 
+/// `player changes`: a row per change, the oldest first.
+#[must_use]
+pub fn changes(record: &Value) -> String {
+    let mut out = String::new();
+    let keys = ["id", "tid", "comm", "knob", "from", "to", "effective"];
+    let body: Vec<Vec<String>> =
+        rows(&record["changes"]).iter().map(|c| keys.iter().map(|k| plain(&c[*k])).collect()).collect();
+    table(&mut out, &heads(&["ID", "TID", "COMM", "KNOB", "FROM", "TO", "NOW"]), &body);
+    out
+}
+
+/// `player tune` and `player undo`: a line per change done, with the id `undo` takes.
+#[must_use]
+pub fn done(record: &Value) -> String {
+    let mut out = String::new();
+    for c in rows(&record["changes"]).iter().chain(std::iter::once(record).filter(|r| r["knob"].is_string())) {
+        let value = |v: &Value| match v {
+            Value::Object(o) => format!("{} {}", plain(&o["policy"]), plain(&o["priority"])),
+            other => plain(other),
+        };
+        let _ = writeln!(
+            out,
+            "{}: {} -> {} (now {}); id {}",
+            plain(&c["knob"]),
+            value(&c["from"]),
+            value(&c["to"]),
+            value(&c["effective"]),
+            plain(&c["call_id"]),
+        );
+    }
+    out
+}
+
 /// The sum of a row's `per_s`, `-` in a first reading.
 fn rate(row: &Value) -> String {
     row["per_s"]

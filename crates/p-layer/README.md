@@ -11,8 +11,8 @@ The read-only daemon of phase 1, and changes to a person's own thread
 
 - `player serve`: a daemon on a Unix socket (`socket`, default
   `/run/p-layer/p-layer.sock`, mode 0666). It reads who connects from the
-  kernel (`SO_PEERCRED`). Nothing uses the identity yet: everyone may view
-  everything, and there is nothing else to do. The socket's directory must
+  kernel (`SO_PEERCRED`). Everyone may view everything; the identity decides
+  the change routes (see the CLI's `tune`, `changes` and `undo` below). The socket's directory must
   be a real directory (not a symlink), owned by the user the daemon runs as
   and not writable by group or others (sticky or not). Every directory above
   it up to `/` must be owned by root or that user and not be writable by
@@ -61,6 +61,26 @@ The read-only daemon of phase 1, and changes to a person's own thread
     (`--unit` is refused there: not built).
   - `player irqs`: the record of `/api/irqs`.
   - `player kernel`: the record of `/api/kernel`.
+- Changes on the command line, to your own threads, through the same socket
+  (`-c/--config`, `--format` as above). The daemon takes the person from the
+  kernel (`SO_PEERCRED`), applies `user_group` and the same table as for an
+  agent's act, and writes the same journal line to stderr. A change is
+  accepted only on a connection whose first message passed a file
+  descriptor, which the CLI does and a forwarded port cannot (SPEC, Identity
+  from the socket):
+  - `player tune --tid T [--cpus LIST] [--policy other|fifo|rr] [--priority N]
+    [--nice N]`: reads the thread, takes its live values as `from`, and
+    applies affinity, policy, nice in that order; the first refusal stops it
+    and what was done before is printed. A value the thread already has is
+    left alone. Prints a line per change with its id.
+  - `player changes`: your recent changes in the daemon's record (64 per uid,
+    lost on restart; agents' acts for you are in it), oldest first.
+  - `player undo [ID]`: puts the old value of one change back (by default the
+    last; ID is its id or the first eight or more characters), by the same
+    rules as any change, so it is refused where they refuse the old value
+    (with stock limits, the undo of a nice raise). An undone change leaves the
+    record; an undo of a change with a later one of the same knob on the same
+    thread is refused `not_latest_change`.
 
   Exit 0, 3 when the daemon cannot be reached (the message names the
   socket) or fails, 4 when it refuses the request (the message is its
@@ -140,15 +160,14 @@ The read-only daemon of phase 1, and changes to a person's own thread
   the reading of the moment it was asked for; reload it for a new one.
 - The Units and Logs pages, and p-usher's state and p-rover's findings on
   the Host page.
-- Tuning, workspaces and units, logs, debug wrappers, the change journal
-  (an act's line goes to stderr only), every `POST` route but `POST /act`
-  on the change socket, the topics `units/...`, `unit/...`, `logs/...` and
-  `events`, the `unit` filter of threads.
-- Every CLI command but `serve`, `check`, `keys`, `service` and the four views,
-  and the TUI.
-- Undo of an act (the daemon keeps a record of the last 64 done acts per
-  uid in memory, lost on restart, and nothing reads it yet), a cap of
-  changes per person per minute, and the service's units.
+- Tuning of IRQs and the admin acts (another person's thread, a kernel
+  thread; `player irq`), workspaces and units, logs, debug wrappers, the change
+  journal (an act's line goes to stderr only), the change routes of units
+  and IRQs, the topics `units/...`, `unit/...`, `logs/...` and `events`, the
+  `unit` filter of threads.
+- Every CLI command but `serve`, `check`, `keys`, `service`, the four views,
+  `tune`, `changes` and `undo`; `player web`, and the TUI.
+- A cap of changes per person per minute, and the service's units.
 - Any privilege code and acting as a user. The keys
   `admin_group` and `[[debug_wrapper]]` are read and checked and have no
   effect.

@@ -3,6 +3,7 @@
 //! views and the service go through it.
 
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -61,7 +62,29 @@ impl std::fmt::Display for GetError {
 /// # Errors
 /// [`GetError`]: whether any of the request was written, and what went wrong.
 pub fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, GetError> {
-    exchange(socket, &format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n"), timeout)
+    exchange(
+        socket,
+        &format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n"),
+        false,
+        timeout,
+    )
+}
+
+/// `POST path` with the JSON `body` on the view socket, as a change: the first message passes a file descriptor
+/// (`crate::fdpass`), which is what the daemon accepts a change on.
+///
+/// # Errors
+/// [`GetError`], as for [`get`].
+pub fn post_change(socket: &Path, path: &str, body: &str, timeout: Duration) -> Result<Reply, GetError> {
+    exchange(socket, &post_request(path, body), true, timeout)
+}
+
+fn post_request(path: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 /// `POST path` with the JSON `body` on a daemon's socket (the change socket's `/act`).
@@ -69,21 +92,24 @@ pub fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Reply, GetErr
 /// # Errors
 /// [`GetError`], as for [`get`].
 pub fn post(socket: &Path, path: &str, body: &str, timeout: Duration) -> Result<Reply, GetError> {
-    let request = format!(
-        "POST {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    exchange(socket, &request, timeout)
+    exchange(socket, &post_request(path, body), false, timeout)
 }
 
 /// `request` written whole to `socket`, and the answer read to the close.
-fn exchange(socket: &Path, request: &str, timeout: Duration) -> Result<Reply, GetError> {
+fn exchange(socket: &Path, request: &str, pass_descriptor: bool, timeout: Duration) -> Result<Reply, GetError> {
     let not_sent = |e: std::io::Error| GetError::NotSent(format!("connect:{}", e.kind()));
     let mut stream = UnixStream::connect(socket).map_err(not_sent)?;
     stream.set_read_timeout(Some(timeout)).map_err(not_sent)?;
     stream.set_write_timeout(Some(timeout)).map_err(not_sent)?;
-    send(&mut stream, request.as_bytes())?;
+    let mut rest = request.as_bytes();
+    if pass_descriptor {
+        // Any descriptor will do: what counts is that one came with the first bytes.
+        let nothing = std::fs::File::open("/dev/null").map_err(|e| GetError::NotSent(format!("open:{}", e.kind())))?;
+        let n = crate::fdpass::send_with_fd(&stream, rest, nothing.as_raw_fd())
+            .map_err(|e| GetError::NotSent(format!("write:{}", e.kind())))?;
+        rest = &rest[n..];
+    }
+    send(&mut stream, rest)?;
     let mut bytes = Vec::new();
     (&mut stream)
         .take(MAX_REPLY_BYTES + 1)

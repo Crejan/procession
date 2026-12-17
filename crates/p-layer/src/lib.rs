@@ -4,9 +4,11 @@
 
 pub mod act;
 pub mod authz;
+pub mod changes;
 pub mod client;
 pub mod config;
 pub mod engine;
+pub mod fdpass;
 #[cfg(test)]
 mod guard;
 pub mod person;

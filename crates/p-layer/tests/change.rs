@@ -21,7 +21,9 @@ use p_ermit::peer::{account_groups, account_id, account_of, group_id, own_gid, o
 use p_layer::config::{ChangeAccess, Config};
 use p_layer::engine::Engine;
 use p_layer::person;
-use p_layer::server::{AppState, ChangeSocket, bind_change, change_socket_path, run, serve_change};
+use p_layer::server::{
+    AppState, ChangeSocket, bind_change, bind_unix, change_socket_path, run, serve_change, serve_unix,
+};
 use p_layer::view::Sampler;
 use p_roc::Root;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -174,4 +176,42 @@ async fn an_act_is_answered_with_the_refusals_class_and_an_oversized_body_with_4
 
     let (status, body) = exchange(&path, &post_act(&vec![b' '; p_layer::act::MAX_BODY_BYTES + 1])).await;
     assert_eq!((status, body["error"]["check"].as_str()), (413, Some("too_large")), "{body}");
+}
+
+/// S1 A: what a forwarded port carries is bytes, so a change comes only on a connection whose first message passed a
+/// file descriptor. The same request without one is refused before the engine is asked; the views and the list of
+/// changes need none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_on_the_view_socket_needs_a_descriptor_passed_with_its_first_message() {
+    use p_layer::client;
+    let dir = socket_dir::make("pc");
+    let path = dir.path().join("p-layer.sock");
+    let listener = match bind_unix(&path) {
+        Ok(listener) => listener,
+        Err(e) if e.raw_os_error() == Some(1) => {
+            let _ = skipped::<()>(&format!("cannot bind a Unix socket here: {e}"));
+            return;
+        }
+        Err(e) => panic!("bind_unix: {e}"),
+    };
+    let root = Root::new(dir.path().join("proc"), dir.path().join("sys"), dir.path().join("dev"));
+    let state = AppState::new(Sampler::new(root, Duration::from_millis(50)), Duration::from_millis(50));
+    let (_stop, rx) = watch::channel(false);
+    tokio::spawn(serve_unix(Arc::new(state.with_changes(engine(dir.path()))), listener, rx));
+    let timeout = HANG_GUARD;
+    tokio::task::spawn_blocking(move || {
+        let body = r#"{"nice":5}"#;
+        let route = "/api/threads/4243/tuning";
+        let without = client::post(&path, route, body, timeout).unwrap();
+        assert_eq!((without.status, without.check().as_str()), (403, "descriptor"), "{}", without.body);
+        let with = client::post_change(&path, route, body, timeout).unwrap();
+        assert_eq!(with.status, 422, "{}", with.body);
+        assert_ne!(with.check(), "descriptor", "{}", with.body);
+        let revert = client::post(&path, "/api/changes/3f1c2a4e-9b7d/revert", "", timeout).unwrap();
+        assert_eq!((revert.status, revert.check().as_str()), (403, "descriptor"), "{}", revert.body);
+        let list = client::get(&path, "/api/changes", timeout).unwrap();
+        assert_eq!(list.status, 200, "{}", list.body);
+    })
+    .await
+    .unwrap();
 }

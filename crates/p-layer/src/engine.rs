@@ -14,6 +14,9 @@
 //! player: act call=<uuid> login=<l> uid=<u> tgid=<n> tid=<n> start_time=<n> comm=<c> knob=<k> from=<v> to=<v> result=done effective=<v>
 //! ```
 //!
+//! A revert (`Engine::revert`) is an act like any other, from the record's `to` back to its `from`; its line has one
+//! more member at the end, `revert_of=<call of the act it undoes>`.
+//!
 //! `result` is `done`, `refused:<check>` or `failed:<cause>`; `uid` is `-` before the person is resolved; `effective`
 //! is there whenever a value was read back. An act that may have hit a replaced or vanished thread adds a line of its
 //! own before it, `player: alarm: acted on a replaced or vanished thread:` with the same fields.
@@ -57,12 +60,25 @@ pub struct Act {
     pub tid: i32,
     /// The thread's start time.
     pub start_time: u64,
+    /// The thread's name, as the threads view shows it.
+    pub comm: String,
     /// What was applied, with the call's `from` and `to`.
     pub change: Change,
     /// The value read back after the write, in the text form of p-roc's `Change::live`.
     pub effective: String,
     /// When the act was done.
     pub time: SystemTime,
+}
+
+impl Act {
+    /// The knob's name and its `from` and `to` in the text form of p-roc's `Change::live`.
+    #[must_use]
+    pub fn describe(&self) -> (&'static str, String, String) {
+        match knob_of(&self.change) {
+            Some(knob) => knob_text(&knob),
+            None => ("irq", self.change.from_text(), self.change.revert().from_text()),
+        }
+    }
 }
 
 /// The engine: the lock, the record, and where it reads and whom it asks.
@@ -102,8 +118,70 @@ impl<A: Accounts> Engine<A> {
 
     /// Carries out `request` through `knobs`, writes its journal line to `log`, and answers it.
     pub fn act(&self, request: &Request, knobs: &mut dyn Knobs, log: &mut dyn FnMut(&str)) -> Reply {
-        let (uid, end) = self.run(request, knobs);
-        let line = |result: &str, effective: Option<&str>| fields(request, uid, result, effective);
+        self.act_as(None, request, knobs, log)
+    }
+
+    /// [`Engine::act`] for a caller whose uid the kernel gave: the login must resolve to that uid, else the act is
+    /// refused `person_uid_shared`.
+    pub fn act_as(
+        &self,
+        uid: Option<u32>,
+        request: &Request,
+        knobs: &mut dyn Knobs,
+        log: &mut dyn FnMut(&str),
+    ) -> Reply {
+        self.act_inner(uid, request, None, knobs, log)
+    }
+
+    /// Reverts the act of `uid` whose call is `id` (or is the only one that starts with it): the value the act wrote
+    /// is put back to the one it replaced, checked by the same rules as any change, so it is refused where they
+    /// would refuse the old value. The reverted act leaves the record. A call that is not in `uid`'s record, in
+    /// any way, is refused `not_own_change`; an act with a later change of the same knob on the same thread is
+    /// refused `not_latest_change`.
+    pub fn revert(&self, uid: u32, id: &str, knobs: &mut dyn Knobs, log: &mut dyn FnMut(&str)) -> Reply {
+        let unavailable = |r: Refusal| act::refused(r, REFUSED);
+        let login = match self.login_of(uid) {
+            Ok(login) => login,
+            Err(r) => return unavailable(r),
+        };
+        let original = {
+            let record = self.locked();
+            let mine = record.get(&uid).map(|acts| acts.iter().collect::<Vec<_>>()).unwrap_or_default();
+            let matching: Vec<usize> =
+                (0..mine.len()).filter(|&i| !id.is_empty() && mine[i].call_id.starts_with(id)).collect();
+            let [at] = matching.as_slice() else { return unavailable(Refusal::NotOwnChange) };
+            let found = mine[*at];
+            let same_knob = |a: &Act| {
+                a.tid == found.tid && std::mem::discriminant(&a.change) == std::mem::discriminant(&found.change)
+            };
+            if mine[at + 1..].iter().any(|a| same_knob(a)) {
+                return unavailable(Refusal::NotLatestChange);
+            }
+            found.clone()
+        };
+        let Some(knob) = knob_of(&original.change.revert()) else { return unavailable(Refusal::AdminOnly) };
+        let request = Request {
+            login,
+            call_id: new_call_id(),
+            tgid: original.tgid,
+            tid: original.tid,
+            start_time: original.start_time,
+            comm: original.comm.clone(),
+            knob,
+        };
+        self.act_inner(Some(uid), &request, Some(&original.call_id), knobs, log)
+    }
+
+    fn act_inner(
+        &self,
+        expected: Option<u32>,
+        request: &Request,
+        revert_of: Option<&str>,
+        knobs: &mut dyn Knobs,
+        log: &mut dyn FnMut(&str),
+    ) -> Reply {
+        let (uid, end) = self.run(request, expected, revert_of, knobs);
+        let line = |result: &str, effective: Option<&str>| fields(request, uid, result, effective, revert_of);
         match end {
             End::Done { reply, effective } => {
                 log(&format!("player: act {}", line("done", Some(&effective))));
@@ -121,6 +199,18 @@ impl<A: Accounts> Engine<A> {
                 log(&format!("player: act {}", line(&format!("failed:{cause}"), effective.as_deref())));
                 act::failed()
             }
+        }
+    }
+
+    /// The login of the account with `uid`, for a change on that person's behalf.
+    ///
+    /// # Errors
+    /// `person_unknown`, or `account_database_unavailable` when the database did not answer.
+    pub fn login_of(&self, uid: u32) -> Result<String, Refusal> {
+        match self.accounts.login_of(uid) {
+            Ok(Some(login)) => Ok(login),
+            Ok(None) => Err(Refusal::PersonUnknown),
+            Err(_) => Err(Refusal::AccountDatabaseUnavailable),
         }
     }
 
@@ -145,18 +235,31 @@ impl<A: Accounts> Engine<A> {
         self.record.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn run(&self, request: &Request, knobs: &mut dyn Knobs) -> (Option<u32>, End) {
+    fn run(
+        &self,
+        request: &Request,
+        expected: Option<u32>,
+        revert_of: Option<&str>,
+        knobs: &mut dyn Knobs,
+    ) -> (Option<u32>, End) {
         let person = match person::resolve(&request.login, &self.config, &self.accounts) {
             Ok(p) => p,
             Err(r) => return (None, End::Refused(r)),
         };
+        if expected.is_some_and(|uid| uid != person.uid) {
+            return (Some(person.uid), End::Refused(Refusal::PersonUidShared));
+        }
         let mut record = self.locked();
         let change = match self.check(request, person.uid) {
             Ok(change) => change,
             Err(r) => return (Some(person.uid), End::Refused(r)),
         };
         let end = apply(request, &change, knobs);
-        if let End::Done { effective, .. } = &end {
+        if let (End::Done { .. }, Some(of)) = (&end, revert_of) {
+            if let Some(acts) = record.get_mut(&person.uid) {
+                acts.retain(|a| a.call_id != of);
+            }
+        } else if let End::Done { effective, .. } = &end {
             let acts = record.entry(person.uid).or_default();
             if acts.len() >= RECORD_PER_UID {
                 acts.pop_front();
@@ -168,6 +271,7 @@ impl<A: Accounts> Engine<A> {
                 tgid: request.tgid,
                 tid: request.tid,
                 start_time: request.start_time,
+                comm: request.comm.clone(),
                 change,
                 effective: effective.clone(),
                 time: SystemTime::now(),
@@ -228,6 +332,38 @@ fn replaced(request: &Request, knobs: &mut dyn Knobs) -> Option<&'static str> {
     }
 }
 
+/// The knob of a thread change; `None` for an IRQ's.
+fn knob_of(change: &Change) -> Option<Knob> {
+    use crate::authz::NewPolicy;
+    Some(match change {
+        Change::SetAffinity { from, to, .. } => Knob::Affinity(act::Values { from: from.clone(), to: to.clone() }),
+        Change::SetNice { from, to, .. } => Knob::Nice(act::Values { from: i32::from(*from), to: i32::from(*to) }),
+        Change::SetPolicy { from, to, .. } => Knob::Policy(act::Values {
+            from: NewPolicy::from_parts(from.0, from.1)?,
+            to: NewPolicy::from_parts(to.0, to.1)?,
+        }),
+        Change::SetIrqAffinity { .. } | Change::SetIrqThreadPriority { .. } => return None,
+    })
+}
+
+/// A new call identifier: a version 4 UUID in lower case, from the kernel's random source.
+#[must_use]
+pub fn new_call_id() -> String {
+    let mut bytes = [0u8; 16];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes)).is_err() {
+        // Not a secret, only a name for a journal line: the clock and a counter will do where the source is closed.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let t = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        bytes[..8].copy_from_slice(&(t as u64).to_le_bytes());
+        bytes[8..].copy_from_slice(&n.to_le_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
 /// The knob's name and its `from` and `to` in the text form of p-roc's `Change::live`.
 fn knob_text(knob: &Knob) -> (&'static str, String, String) {
     let policy = |p: crate::authz::NewPolicy| {
@@ -246,7 +382,13 @@ fn field(value: &str) -> String {
     p_ermit::text::escape_clipped(value, LOG_CHARS).text.replace(' ', "\\u{20}")
 }
 
-fn fields(request: &Request, uid: Option<u32>, result: &str, effective: Option<&str>) -> String {
+fn fields(
+    request: &Request,
+    uid: Option<u32>,
+    result: &str,
+    effective: Option<&str>,
+    revert_of: Option<&str>,
+) -> String {
     let (knob, from, to) = knob_text(&request.knob);
     let uid = uid.map_or_else(|| "-".to_owned(), |u| u.to_string());
     let mut line = format!(
@@ -263,6 +405,9 @@ fn fields(request: &Request, uid: Option<u32>, result: &str, effective: Option<&
     );
     if let Some(e) = effective {
         let _ = write!(line, " effective={}", field(e));
+    }
+    if let Some(of) = revert_of {
+        let _ = write!(line, " revert_of={}", field(of));
     }
     line
 }

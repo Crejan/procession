@@ -18,7 +18,7 @@ path = "src/bin/player.rs"
 [features]
 # `player service`: the service `player` of the approval system, on p-act's shared service layer (broker form). It pulls
 # `ring` through p-act; without it the root daemon stays checkable for Linux without a C cross compiler.
-service = ["dep:p-act", "dep:libc"]
+service = ["dep:p-act"]
 # For tests only, never for a release: the scripted broker and the site around it (`p_act::service::broker_testkit`).
 service-tests = ["service", "p-act/broker-test-support"]
 
@@ -46,7 +46,8 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["h
 askama = "0.14"
 rust-embed = { version = "8", features = ["debug-embed"] }
 p-act = { path = "../p-act", version = "0.0.0", optional = true, features = ["service", "service-http", "service-broker"] }
-libc = { version = "0.2", optional = true }
+# Passing a descriptor on the view socket (`fdpass`): the CLI sends one, the daemon looks for one.
+libc = "0.2"
 
 [dev-dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["toml", "test-support"] }

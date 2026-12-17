@@ -1,7 +1,8 @@
-//! The routes and the listeners. The view socket and the TCP listener are read-only, `GET` only: the pages `/`,
-//! `/threads`, `/irqs`, `/kernel`, their assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}`
-//! and the WebSocket at `/ws`. The change socket admits one account and serves `POST /act` (`crate::act`), one
-//! request per connection; every other path on it is refused `not_built`.
+//! The routes and the listeners. The TCP listener is read-only, `GET` only: the pages `/`, `/threads`, `/irqs`,
+//! `/kernel`, their assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}` and the WebSocket at
+//! `/ws`. The view socket serves the same, and the change routes of `crate::changes` for a connection that passed a
+//! file descriptor with its first message (`crate::fdpass`). The change socket admits one account and serves
+//! `POST /act` (`crate::act`), one request per connection; every other path on it is refused `not_built`.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -24,9 +25,13 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use crate::act::{self, MAX_BODY_BYTES};
 use crate::config::{CHANGE_SOCKET_NAME, ChangeAccess};
 use crate::engine::Engine;
+use crate::fdpass;
 use crate::person;
 use crate::ui::{self, Part};
 use crate::view::{SCHEMA_VERSION, Sampler, ThreadFilter};
+
+/// How long a connection on the view socket may take to send its first bytes.
+const FIRST_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The most connections at once on the view socket, and on the TCP listener; above it a connection is dropped.
 pub const MAX_CONNECTIONS: usize = 256;
@@ -87,15 +92,28 @@ pub struct AppState {
     pub sampler: Sampler,
     /// The time between two snapshots of a subscribed topic.
     pub sample_interval: Duration,
+    /// The engine of the change routes (`crate::changes`); without it they are not served.
+    pub changes: Option<Arc<Engine<person::System>>>,
 }
 
 impl AppState {
     /// A state on `sampler`, which should give a reading again for at most half of `sample_interval`.
     #[must_use]
     pub fn new(sampler: Sampler, sample_interval: Duration) -> Self {
-        Self { sampler, sample_interval }
+        Self { sampler, sample_interval, changes: None }
+    }
+
+    /// This state with the change routes of the view socket served through `engine`.
+    #[must_use]
+    pub fn with_changes(mut self, engine: Arc<Engine<person::System>>) -> Self {
+        self.changes = Some(engine);
+        self
     }
 }
+
+/// Whether the connection's first message passed a file descriptor (`crate::fdpass`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Passed(pub bool);
 
 /// Who is on the other end of a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +200,7 @@ fn answer(status: StatusCode, content_type: &'static str, cache: &'static str, b
     r
 }
 
-fn json(status: StatusCode, body: String) -> Response {
+pub(crate) fn json(status: StatusCode, body: String) -> Response {
     answer(status, "application/json", "no-store", body.into())
 }
 
@@ -272,6 +290,9 @@ async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response 
         return refusal(StatusCode::FORBIDDEN, "fetch_site", why);
     }
     let path = req.uri().path().to_owned();
+    if let Some(route) = crate::changes::route(&path) {
+        return crate::changes::serve(state, route, req).await;
+    }
     let query = req.uri().query().unwrap_or_default();
     let file = path.strip_prefix("/assets/").and_then(ui::asset);
     let page = Shape::Html(Part::Page);
@@ -325,11 +346,12 @@ enum Served {
 }
 
 /// `slot` is released when the connection and any WebSocket session on it end.
-async fn serve_connection<IO>(io: IO, app: Router, caller: Caller, slot: Slot, served: Served)
+async fn serve_connection<IO>(io: IO, app: Router, caller: Caller, slot: Slot, served: Served, passed: Passed)
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let service = TowerToHyperService::new(app.layer(Extension(caller)).layer(Extension(slot)));
+    let service =
+        TowerToHyperService::new(app.layer(Extension(caller)).layer(Extension(slot)).layer(Extension(passed)));
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
     if served == Served::Change {
@@ -548,7 +570,16 @@ pub async fn serve_unix(state: Arc<AppState>, listener: UnixListener, mut shutdo
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
                 let Some(own) = per_uid.take(uid, MAX_CONNECTIONS_PER_UID) else { continue };
                 let (app, slot) = (app.clone(), Slot::new(permit, Some(own)));
-                tokio::spawn(serve_connection(stream, app, caller, slot, Served::Views));
+                tokio::spawn(async move {
+                    // The first bytes, and whether a descriptor came with them: what makes a change acceptable.
+                    let first = tokio::time::timeout(FIRST_READ_TIMEOUT, fdpass::read_first(&stream)).await;
+                    let Ok(Ok((head, passed))) = first else { return };
+                    if head.is_empty() {
+                        return;
+                    }
+                    let io = fdpass::Prefixed::new(head, stream);
+                    serve_connection(io, app, caller, slot, Served::Views, Passed(passed)).await;
+                });
             }
         }
     }
@@ -698,7 +729,7 @@ pub async fn serve_change(
                 let Some((peer, permit)) = admitted else { continue };
                 let (app, caller) = (app.clone(), Caller::Local { uid: peer.uid(), gid: peer.gid() });
                 let slot = Slot::new(permit, None);
-                tokio::spawn(serve_connection(stream, app, caller, slot, Served::Change));
+                tokio::spawn(serve_connection(stream, app, caller, slot, Served::Change, Passed(false)));
             }
         }
     }
@@ -715,7 +746,8 @@ pub async fn serve_tcp(state: Arc<AppState>, listener: TcpListener, mut shutdown
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
-                tokio::spawn(serve_connection(stream, app.clone(), Caller::Tcp, Slot::new(permit, None), Served::Views));
+                let slot = Slot::new(permit, None);
+                tokio::spawn(serve_connection(stream, app.clone(), Caller::Tcp, slot, Served::Views, Passed(false)));
             }
         }
     }

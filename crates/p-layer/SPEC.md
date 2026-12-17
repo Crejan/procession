@@ -98,8 +98,8 @@ absent or empty, or no such group, no person may change anything, the
 views are unaffected, and `player check` names it and exits 0. There is no uid range and no rule for root, for the service's account or
 for a login shell. A site that puts root into the group lets an approved
 call for login root retune any thread whose four uids are 0, within the
-target's limits. Built for an approved call through the service; not built
-for the CLI.
+target's limits. Built for an approved call through the service and for the
+CLI's own threads (the person is the uid the kernel read from the socket).
 
 A thread is a person's own when all four of its uids (real, effective,
 saved, filesystem) equal the person's uid. A kernel thread is never
@@ -232,8 +232,10 @@ recent changes (the reverted `Change`).
 A revert is an ordinary change, checked against the same rules: it
 succeeds where the limits allow the old value, so with stock limits the
 undo of a nice raise is refused. The old value comes from the daemon's own
-record, never from the call. An undo does not outlive a daemon restart.
-Not built.
+record, never from the call. An undo does not outlive a daemon restart. A
+change that has a later change of the same knob on the same thread is not
+undone before that one (`not_latest_change`); an undone change leaves the
+record. Built for a person's own threads; not built for IRQs.
 
 - **Unit (persistent).** `CPUAffinity`, `CPUSchedulingPolicy`,
   `CPUSchedulingPriority`, `Nice` written into the workspace unit file
@@ -389,7 +391,18 @@ Both run on the host, as the user, and can do everything the pages can.
   - Tuning: `tune --tid <tid> [--cpus] [--policy] [--priority] [--nice]`
     (a thread, and as admin a kernel thread or an IRQ thread), `irq <n>
     --cpus`, `changes` (the caller's recent changes, each with its id),
-    `undo [<id>]` (reverts one, by default the caller's last). Not built.
+    `undo [<id>]` (reverts one, by default the caller's last). Built for a
+    person's own thread (`tune`, `changes`, `undo`): `tune` takes the live
+    values as `from`, applies affinity, policy and nice in that order and stops
+    at the first refusal, naming what it did before; the routes are
+    `POST /api/threads/<tid>/tuning`, `GET /api/changes` and
+    `POST /api/changes/<id>/revert`, and a change is accepted only on a
+    connection whose first message passed a file descriptor (S1 A: an SSH
+    channel carries bytes only, so nothing sent to a forwarded port can
+    pass one; the daemon reads the first bytes of every connection with
+    `recvmsg` and closes what came with them). A relay that the user writes
+    and runs on the host to speak the handshake is the residual. The kernel
+    thread, IRQ and other-person acts of an admin, and `irq`, are not built.
   - Units: `ws list`, `ws add|remove <dir>`, `status [<unit>]`,
     `start|stop|restart|enable|disable <unit>`, `enable <unit> --replace`
     (replaces a conflicting link), `tune <unit> [--cpus] [--policy]
@@ -478,7 +491,9 @@ re-prioritise any process.
 1. Read-only daemon: socket, identity, WebSocket, Host, Threads, IRQs and
    Kernel pages.
 2. The CLI on the views; tuning of threads and IRQs with authorization,
-   the change journal and undo, in the CLI.
+   the change journal and undo, in the CLI. Built for a person's own
+   threads (`tune`, `changes`, `undo`, S1 A); not built: IRQs (`irq`), the
+   admin acts, and a change journal beyond the daemon's stderr lines.
 3. Workspaces and lifecycle, logs, debug wrappers, in the CLI.
 4. The service `player` and `player web`:
    - `player service` with the views, for agents. Built.

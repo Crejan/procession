@@ -78,6 +78,37 @@ enum Command {
     Irqs(ViewArgs),
     /// The kernel view of the running daemon: command line parameters, isolation, RT throttling, irqbalance.
     Kernel(ViewArgs),
+    /// Change one of your own threads: its CPUs, policy, priority or nice, each checked by the daemon against the same
+    /// rules as an agent's change. The ids it prints are the ones `undo` takes.
+    Tune {
+        #[command(flatten)]
+        view: ViewArgs,
+        /// The thread.
+        #[arg(long)]
+        tid: i32,
+        /// The CPUs it may run on, as a list: 0-3,6.
+        #[arg(long)]
+        cpus: Option<String>,
+        /// The scheduling policy: other, fifo or rr.
+        #[arg(long)]
+        policy: Option<String>,
+        /// The priority of a realtime policy (1 to 99); without --policy, of the thread's own.
+        #[arg(long)]
+        priority: Option<u8>,
+        /// The nice value, -20 to 19.
+        #[arg(long, allow_hyphen_values = true)]
+        nice: Option<i32>,
+    },
+    /// Your recent changes, the oldest first, each with the id `undo` takes. They do not outlive the daemon.
+    Changes(ViewArgs),
+    /// Revert one of your changes (by default your last): the old value is put back, checked by the same rules as any
+    /// change, so it is refused where they would refuse the old value.
+    Undo {
+        #[command(flatten)]
+        view: ViewArgs,
+        /// The id from `changes`, or its first eight or more characters.
+        id: Option<String>,
+    },
     /// The keys each settings file of this build accepts, one line per file: its path, then the keys in the order they
     /// are declared, a key of a nested table as `table.key`. Reads no file, asks no daemon.
     Keys,
@@ -261,12 +292,11 @@ fn check(path: Option<PathBuf>) -> Result<Vec<String>, String> {
 
 fn serve(path: Option<PathBuf>) -> Result<(), String> {
     let cfg = load(path)?;
-    let change = cfg.change_access()?.map(|access| {
-        let engine = Engine::new(&cfg, person::System, Root::system(), p_roc::usher::CONFIG_PATH);
-        server::ChangeSocket { access, engine: Arc::new(engine) }
-    });
+    // One engine, so that the record of the changes is one: what an agent did is what `changes` shows and `undo` reverts.
+    let engine = Arc::new(Engine::new(&cfg, person::System, Root::system(), p_roc::usher::CONFIG_PATH));
+    let change = cfg.change_access()?.map(|access| server::ChangeSocket { access, engine: Arc::clone(&engine) });
     let sampler = Sampler::new(Root::system(), cfg.sample_interval / 2);
-    let state = Arc::new(AppState::new(sampler, cfg.sample_interval));
+    let state = Arc::new(AppState::new(sampler, cfg.sample_interval).with_changes(engine));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -289,15 +319,42 @@ enum Failure {
 /// The record of `path` from the daemon at the configuration's socket, printed in `format` by `text`.
 fn view(args: ViewArgs, path: &str, query: &str, text: fn(&serde_json::Value) -> String) -> Result<(), Failure> {
     let cfg = load(args.config).map_err(Failure::Failed)?;
-    let socket = table::shown(&cfg.socket.display().to_string());
     let route = if query.is_empty() { path.to_owned() } else { format!("{path}?{query}") };
-    let reply = client::get(&cfg.socket, &route, VIEW_TIMEOUT).map_err(|why| {
+    let reply = client::get(&cfg.socket, &route, VIEW_TIMEOUT);
+    shown_reply(&cfg, args.format, path, reply, text)
+}
+
+/// A change: `POST path` with `body` on the view socket, with a descriptor on its first message.
+fn change(args: ViewArgs, path: &str, body: &str, text: fn(&serde_json::Value) -> String) -> Result<(), Failure> {
+    let cfg = load(args.config).map_err(Failure::Failed)?;
+    let reply = client::post_change(&cfg.socket, path, body, VIEW_TIMEOUT);
+    shown_reply(&cfg, args.format, path, reply, text)
+}
+
+fn shown_reply(
+    cfg: &Config,
+    format: Format,
+    path: &str,
+    reply: Result<client::Reply, client::GetError>,
+    text: fn(&serde_json::Value) -> String,
+) -> Result<(), Failure> {
+    let socket = table::shown(&cfg.socket.display().to_string());
+    let reply = reply.map_err(|why| {
         Failure::Failed(format!("{socket}: cannot read {path} from the daemon ({why}); is `player serve` running?"))
     })?;
     let said = || format!("{}: {}", reply.check(), reply.message());
     match reply.status {
         200 => {}
-        400..=499 => return Err(Failure::Refused(format!("{socket}: the daemon refused {path}: {}", said()))),
+        400..=499 => {
+            // What a refused tuning had done before it stopped is shown, with the ids `undo` takes.
+            if let Ok(refusal) = serde_json::from_str::<serde_json::Value>(&reply.body)
+                && refusal["applied"].is_array()
+                && p_ermit::text::check(&reply.body).is_ok()
+            {
+                print!("{}", table::done(&serde_json::json!({ "changes": refusal["applied"] })));
+            }
+            return Err(Failure::Refused(format!("{socket}: the daemon refused {path}: {}", said())));
+        }
         status => {
             return Err(Failure::Failed(format!("{socket}: the daemon answered {path} with {status}: {}", said())));
         }
@@ -307,11 +364,56 @@ fn view(args: ViewArgs, path: &str, query: &str, text: fn(&serde_json::Value) ->
         return Err(not_a_record());
     }
     let record: serde_json::Value = serde_json::from_str(&reply.body).map_err(|_| not_a_record())?;
-    match args.format {
+    match format {
         Format::Json => println!("{}", reply.body),
         Format::Text => print!("{}", text(&record)),
     }
     Ok(())
+}
+
+/// The tuning body: the members given, `cpus` as the daemon's `affinity`.
+fn tuning_body(cpus: Option<String>, policy: Option<String>, priority: Option<u8>, nice: Option<i32>) -> String {
+    #[derive(serde::Serialize)]
+    struct Body {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        affinity: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        policy: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        priority: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        nice: Option<i32>,
+    }
+    serde_json::to_string(&Body { affinity: cpus, policy, priority, nice }).unwrap_or_default()
+}
+
+/// `undo`: the change named, or the caller's last.
+fn undo(args: ViewArgs, id: Option<String>) -> Result<(), Failure> {
+    let id = match id {
+        Some(id) => id,
+        None => {
+            let cfg = load(args.config.clone()).map_err(Failure::Failed)?;
+            let socket = table::shown(&cfg.socket.display().to_string());
+            let reply = client::get(&cfg.socket, "/api/changes", VIEW_TIMEOUT).map_err(|why| {
+                Failure::Failed(format!(
+                    "{socket}: cannot read /api/changes from the daemon ({why}); is `player serve` running?"
+                ))
+            })?;
+            let record: serde_json::Value = serde_json::from_str(&reply.body).unwrap_or_default();
+            let last = record["changes"].as_array().and_then(|c| c.last()).and_then(|c| c["id"].as_str());
+            match (reply.status, last) {
+                (200, Some(id)) => id.to_owned(),
+                (200, None) => return Err(Failure::Refused("you have no change to undo".into())),
+                _ => {
+                    return Err(Failure::Failed(format!(
+                        "{socket}: the daemon answered /api/changes with {}",
+                        reply.status
+                    )));
+                }
+            }
+        }
+    };
+    change(args, &format!("/api/changes/{id}/revert"), "", table::done)
 }
 
 /// The threads filter as the route's query string, in the order of the command line's options.
@@ -350,6 +452,12 @@ fn main() -> ExitCode {
             exit(view(args, "/api/threads", &query, table::threads))
         }
         Command::Irqs(args) => exit(view(args, "/api/irqs", "", table::irqs)),
+        Command::Tune { view: args, tid, cpus, policy, priority, nice } => {
+            let body = tuning_body(cpus, policy, priority, nice);
+            exit(change(args, &format!("/api/threads/{tid}/tuning"), &body, table::done))
+        }
+        Command::Changes(args) => exit(view(args, "/api/changes", "", table::changes)),
+        Command::Undo { view: args, id } => exit(undo(args, id)),
         Command::Kernel(args) => exit(view(args, "/api/kernel", "", table::kernel)),
         Command::Serve { config } => match serve(config) {
             Ok(()) => ExitCode::SUCCESS,
