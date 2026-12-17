@@ -94,19 +94,30 @@ pub struct AppState {
     pub sample_interval: Duration,
     /// The engine of the change routes (`crate::changes`); without it they are not served.
     pub changes: Option<Arc<Engine<person::System>>>,
+    /// The helper of the unit routes (`crate::units`); without it they are not served.
+    pub units: Option<Arc<crate::units::Units>>,
 }
 
 impl AppState {
     /// A state on `sampler`, which should give a reading again for at most half of `sample_interval`.
     #[must_use]
     pub fn new(sampler: Sampler, sample_interval: Duration) -> Self {
-        Self { sampler, sample_interval, changes: None }
+        Self { sampler, sample_interval, changes: None, units: None }
     }
 
     /// This state with the change routes of the view socket served through `engine`.
     #[must_use]
     pub fn with_changes(mut self, engine: Arc<Engine<person::System>>) -> Self {
         self.changes = Some(engine);
+        self
+    }
+}
+
+impl AppState {
+    /// This state with the unit routes of the view socket served by running `helper` (this program) as the user.
+    #[must_use]
+    pub fn with_units(mut self, helper: impl Into<std::path::PathBuf>) -> Self {
+        self.units = Some(Arc::new(crate::units::Units::new(helper)));
         self
     }
 }
@@ -292,6 +303,9 @@ async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response 
     let path = req.uri().path().to_owned();
     if let Some(route) = crate::changes::route(&path) {
         return crate::changes::serve(state, route, req).await;
+    }
+    if let Some(route) = crate::units::route(&path) {
+        return crate::units::serve(state, route, req).await;
     }
     let query = req.uri().query().unwrap_or_default();
     let file = path.strip_prefix("/assets/").and_then(ui::asset);

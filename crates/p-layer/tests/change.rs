@@ -197,7 +197,11 @@ async fn a_change_on_the_view_socket_needs_a_descriptor_passed_with_its_first_me
     let root = Root::new(dir.path().join("proc"), dir.path().join("sys"), dir.path().join("dev"));
     let state = AppState::new(Sampler::new(root, Duration::from_millis(50)), Duration::from_millis(50));
     let (_stop, rx) = watch::channel(false);
-    tokio::spawn(serve_unix(Arc::new(state.with_changes(engine(dir.path()))), listener, rx));
+    tokio::spawn(serve_unix(
+        Arc::new(state.with_changes(engine(dir.path())).with_units("/nonexistent-helper")),
+        listener,
+        rx,
+    ));
     let timeout = HANG_GUARD;
     tokio::task::spawn_blocking(move || {
         let body = r#"{"nice":5}"#;
@@ -212,6 +216,11 @@ async fn a_change_on_the_view_socket_needs_a_descriptor_passed_with_its_first_me
         let without = client::post(&path, irq, irq_body, timeout).unwrap();
         assert_eq!((without.status, without.check().as_str()), (403, "descriptor"), "{}", without.body);
         let with = client::post_change(&path, irq, irq_body, timeout).unwrap();
+        assert_ne!(with.check(), "descriptor", "{}", with.body);
+        let unit = "/api/units/plws/demo.service/start";
+        let without = client::post(&path, unit, "", timeout).unwrap();
+        assert_eq!((without.status, without.check().as_str()), (403, "descriptor"), "{}", without.body);
+        let with = client::post_change(&path, unit, "", timeout).unwrap();
         assert_ne!(with.check(), "descriptor", "{}", with.body);
         let revert = client::post(&path, "/api/changes/3f1c2a4e-9b7d/revert", "", timeout).unwrap();
         assert_eq!((revert.status, revert.check().as_str()), (403, "descriptor"), "{}", revert.body);

@@ -243,6 +243,22 @@ impl<A: Accounts> Engine<A> {
         }
     }
 
+    /// Whether the account with `uid` may have its own units managed: a member of `user_group`, or an administrator
+    /// (who is not bound by it). The same lookups as an act on a thread, made now.
+    ///
+    /// # Errors
+    /// `person_unknown`, `person_uid_shared`, `person_not_entitled`, or `account_database_unavailable`.
+    pub fn may_manage_units(&self, uid: u32) -> Result<Person, Refusal> {
+        let login = self.login_of(uid)?;
+        match self.person(&login, Some(uid), Authority::Person) {
+            Ok(person) => Ok(person),
+            Err((_, Refusal::PersonNotEntitled)) => self
+                .person(&login, Some(uid), Authority::Admin)
+                .map_err(|(_, r)| if r == Refusal::NotAdmin { Refusal::PersonNotEntitled } else { r }),
+            Err((_, r)) => Err(r),
+        }
+    }
+
     /// Reverts the act of `uid` whose call is `id` (or is the only one that starts with it): the value the act wrote
     /// is put back to the one it replaced, checked by the same rules as any change (an administrator's act by the
     /// administrator's), so it is refused where they would refuse the old value. The reverted act leaves the record.
@@ -619,7 +635,7 @@ fn knob_text(knob: &Knob) -> (&'static str, String, String) {
 }
 
 /// A value fit for a journal line: escaped, clipped, and without a space, so the line splits at its spaces.
-fn field(value: &str) -> String {
+pub(crate) fn field(value: &str) -> String {
     p_ermit::text::escape_clipped(value, LOG_CHARS).text.replace(' ', "\\u{20}")
 }
 

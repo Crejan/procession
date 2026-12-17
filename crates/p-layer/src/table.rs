@@ -180,6 +180,90 @@ pub fn done(record: &Value) -> String {
     out
 }
 
+/// `player ws list`: a row per registered workspace, with the units its directory holds, then whether lingering is on.
+#[must_use]
+pub fn workspaces(record: &Value) -> String {
+    let mut out = String::new();
+    let body: Vec<Vec<String>> = rows(&record["workspaces"])
+        .iter()
+        .map(|w| vec![plain(&w["name"]), rows(&w["units"]).len().to_string(), plain(&w["units_dir"])])
+        .collect();
+    table(&mut out, &heads(&["WORKSPACE", "UNITS", "DIRECTORY"]), &body);
+    for w in rows(&record["workspaces"]).iter().filter(|w| w["problem"].is_object()) {
+        let _ = writeln!(
+            out,
+            "problem: {}: {}: {}",
+            plain(&w["name"]),
+            plain(&w["problem"]["check"]),
+            plain(&w["problem"]["message"])
+        );
+    }
+    lingering(&mut out, record);
+    out
+}
+
+fn lingering(out: &mut String, record: &Value) {
+    let word = if record["lingering"].as_bool() == Some(true) { "on" } else { "off" };
+    let _ = writeln!(out, "lingering: {word} (your units outlive your login sessions only where it is on)");
+}
+
+/// A time in seconds since the epoch, as `-` or RFC 3339.
+fn since(v: &Value) -> String {
+    v.as_u64().map_or_else(
+        || "-".into(),
+        |s| humantime::format_rfc3339_seconds(std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)).to_string(),
+    )
+}
+
+fn unit_row(u: &Value) -> Vec<String> {
+    let state = if u["linked"].as_bool() == Some(true) {
+        format!("{} {}", plain(&u["active_state"]), plain(&u["sub_state"]))
+    } else if u["link"] == "conflict" {
+        format!("conflict with {}", plain(&u["conflicts_with"]))
+    } else {
+        "not linked".into()
+    };
+    vec![
+        plain(&u["name"]),
+        plain(&u["link"]),
+        state,
+        plain(&u["main_pid"]),
+        plain(&u["restarts"]),
+        since(&u["active_since"]),
+    ]
+}
+
+/// `player status`: a row per unit of a workspace, its link, its state, its main PID, its restarts and since when it
+/// is active.
+#[must_use]
+pub fn units(record: &Value) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "workspace: {} ({})", plain(&record["workspace"]), plain(&record["units_dir"]));
+    let body: Vec<Vec<String>> = rows(&record["units"]).iter().map(unit_row).collect();
+    table(&mut out, &heads(&["UNIT", "LINK", "STATE", "PID", "RESTARTS", "ACTIVE SINCE"]), &body);
+    lingering(&mut out, record);
+    out
+}
+
+/// `player start` and the other unit verbs: what was done, and the unit's state now.
+#[must_use]
+pub fn unit_done(record: &Value) -> String {
+    let mut out = String::new();
+    for link in rows(&record["links"]) {
+        let _ = writeln!(out, "{}", plain(link));
+    }
+    let state = &record["state"];
+    let _ = writeln!(
+        out,
+        "{} {} ({}): {}",
+        plain(&record["verb"]),
+        plain(&record["unit"]),
+        plain(&record["workspace"]),
+        unit_row(state)[1..].join("  ")
+    );
+    out
+}
+
 /// The sum of a row's `per_s`, `-` in a first reading.
 fn rate(row: &Value) -> String {
     row["per_s"]

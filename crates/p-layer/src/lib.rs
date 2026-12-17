@@ -17,5 +17,7 @@ pub mod server;
 pub mod service;
 pub mod table;
 pub mod ui;
+pub mod units;
 pub mod view;
+pub mod workspaces;
 pub mod ws;

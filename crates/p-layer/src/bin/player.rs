@@ -39,6 +39,45 @@ struct ViewArgs {
 }
 
 #[derive(Subcommand)]
+enum WsCommand {
+    /// The registered workspaces and the units of each.
+    List(ViewArgs),
+    /// Register a directory of `.service` files (`<dir>/<hostname>/` of it where that exists). It is named by the last
+    /// component of its path. Written to ~/.config/p-layer/workspaces.toml by this command, without the daemon.
+    Add {
+        /// The directory.
+        dir: PathBuf,
+    },
+    /// Forget a workspace, by its name or its directory. The directory and the links already made stay.
+    Remove {
+        /// The workspace's name, or its directory.
+        which: String,
+    },
+}
+
+#[derive(Args)]
+struct UnitArgs {
+    #[command(flatten)]
+    view: ViewArgs,
+    /// The unit, as `name` or `name.service`.
+    unit: Option<String>,
+    /// The workspace, where the unit's name is in more than one.
+    #[arg(long, value_name = "NAME")]
+    ws: Option<String>,
+}
+
+#[derive(Args)]
+struct UnitVerb {
+    #[command(flatten)]
+    view: ViewArgs,
+    /// The unit, as `name` or `name.service`.
+    unit: String,
+    /// The workspace, where the unit's name is in more than one.
+    #[arg(long, value_name = "NAME")]
+    ws: Option<String>,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Run the daemon: the Unix socket, and the read-only TCP listener if `listen` is set.
     Serve {
@@ -123,6 +162,35 @@ enum Command {
         /// The id from `changes`, or its first eight or more characters.
         id: Option<String>,
     },
+    /// Your workspaces: directories of `.service` files that `player` links into your systemd user manager.
+    #[command(subcommand)]
+    Ws(WsCommand),
+    /// The units of your workspaces and their state: the link, active and sub state, main PID, restarts. Without a
+    /// unit, every unit of every workspace (or of `--ws`).
+    Status {
+        #[command(flatten)]
+        unit: UnitArgs,
+    },
+    /// Start a unit of a workspace in your user manager, linking it first where it is not. Waits for the manager's word.
+    Start(UnitVerb),
+    /// Stop a unit.
+    Stop(UnitVerb),
+    /// Restart a unit, linking it first where it is not.
+    Restart(UnitVerb),
+    /// Enable a unit (its `[Install]` section), linking it first where it is not. With `--replace`, a link to another
+    /// file of that name is replaced; a file is never.
+    Enable {
+        #[command(flatten)]
+        unit: UnitVerb,
+        /// Replace a conflicting link.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Disable a unit. systemd takes the link made for it away too; a running unit keeps running, and `stop` still stops it.
+    Disable(UnitVerb),
+    /// What `serve` runs as the user to talk to the user's systemd manager; not for a person to run.
+    #[command(name = "unit-helper", hide = true)]
+    UnitHelper,
     /// The keys each settings file of this build accepts, one line per file: its path, then the keys in the order they
     /// are declared, a key of a nested table as `table.key`. Reads no file, asks no daemon.
     Keys,
@@ -310,7 +378,13 @@ fn serve(path: Option<PathBuf>) -> Result<(), String> {
     let engine = Arc::new(Engine::new(&cfg, person::System, Root::system(), p_roc::usher::CONFIG_PATH));
     let change = cfg.change_access()?.map(|access| server::ChangeSocket { access, engine: Arc::clone(&engine) });
     let sampler = Sampler::new(Root::system(), cfg.sample_interval / 2);
-    let state = Arc::new(AppState::new(sampler, cfg.sample_interval).with_changes(engine));
+    let mut state = AppState::new(sampler, cfg.sample_interval).with_changes(engine);
+    // The unit routes run this program as the person; without its path they are not served.
+    match std::env::current_exe() {
+        Ok(helper) => state = state.with_units(helper),
+        Err(e) => eprintln!("player: the unit routes are off: cannot find this program ({})", e.kind()),
+    }
+    let state = Arc::new(state);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -352,6 +426,20 @@ fn shown_reply(
     reply: Result<client::Reply, client::GetError>,
     text: fn(&serde_json::Value) -> String,
 ) -> Result<(), Failure> {
+    let (body, record) = record_of(cfg, path, reply)?;
+    match format {
+        Format::Json => println!("{body}"),
+        Format::Text => print!("{}", text(&record)),
+    }
+    Ok(())
+}
+
+/// The daemon's answer as a record, or why there is none.
+fn record_of(
+    cfg: &Config,
+    path: &str,
+    reply: Result<client::Reply, client::GetError>,
+) -> Result<(String, serde_json::Value), Failure> {
     let socket = table::shown(&cfg.socket.display().to_string());
     let reply = reply.map_err(|why| {
         Failure::Failed(format!("{socket}: cannot read {path} from the daemon ({why}); is `player serve` running?"))
@@ -378,11 +466,7 @@ fn shown_reply(
         return Err(not_a_record());
     }
     let record: serde_json::Value = serde_json::from_str(&reply.body).map_err(|_| not_a_record())?;
-    match format {
-        Format::Json => println!("{}", reply.body),
-        Format::Text => print!("{}", text(&record)),
-    }
-    Ok(())
+    Ok((reply.body, record))
 }
 
 /// The tuning body: the members given, `cpus` as the daemon's `affinity`.
@@ -428,6 +512,120 @@ fn undo(args: ViewArgs, id: Option<String>) -> Result<(), Failure> {
         }
     };
     change(args, &format!("/api/changes/{id}/revert"), "", table::done)
+}
+
+/// The unit's file name: `name` is `name.service`.
+fn unit_file_name(unit: &str) -> String {
+    if unit.ends_with(".service") { unit.to_owned() } else { format!("{unit}.service") }
+}
+
+fn local_failure(p: p_layer::workspaces::Problem) -> Failure {
+    match p.check {
+        "workspaces_file" | "account" => Failure::Failed(format!("{p}")),
+        _ => Failure::Refused(format!("{p}")),
+    }
+}
+
+/// `ws add` and `ws remove`: the person's own file, written by this command as that person.
+fn ws_edit(add: Option<PathBuf>, which: String) -> Result<(), Failure> {
+    let home = p_layer::workspaces::home_of(p_ermit::peer::own_uid()).map_err(local_failure)?;
+    if let Some(dir) = add {
+        let w = p_layer::workspaces::add(&home.dir, &dir).map_err(local_failure)?;
+        println!("registered {} ({})", table::shown(&w.name), table::shown(&w.dir.display().to_string()));
+    } else {
+        let w = p_layer::workspaces::remove(&home.dir, &which).map_err(local_failure)?;
+        println!(
+            "forgot {} ({}); the directory and the links already made are as they were",
+            table::shown(&w.name),
+            table::shown(&w.dir.display().to_string())
+        );
+    }
+    Ok(())
+}
+
+/// The workspaces of the daemon's answer to `/api/workspaces`.
+fn workspace_names(cfg: &Config) -> Result<Vec<(String, Vec<String>)>, Failure> {
+    let reply = client::get(&cfg.socket, "/api/workspaces", VIEW_TIMEOUT);
+    let (_, record) = record_of(cfg, "/api/workspaces", reply)?;
+    Ok(record["workspaces"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(|w| {
+            let units = w["units"].as_array()?.iter().filter_map(|u| u.as_str().map(str::to_owned)).collect();
+            Some((w["name"].as_str()?.to_owned(), units))
+        })
+        .collect())
+}
+
+/// The workspace that holds `unit`: the one `ws` names, or the only one that has it.
+fn workspace_of(cfg: &Config, unit: &str, ws: Option<&str>) -> Result<String, Failure> {
+    let all = workspace_names(cfg)?;
+    let holding: Vec<&str> = all
+        .iter()
+        .filter(|(name, units)| ws.is_none_or(|w| w == name) && units.iter().any(|u| u == unit))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    match holding.as_slice() {
+        [one] => Ok((*one).to_owned()),
+        [] => Err(Failure::Refused(format!(
+            "no {} holds {}; `player ws list` shows what is registered",
+            ws.map_or("workspace".to_owned(), |w| format!("workspace named {}", table::shown(w))),
+            table::shown(unit)
+        ))),
+        many => Err(Failure::Refused(format!(
+            "{} is in more than one workspace ({}); name one with --ws",
+            table::shown(unit),
+            many.join(", ")
+        ))),
+    }
+}
+
+/// `start`, `stop`, `restart`, `enable`, `disable`: the act on the unit's workspace.
+fn unit_act(args: UnitVerb, verb: p_layer::units::Verb) -> Result<(), Failure> {
+    let cfg = load(args.view.config.clone()).map_err(Failure::Failed)?;
+    let unit = unit_file_name(&args.unit);
+    let ws = workspace_of(&cfg, &unit, args.ws.as_deref())?;
+    change(args.view, &format!("/api/units/{ws}/{unit}/{}", verb.as_str()), "", table::unit_done)
+}
+
+/// `status`: the units of one workspace or all, or one unit.
+fn status(args: UnitArgs) -> Result<(), Failure> {
+    let cfg = load(args.view.config.clone()).map_err(Failure::Failed)?;
+    let unit = args.unit.as_deref().map(unit_file_name);
+    let wanted: Vec<String> = match &unit {
+        Some(unit) => vec![workspace_of(&cfg, unit, args.ws.as_deref())?],
+        None => workspace_names(&cfg)?
+            .into_iter()
+            .map(|(n, _)| n)
+            .filter(|n| args.ws.as_deref().is_none_or(|w| w == n))
+            .collect(),
+    };
+    if wanted.is_empty() {
+        return Err(Failure::Refused("no workspace is registered; `player ws add <dir>` registers one".into()));
+    }
+    let mut records = Vec::new();
+    for ws in wanted {
+        let path = format!("/api/units/{ws}");
+        let reply = client::get(&cfg.socket, &path, VIEW_TIMEOUT);
+        let (_, mut record) = record_of(&cfg, &path, reply)?;
+        if let (Some(unit), Some(all)) = (&unit, record["units"].as_array().cloned()) {
+            record["units"] = all.into_iter().filter(|u| u["name"] == unit.as_str()).collect();
+        }
+        records.push(record);
+    }
+    match args.view.format {
+        Format::Json => println!("{}", serde_json::Value::Array(records)),
+        Format::Text => {
+            for (i, record) in records.iter().enumerate() {
+                if i > 0 {
+                    println!();
+                }
+                print!("{}", table::units(record));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The threads filter as the route's query string, in the order of the command line's options.
@@ -477,6 +675,18 @@ fn main() -> ExitCode {
         Command::Changes(args) => exit(view(args, "/api/changes", "", table::changes)),
         Command::Undo { view: args, id } => exit(undo(args, id)),
         Command::Kernel(args) => exit(view(args, "/api/kernel", "", table::kernel)),
+        Command::Ws(WsCommand::List(args)) => exit(view(args, "/api/workspaces", "", table::workspaces)),
+        Command::Ws(WsCommand::Add { dir }) => exit(ws_edit(Some(dir), String::new())),
+        Command::Ws(WsCommand::Remove { which }) => exit(ws_edit(None, which)),
+        Command::Status { unit } => exit(status(unit)),
+        Command::Start(args) => exit(unit_act(args, p_layer::units::Verb::Start)),
+        Command::Stop(args) => exit(unit_act(args, p_layer::units::Verb::Stop)),
+        Command::Restart(args) => exit(unit_act(args, p_layer::units::Verb::Restart)),
+        Command::Enable { unit, replace } => {
+            exit(unit_act(unit, if replace { p_layer::units::Verb::ForceEnable } else { p_layer::units::Verb::Enable }))
+        }
+        Command::Disable(args) => exit(unit_act(args, p_layer::units::Verb::Disable)),
+        Command::UnitHelper => p_layer::units::helper_main(),
         Command::Serve { config } => match serve(config) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

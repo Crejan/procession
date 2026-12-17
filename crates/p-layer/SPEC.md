@@ -235,6 +235,20 @@ From labcommander:
   workspace happen in a short-lived child that has dropped to the user's
   uid and groups before it connects to `/run/user/<uid>/bus` or opens a
   file. The daemon never writes as root into a path a user controls.
+  Built for the lifecycle: the child is the daemon's own program run as
+  `player unit-helper` with a cleared environment (`HOME`, `USER`,
+  `LOGNAME`, `PATH`, `XDG_RUNTIME_DIR`), nothing but its three standard
+  streams, killed after 45 s; at most two run for a uid at once. It reads
+  the person's `workspaces.toml` and the workspace directory, and calls
+  systemd over D-Bus; it writes nothing itself (`LinkUnitFiles` is the
+  user manager's act). A workspace is named by the last component of its
+  directory, and the units of one are its `*.service` files (no template).
+  A unit's `link` is `enabled`, `disabled` (also: not linked) or `conflict`;
+  `start`, `restart` and `enable` link the file first, a conflict is
+  refused `unit_conflict`, and `enable --replace` replaces a link, never a
+  file of the person's (`unit_conflict_file`). The user manager is reached
+  on its bus only: a host without `/run/user/<uid>/bus` is refused
+  `user_manager`.
 
 ## Tuning
 
@@ -428,7 +442,13 @@ Both run on the host, as the user, and can do everything the pages can.
     (replaces a conflicting link), `tune <unit> [--cpus] [--policy]
     [--priority] [--nice]`, `debug <unit> <preset> | --clear`, `logs <unit>
     [-f]`. `ws add` and `ws remove` write the user's `workspaces.toml`
-    themselves, without the daemon. Not built.
+    themselves, without the daemon. Built: `ws`, `status`, `start`, `stop`,
+    `restart`, `enable` (with `--replace`) and `disable`, each with `--ws
+    <name>` where a unit's name is in more than one workspace, on
+    `GET /api/workspaces`, `GET /api/units/<ws>` and `POST
+    /api/units/<ws>/<unit>/{start,stop,restart,enable,disable,force-enable}`;
+    the acts are behind S1 A and `user_group` (or an administrator). Not
+    built: `tune <unit>`, `debug`, `logs`.
   - The browser: `web [--port <n>]` reads a delegation from standard
     input, prints `http://localhost:<port>/#<secret>` (port 8080 unless
     given) and serves until it is ended (see Agents and browser
@@ -469,7 +489,7 @@ drop-in fits the daemon, drops none of the capabilities named below and
 hides no process. It carries no `RestrictRealtime`, which would refuse a
 realtime policy on a person's own thread. One of its lines goes when IRQ
 tuning is built: `ProtectKernelTunables` (it made `/proc/irq` read-only; it is
-gone from the drop-in); another, `ProtectHome`, goes with workspaces. It needs `CAP_SYS_NICE`
+gone from the drop-in); another, `ProtectHome`, went with workspaces (the unit helper reads the person's home). It needs `CAP_SYS_NICE`
 (other users' threads), write access to `/proc/irq/*` (root-owned files) and
 `CAP_SETUID`/`CAP_SETGID` (acting as a user); in practice root. Without
 them it serves read-only and says which capability is missing.
@@ -515,7 +535,9 @@ re-prioritise any process.
    `undo`, S1 A): a person's own threads, and the administrator's acts on
    any thread and on IRQs; not built: a change journal beyond the daemon's
    stderr lines.
-3. Workspaces and lifecycle, logs, debug wrappers, in the CLI.
+3. Workspaces and lifecycle, logs, debug wrappers, in the CLI. Built:
+   workspaces, `status`, and `start`, `stop`, `restart`, `enable`,
+   `disable`; not built: the tuning of a unit, logs, debug wrappers.
 4. The service `player` and `player web`:
    - `player service` with the views, for agents. Built.
    - A person's own thread (affinity, nice, policy), for agents. Built.

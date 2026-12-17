@@ -96,6 +96,44 @@ The read-only daemon of phase 1, and changes to a person's own thread
     undone change leaves the record; an undo of a change with a later one of
     the same knob on the same thread or IRQ is refused `not_latest_change`.
 
+- Workspaces and the lifecycle of their units, on the command line, through
+  the same socket (`-c/--config`, `--format` as above). A workspace is a
+  directory of `.service` files that you register with `player ws add`
+  (`<dir>/<hostname>/` of it where that directory exists, else `<dir>/`); it is
+  named by the last component of its path, and two registered directories do
+  not share a name. The daemon takes the person from the kernel
+  (`SO_PEERCRED`) and runs a short-lived child of its own program
+  (`player unit-helper`) that has dropped to that account's uid and groups
+  before it runs a line of the helper; the child talks to the user's systemd
+  manager on its bus (`/run/user/<uid>/bus`, zbus), never the daemon. Only the
+  caller's own workspaces are served. The acts need `user_group` (or an
+  administrator) and S1 A as a change on a thread does; the views need
+  neither:
+  - `player ws add DIR`, `player ws remove NAME-OR-DIR`: write
+    `~/.config/p-layer/workspaces.toml` (`workspaces = ["/dir", ...]`, replaced
+    atomically; the file is rewritten whole, so a comment in it is not kept)
+    as you, without the daemon. `player ws list`: `GET /api/workspaces`, each
+    workspace with its units and whether lingering is on.
+  - `player status [UNIT] [--ws NAME]`: `GET /api/units/<ws>`: per unit its
+    `link` (`enabled`, `disabled`, also where it is not linked, or `conflict`:
+    another file of that name is in use), the manager's active and sub state,
+    main PID, restarts and since when it is active. A unit that is running
+    though its link was taken away still shows its state.
+  - `player start|restart|enable UNIT [--ws NAME]`: link the workspace's file
+    into the manager first (`LinkUnitFiles`, then a reload) where it is not,
+    then act; `start` and `restart` wait for the manager's word on the job
+    (30 s at most) and a job that ends other than `done` is refused
+    `job_failed`. `player enable UNIT --replace` replaces a link to another
+    file of that name, never a file of yours (`unit_conflict_file`).
+    `player stop|disable UNIT`: act on a unit the manager has; `disable`
+    takes the link away with the enable links, as systemd does. A unit in more
+    than one workspace needs `--ws`. The routes are
+    `POST /api/units/<ws>/<unit>/{start,stop,restart,enable,disable,force-enable}`.
+    One line per act goes to stderr:
+    `player: unit login=<l> uid=<u> ws=<w> unit=<n> verb=<v> result=<r>`.
+  - At most two helpers of one uid run at once (`busy`), and a helper that
+    takes more than 45 s is killed. Not measured yet.
+
   Exit 0, 3 when the daemon cannot be reached (the message names the
   socket) or fails, 4 when it refuses the request (the message is its
   `check` and `message`) or on a usage error. A string of a record is
@@ -172,19 +210,28 @@ The read-only daemon of phase 1, and changes to a person's own thread
   (`/ws?format=html&topic=...`), the browser side waits for htmx's
   WebSocket extension, which is not vendored yet. Until then a page shows
   the reading of the moment it was asked for; reload it for a new one.
-- The Units and Logs pages, and p-usher's state and p-rover's findings on
+- The Units and Logs pages (the units are on the command line), and p-usher's state and p-rover's findings on
   the Host page.
 - The admin acts for agents and the pages (the service's acts and
-  `POST /act` are for a person's own thread only), workspaces and units,
-  logs, debug wrappers, the change journal (an act's line goes to stderr
-  only), the change routes of units, the topics `units/...`, `unit/...`,
-  `logs/...` and `events`, the `unit` filter of threads.
-- Every CLI command but `serve`, `check`, `keys`, `service`, the four views,
-  `tune`, `irq`, `changes` and `undo`; `player web`, and the TUI.
+  `POST /act` are for a person's own thread only; the unit acts are not in
+  the service), the tuning of a unit (`player tune UNIT`, `POST
+  /api/units/<ws>/<unit>/tuning`), logs, debug wrappers, enabling lingering
+  (an administrator's act; the views show whether it is on), the change
+  journal (an act's line goes to stderr only), the topics `units/...`,
+  `unit/...`, `logs/...` and `events`, the `unit` filter of threads.
+- Every CLI command but `serve`, `check`, `keys`, `service`, the views,
+  `tune`, `irq`, `changes`, `undo`, `ws`, `status`, `start`, `stop`,
+  `restart`, `enable` and `disable`; `player tune UNIT`, `debug` and `logs`;
+  `player web`, and the TUI.
+- A user manager that is reachable only on its own socket
+  (`/run/user/<uid>/systemd/private`): systemd names itself there by a
+  name zbus 6.3 refuses, so a host needs the user bus (Debian:
+  `dbus-user-session`); without it the unit routes say `user_manager`.
 - A cap of changes per person per minute, and the service's units.
-- Any privilege code and acting as a user: the daemon writes as it runs,
-  and the admin acts need it to run as root (or with `CAP_SYS_NICE` and write
-  access to `/proc/irq`). The key `[[debug_wrapper]]` is read and checked and
+- Acting as a user is built for the unit helper only (it writes nothing). The
+  daemon needs `CAP_SETUID` and `CAP_SETGID` for it, unless it runs as the
+  person; the admin acts need it to run as root (or with `CAP_SYS_NICE` and
+  write access to `/proc/irq`). The key `[[debug_wrapper]]` is read and checked and
   has no effect.
 - p-usher's state and p-rover's findings in the host view (phase 5).
 - No test opens a page in a browser.

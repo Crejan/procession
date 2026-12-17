@@ -48,6 +48,7 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 p-act = { path = "../p-act", version = "0.0.0", optional = true, features = ["service", "service-http", "service-broker"] }
 # Passing a descriptor on the view socket (`fdpass`): the CLI sends one, the daemon looks for one.
 libc = "0.2"
+zbus = { version = "=6.3.0", default-features = false, features = ["tokio", "proxy"] }
 
 [dev-dependencies]
 p-ermit = { path = "../p-ermit", version = "0.1.0", features = ["toml", "test-support"] }
