@@ -1341,7 +1341,12 @@ resources unless `--retired`; `show` lists the last 10 events unless
 `--capacity`, `--capability NAME=JSON`) or the whole definition with
 `--json FILE`, and `edit` also `--unlabel` and `--remove-capability`. On
 the server without `--server` the
-command line talks to the local socket; with `--server URL` (or `server`
+command line talks to the local socket (`server.socket`, or `--socket`).
+`--direct` opens the database itself instead, for the server's account
+and root only (the file is 0600); it takes `--database` or
+`server.database`. `place serve` runs the socket, the TCP listener if
+`listen` is set, and the 30-second sweep, until SIGTERM or Ctrl-C, and
+removes its socket on the way out. With `--server URL` (or `server`
 in the configuration) to the API with a `person` token from its
 `token_file`; on a host with a `[host]` table, `reserve` and `release`
 go through `place host claim` / `unclaim`. Exit codes: 0 done, 1 refused
@@ -1359,7 +1364,7 @@ desktop notice, `place reserve`) read it, so all must be able to.
 
 ```toml
 [server]
-listen = "127.0.0.1:8470"
+listen = "127.0.0.1:8470"            # empty: no TCP listener, only the socket
 socket = "/run/p-lace/place.sock"
 database = "/var/lib/p-lace/place.db"
 trusted_proxies = ["127.0.0.1/32", "::1/128"]
