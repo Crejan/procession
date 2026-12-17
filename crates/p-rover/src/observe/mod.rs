@@ -45,7 +45,7 @@ pub fn cpus(env: &Env, report: &mut Report) -> Cpus {
 }
 
 /// Adds what every subcommand reports: `stale-probe` while an unrestored
-/// probe ledger exists.
+/// probe ledger exists, and `applied-changes` for each revert file of `apply` that is not reverted.
 pub fn finish(env: &Env, report: &mut Report) {
     finish_findings(env, report);
     report.sanitize();
@@ -62,6 +62,24 @@ fn finish_findings(env: &Env, report: &mut Report) {
             evidence: vec![Metric::new("ledgers", &stale), Metric::new("ledger_dir", dir.display().to_string())],
             recommendation: "a probe left knobs changed; run `prover probe status`, then `prover probe restore --all`"
                 .into(),
+            changes: Vec::new(),
+        });
+    }
+    for (path, entries) in crate::probe::store::kept(dir) {
+        let id = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        report.findings.push(Finding {
+            id: "applied-changes",
+            severity: Severity::Info,
+            subject: Subject::Host,
+            evidence: vec![
+                Metric::new("ledger", id),
+                Metric::new("entries", entries),
+                Metric::new("ledger_dir", dir.display().to_string()),
+            ],
+            recommendation: format!(
+                "`apply` changed knobs that stay changed until a reboot; `prover revert {}` puts them back",
+                path.display()
+            ),
             changes: Vec::new(),
         });
     }

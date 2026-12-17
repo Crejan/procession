@@ -247,6 +247,19 @@ pub fn unrestored(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The revert files of `apply` that are not reverted: for each its directory and the number of
+/// entries it holds, for the finding `applied-changes`.
+#[must_use]
+pub fn kept(dir: &Path) -> Vec<(PathBuf, usize)> {
+    ledger_dirs(dir)
+        .into_iter()
+        .filter(|(_, p)| !p.join("restored").exists())
+        .filter_map(|(_, p)| {
+            ledger::read(&p).ok().filter(|plan| plan.tool == KEPT_TOOL).map(|plan| (p, plan.entries.len()))
+        })
+        .collect()
+}
+
 impl From<LedgerError> for Error {
     fn from(e: LedgerError) -> Self {
         Error::Refused(e.to_string())

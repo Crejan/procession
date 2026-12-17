@@ -142,28 +142,64 @@ fn apply_skips_what_moved_or_would_leave_the_allowed_set_and_a_dry_run_writes_no
     let (_host, ledger, report, env) = setup();
     let mut k = knobs();
     k.tasks.get_mut(&100).unwrap().affinity = set("1-3"); // moved since the report
+    let mut rt = FakeTask::new(8, set("2-3"));
+    rt.policy = (Policy::Fifo, 50);
+    k.tasks.insert(101, rt); // an RT thread inside the allowed set
+    k.tasks.insert(102, FakeTask::new(9, set("2-3"))); // a SCHED_OTHER thread inside it
+    k.tasks.insert(103, FakeTask::new(10, set("0-1"))); // a SCHED_OTHER thread on housekeeping
     write_report(
         &report,
         &[
             ("moved", vec![Change::SetAffinity { tid: 100, from: set("0-3"), to: set("2-3") }]),
-            ("onto-housekeeping", vec![Change::SetAffinity { tid: 100, from: set("1-3"), to: set("0-1") }]),
+            ("rt-onto-housekeeping", vec![Change::SetAffinity { tid: 101, from: set("2-3"), to: set("0-1") }]),
+            ("other-onto-housekeeping", vec![Change::SetAffinity { tid: 102, from: set("2-3"), to: set("0-1") }]),
+            (
+                "rt-while-on-housekeeping",
+                vec![Change::SetPolicy { tid: 103, from: (Policy::Other, 0), to: (Policy::Fifo, 50) }],
+            ),
             ("fine", vec![Change::SetIrqAffinity { irq: 125, from: set("2-3"), to: set("0-1") }]),
         ],
     );
     let dry = apply::run(&env, &args(&report, true), Some(&mut hands(&mut k))).unwrap();
-    assert_eq!(outcomes(&dry), ["skipped", "skipped", "would_apply"]);
+    assert_eq!(outcomes(&dry), ["skipped", "skipped", "would_apply", "skipped", "would_apply"]);
     assert!(k.log.is_empty(), "a dry run writes no knob: {:?}", k.log);
     assert!(!env.config.probe.ledger_dir.exists(), "and no ledger");
     let reasons: Vec<String> = dry.values.iter().filter_map(|v| v["reason"].as_str().map(str::to_owned)).collect();
     assert!(reasons[0].contains("moved since the report: live 1-3"), "{reasons:?}");
     assert!(reasons[1].contains("outside p-usher's allowed set"), "{reasons:?}");
+    assert!(reasons[2].contains("affinity holds 0-1, outside p-usher's allowed set"), "{reasons:?}");
 
     let done = apply::run(&env, &args(&report, false), Some(&mut hands(&mut k))).unwrap();
-    assert_eq!(outcomes(&done), ["skipped", "skipped", "applied"]);
+    assert_eq!(outcomes(&done), ["skipped", "skipped", "applied", "skipped", "applied"]);
     assert_eq!(k.tasks[&100].affinity, set("1-3"), "the thread that moved is left alone");
+    assert_eq!(k.tasks[&101].affinity, set("2-3"), "an RT thread stays in the allowed set");
+    assert_eq!(k.tasks[&102].affinity, set("0-1"), "a SCHED_OTHER thread may go to housekeeping");
+    assert_eq!(k.tasks[&103].policy, (Policy::Other, 0), "no thread becomes RT on housekeeping");
     assert_eq!(k.irqs[&125].affinity, set("0-1"));
     assert_eq!(done.exit_code(), 1, "a skipped change is a warning");
     drop(ledger);
+}
+
+#[test]
+fn an_applied_change_is_a_finding_of_every_subcommand_until_it_is_reverted() {
+    let (_host, _ledger, report, env) = setup();
+    write_report(&report, &changes());
+    let mut k = knobs();
+    let done = apply::run(&env, &args(&report, false), Some(&mut hands(&mut k))).unwrap();
+    let file = done.values.iter().find(|v| v["type"] == "revert_file").expect("revert file")["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let seen = |r: &p_rover::Report| r.findings.iter().find(|f| f.id == "applied-changes").cloned();
+    // The run that wrote it, and a later run of another subcommand, say so.
+    assert!(seen(&done).is_some());
+    let status = store::status(&env, &mut k).unwrap();
+    let f = seen(&status).expect("applied-changes in probe status");
+    assert!(f.evidence.iter().any(|m| m.name == "entries" && m.value == 2), "{f:?}");
+    assert!(f.recommendation.contains(&format!("prover revert {file}")), "{}", f.recommendation);
+
+    apply::revert(&env, Path::new(&file), false, Some(&mut hands(&mut k))).unwrap();
+    assert!(seen(&store::status(&env, &mut k).unwrap()).is_none(), "reverted: no finding");
 }
 
 #[test]

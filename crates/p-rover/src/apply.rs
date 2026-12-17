@@ -3,17 +3,19 @@
 //!
 //! Each `Change` carries the value it replaces; `apply` checks it against the
 //! live value and skips (and reports) one that has moved since the report. A
-//! thread is never moved onto a CPU outside p-usher's allowed set. The ledger is
+//! thread is never left in a state p-usher counts as a violation (a FIFO or RR thread whose
+//! affinity meets housekeeping), judged on the state after the change. The ledger is
 //! written before each knob changes, so a probe's `probe status` and
 //! `probe restore` see it too; `revert` is the restore of that one ledger.
 
 use std::path::{Path, PathBuf};
 
 use p_roc::change::{Applied, Change};
-use p_roc::cpus::Isolation;
+use p_roc::cpus::{self, Isolation};
 use p_roc::ledger::{Ledger, LedgerError, Lock};
+use p_roc::sys::Knobs;
 use p_roc::usher;
-use p_roc::{CpuSet, Error as RocError};
+use p_roc::{CpuSet, Error as RocError, Policy};
 use serde::{Deserialize, Serialize};
 
 use crate::env::Env;
@@ -119,14 +121,30 @@ fn allowed(env: &Env) -> Result<usher::AllowedSet, Error> {
     )
 }
 
-/// Why `change` must not be written whatever the live value is.
-fn policy(change: &Change, allowed: &CpuSet) -> Option<String> {
+/// Why `change` must not be written whatever the live value is: p-usher's own violation rule
+/// (a FIFO or RR thread whose affinity meets housekeeping `h`) judged on the thread's state after
+/// the change. Every FIFO or RR thread counts as a candidate, p-usher's exemptions are not read.
+/// IRQ changes are outside the rule.
+fn policy(change: &Change, h: &CpuSet, allowed: &CpuSet, k: &mut dyn Knobs) -> Option<String> {
+    let would_violate = |cpus: &CpuSet, what: &str| {
+        let on = cpus.intersection(h);
+        (!on.is_empty()).then(|| format!("{what} {on}, outside p-usher's allowed set {allowed}"))
+    };
     match change {
-        Change::SetAffinity { to, .. } if !to.difference(allowed).is_empty() => {
-            Some(format!("moves the thread onto {} outside p-usher's allowed set {allowed}", to.difference(allowed)))
+        // A thread whose policy cannot be read counts as a candidate.
+        Change::SetAffinity { tid, to, .. } if k.policy(*tid).map_or(true, |(p, _)| is_rt(p)) => {
+            would_violate(to, "moves a FIFO or RR thread onto")
         }
+        Change::SetPolicy { tid, to, .. } if is_rt(to.0) => match k.affinity(*tid) {
+            Ok(live) => would_violate(&live, "makes a thread FIFO or RR while its affinity holds"),
+            Err(_) => None, // the live value check that follows skips it
+        },
         _ => None,
     }
+}
+
+fn is_rt(p: Policy) -> bool {
+    matches!(p, Policy::Fifo | Policy::Rr)
 }
 
 /// Where a static pinning will put an IRQ's affinity back at boot, for a change to `to`.
@@ -212,11 +230,13 @@ fn write(
         Some(l) => Some(Ledger::create(&dir.join(&id), l, &id, KEPT_TOOL, hands.knobs).map_err(refuse)?),
         None => None,
     };
+    // p-usher's housekeeping set H: the online CPUs minus the allowed set.
+    let h = cpus::online(&env.root).map_err(Error::Roc)?.difference(allowed);
     let mut skipped = Vec::new();
     for f in chosen {
         for change in &f.changes {
             let before = change.live(hands.knobs).ok();
-            let (outcome, after, reason) = if let Some(why) = policy(change, allowed) {
+            let (outcome, after, reason) = if let Some(why) = policy(change, &h, allowed, hands.knobs) {
                 (Outcome::Skipped, None, Some(why))
             } else if before.as_deref() != Some(change.from_text().as_str()) {
                 let why = match &before {
@@ -267,7 +287,7 @@ fn write(
             severity: Severity::Warn,
             subject: Subject::Host,
             evidence: vec![Metric::new("findings", &skipped)],
-            recommendation: "a change was not written (it moved since the report, or would leave p-usher's allowed set); take a new report".into(),
+            recommendation: "a change was not written (it moved since the report, or would leave a thread in p-usher's violation); take a new report".into(),
             changes: Vec::new(),
         });
     }

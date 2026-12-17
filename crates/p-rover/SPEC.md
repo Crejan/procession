@@ -413,6 +413,7 @@ Initial rules (`analyze` unless noted):
 | `isolation-drift` | live isolated set differs from the declared one (`cmdline`; refuses every probe) | none |
 | `tick-on-isolated` | LOC rate on an isolated CPU far above `CONFIG_HZ` (`irq`) | none; points at `sched` |
 | `stale-probe` | an unrestored probe ledger exists (every subcommand) | none; names `probe restore` |
+| `applied-changes` | a kept ledger of `apply` is not reverted (every subcommand; Info, one per ledger: its id, its number of entries, `ledger_dir`) | none; names `prover revert <ledger directory>` |
 
 ## Report
 
@@ -436,21 +437,31 @@ can judge how much the measurement disturbed what it measured.
   saves a revert file. The revert file is a probe ledger, so `probe status`
   and `probe restore` see it too.
 - `p-rover revert <revert-file>`.
-- Respects p-usher's allowed set (never moves a thread onto housekeeping)
-  and warns when a change will be undone at boot by static IRQ pinning.
+- Respects p-usher's allowed set: it never leaves a thread in a state p-usher
+  counts as a violation (a FIFO or RR thread whose affinity meets housekeeping,
+  the online CPUs minus the allowed set), judged on the thread's state after
+  the change; every FIFO or RR thread counts as a candidate, p-usher's
+  exemptions are not read. IRQ changes are outside the rule. It warns when a change will be undone at boot by static IRQ pinning.
 
 **Built.** `apply` reads the report as a settings file (a regular file owned
 by root or the running user, not writable by group or others; JSON without a
 repeated key). A change is skipped when the live value is not its `from`, or
-when it is a `SetAffinity` onto CPUs outside p-usher's allowed set (the status
-file, else `/etc/p-usher.toml`). The warning at boot is given for a
+when its result would be a violation by that rule: a `SetAffinity` of a FIFO or
+RR thread onto housekeeping, or a `SetPolicy` to FIFO or RR of a thread whose
+affinity meets housekeeping (the allowed set is p-usher's status file, else
+`/etc/p-usher.toml`). A `SetAffinity` of a SCHED_OTHER thread onto housekeeping
+is allowed. A dry run judges each change on the live state, not on the state
+the earlier changes of the same run would leave. The warning at boot is given for a
 `SetIrqAffinity` while the command line holds `irqaffinity=` other than the
 new mask, or an `[irq] expected` entry matching the IRQ's name says another.
 The writes go through the ledger (fsynced before each knob changes); `--dry-run`
 reads only and takes no lock. The ledger's tool is `apply`: it is a revert
 file kept until `revert <ledger directory or its plan.json> [--force]` or
 `probe restore <id>` asks for it, so `stale-probe` and the next probe leave it
-alone and `probe restore --all` does not take it. A change is written back
+alone and `probe restore --all` does not take it. While it is not reverted,
+every subcommand emits the Info finding `applied-changes`, the counterpart of
+`stale-probe`: the changes are runtime state and end with a reboot as the
+ledger, which lives under `/run`, does; nothing persists beyond that. A change is written back
 only while the knob holds what `apply` left; a nice value cannot be lowered
 again by an account without `CAP_SYS_NICE`, which the restore reports as
 failed.

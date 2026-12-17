@@ -51,7 +51,8 @@ change the live host and refuse `--proc-root`, `--sys-root` and `--dev-root`.
   `--arm`).
 - Every subcommand reports `stale-probe` while a directory under
   `[probe] ledger_dir` holds a `plan.json` without a `restored` marker, an
-  `apply` ledger (a revert file kept on purpose) excepted.
+  `apply` ledger (a revert file kept on purpose) excepted; that one is the Info
+  finding `applied-changes` until it is reverted.
 - A probe that ran and did not complete (a signal, the wall-clock cap, a
   failed child) exits 3; a restore that left an entry open reports
   `probe-restore-incomplete` and exits 1.
@@ -111,10 +112,13 @@ exits, fails, on SIGINT, SIGTERM and SIGHUP, and at the wall-clock cap
 `restored` record with what the knob reads now against what was recorded.
 
 `apply` skips a change whose `from` is not the live value (it moved since the
-report) and a change that would move a thread onto a CPU outside p-usher's
-allowed set; it warns when a change of an IRQ's affinity will be undone at
+report) and a change that would leave a thread in what p-usher counts as a
+violation (a FIFO or RR thread whose affinity meets housekeeping, judged after
+the change: a SCHED_OTHER thread may be moved onto housekeeping); it warns when a change of an IRQ's affinity will be undone at
 boot (`irqaffinity=` on the command line, an `[irq] expected` entry). Its
 ledger has the tool name `apply`: it is kept until `revert` or
-`probe restore <id>`, and neither `stale-probe` nor the next probe touches it.
+`probe restore <id>`, and neither `stale-probe` nor the next probe touches it;
+every subcommand reports it as the Info finding `applied-changes` until it is
+reverted (a reboot ends the changes and the ledger together).
 The re-measurement the SPEC describes is not built: a report does not carry
 the arguments of the run that wrote it.
