@@ -874,6 +874,12 @@ from outside, or nothing is written. The token file is read by the
 workspace's rules for secrets (a regular file, 0600, owned by root or the
 running user) and never appears in an error.
 
+`host.server` passes the workspace's URL rule before a token is sent:
+`https` with a DNS name, or plain `http` only to a strict loopback
+literal (`127.x.y.z`, `::1`; not `localhost`). TLS is 1.3 only, and the
+host trusts exactly one root, the PEM file `tls_root` (read by the
+settings rules; required for an `https` server), and no public roots.
+
 Pull, because:
 
 - the server needs no credential on any host; a push needs an account on
@@ -1441,6 +1447,7 @@ token_ttl = "8h"
 [host]                              # on a host: read by place host ...
 server = ""                         # https://place.example.org
 token_file = "/etc/p-lace/host-token"
+tls_root = ""                       # /etc/p-lace/root.pem: the site's one root
 resource = ""                       # default: the short host name
 poll = "30s"
 stale_after = "15m"
