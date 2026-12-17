@@ -362,12 +362,23 @@ Why the approval system and not a token: an agent has no identity of its
 own and no account (R2); its person must answer for what it does (R1). A
 token in a sandbox would be a person's whole power with nobody asked.
 
-**Who the agent acts for.** The person is the one the approval names. The
-groups are the delegation's (`groups@procession` in the certificate inside
-the call's signature, `approval-formats.md` 3.1): a person delegates only
-groups they are in (R3), and from stage 3 the broker checks the person and
-the binding's `groups` (R10). place then applies its own rules (3.3) to
-that person and those groups, as for any other caller.
+**Who the agent acts for.** The core hands place a `Caller { person,
+groups }` read from the agent's certificate, at `rate` and at `perform`
+([`a-service-rates-with-the-caller-and-again-before-perform`](../../doc/adr/a-service-rates-with-the-caller-and-again-before-perform.md)).
+At `rate` both are a claim: place may rate by them. At `perform` the
+person is verified. The groups are the delegation's (`groups@procession`
+in the certificate inside the call's signature, `approval-formats.md`
+3.1), and **they are true membership only under a verified clearance of
+stage 3**, where the broker refuses a delegation that names a group the
+person is not in (R10): a delegation can only narrow. Under the local
+approver and in stage 2 they are what the person's own pledge wrote, and
+place grants nothing by them. place therefore switches its agent entrance
+on only at a site at stage 3, and the entrance is built on the broker
+form, not on the local approver
+([`agent-entrance-only-from-stage-3`](adr/agent-entrance-only-from-stage-3.md)).
+How place learns that the site is at stage 3 is not decided. place then
+applies its own rules (3.3) to that person and those groups, as for any
+other caller.
 
 The MCP layer is the approval system's shared listener and service core,
 `p_act::service` (features `service` and `service-http` in
@@ -1432,9 +1443,8 @@ pam_services = ["sshd", "gdm-password", "gdm-fingerprint", "gdm-smartcard", "gdm
    reconciling with the register, generic panels and forms, drift and adopt, a
    dummy adapter; the `dcv` adapter, in fundament; the dcv-manager table
    complete. Run beside dcv-manager on a few workstations, then replace it.
-4. **Agents.** The MCP service with tools generated from `describe`,
-   once `probe serve` runs stage 1 and its service side is shared in
-   `p-act`.
+4. **Agents.** The MCP service with tools generated from `describe`, on
+   p-act's broker form, once a site is at stage 3.
 
 Later: person tokens for the command line elsewhere (needs the proxy rule
 in 5.3); adapters as MCP servers; future bookings; telling logged-in users
