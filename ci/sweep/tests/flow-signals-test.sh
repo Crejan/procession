@@ -46,7 +46,7 @@ expect() {
   if "$@"; then echo "ok   $what"; else echo "FAIL $what"; failed=1; fi
 }
 # From a start with INT and HUP at their default: where the sweep passed them on as it got them, both would be green.
-env TMPDIR="$d/tmp" sh "$R/ci/sweep/sweep.sh" --step flow-tests > "$d/sweep.log" 2>&1 < /dev/null
+env SWEEP_MIN_FREE_GB=0 TMPDIR="$d/tmp" sh "$R/ci/sweep/sweep.sh" --step flow-tests > "$d/sweep.log" 2>&1 < /dev/null
 expect "the test with the call is green" grep -q '^flow-ci-with-call exit 0$' "$d/sweep.log"
 expect "the test without it is red: the sweep started it with INT ignored" grep -q '^flow-c-without-call exit 1$' "$d/sweep.log"
 expect "its red line says why" grep -q 'FAIL: INT was ignored at the start' "$d/sweep.log"

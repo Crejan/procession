@@ -2,6 +2,12 @@
 resolver = "3"
 members = ["crates/p-usher", "crates/p-roc", "crates/p-rover", "crates/p-reserve-core", "crates/p-reserve", "crates/p-reserve-gui", "crates/p-ledge", "crates/p-age", "crates/p-robe", "crates/p-act", "crates/p-ermit", "crates/p-lace", "crates/p-lace-adapter", "crates/p-ermit-py", "crates/p-lumber", "crates/p-layer", "crates/p-orter"]
 
+# Dev and test builds: line tables, no variable information. Every test file is a program of its own and 250 MB of a 330 MB
+# test program was debug information (a workspace build went from 12.3 GB to 5.4 GB of target); a backtrace keeps its file
+# and line. A session that steps through code in a debugger sets CARGO_PROFILE_DEV_DEBUG=true for its own builds.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dev and test builds only: an unoptimised scrypt makes every opening of a restic repository (p-reserve's engine, its
 # tests) take seconds. Release builds are optimised anyway.
 [profile.dev.package.scrypt]

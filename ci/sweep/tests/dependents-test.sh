@@ -45,7 +45,7 @@ g() { git -C "$d/repo" -c user.name=test -c user.email=test@example.invalid -c c
 g init -q && g add . && g commit -qm start || exit 2
 echo '// changed' >> "$d/repo/crates/base/src/lib.rs"
 
-env TMPDIR="$d/tmp" CARGO_TARGET_DIR="$d/target" sh "$d/repo/ci/sweep/sweep.sh" --since HEAD > "$d/sweep.log" 2>&1
+env SWEEP_MIN_FREE_GB=0 TMPDIR="$d/tmp" CARGO_TARGET_DIR="$d/target" sh "$d/repo/ci/sweep/sweep.sh" --since HEAD > "$d/sweep.log" 2>&1
 rc=$?
 expect() {
   what=$1

@@ -61,6 +61,14 @@
 # their program, and the run stops there with one line naming the directory and its mode, exit 2. Every entry that runs the
 # tests (release.sh, hand-test/session.sh, linux/overlay-run.sh) makes its own directory (mode 0700) under /tmp, which passes.
 #
+# Right after that, the run prints the size of cargo's target directory and the free space of its filesystem (`target: 11.2 GB in
+# DIR; free: 132.0 GB on its filesystem, floor 30 GB`). Where the free space is under the floor, SWEEP_MIN_FREE_GB (whole
+# gigabytes, default 30), the run stops there, exit 2, before any step and without deleting anything: one line STOP names the
+# directory and the command that cleans it, `cargo clean --target-dir DIR`, which the person or the agent runs. A landing check
+# from an empty target ends at about 10 GB, and five landings of different crates in a row at about 13 GB (measured with
+# line-tables-only and no incremental compilation; 28 and 46 GB without), so a floor of 30 GB leaves the rest of the disk its
+# room even for the first build.
+#
 # The step waits is ci/sweep/waits.py: every real-time wait in test code and test scripts is the hang guard or is named in
 # ci/sweep/waits.list (doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md). It reads files only (python3, a few
 # seconds). The script's head says what it cannot see.
@@ -109,6 +117,8 @@
 #                        stops the sweep before any step, naming it (ci/sweep/tmpdir-check.sh).
 #   sweep-flow-signals-test  ci/sweep/tests/flow-signals-test.sh, where a file under ci/sweep changed: that the flow tests
 #                        start with INT, HUP, QUIT, TERM and PIPE ignored, as under a background job.
+#   sweep-space-test     ci/sweep/tests/space-test.sh, where a file under ci/sweep changed: that a disk with less free space than
+#                        the floor stops the sweep before its first step, naming the command that cleans the target.
 #   sweep-features-test  ci/sweep/tests/features-test.sh, where a file under ci/sweep changed: the features of a
 #                        changed crate, with the real cargo on a small workspace of its own.
 #   sweep-dependents-test  ci/sweep/tests/dependents-test.sh, where a file under ci/sweep changed: the crates the landing
@@ -191,6 +201,11 @@ started=$(date +%s)
 # that a repository a test makes asks nobody and runs nobody's script. A test that needs a name sets it itself.
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
+# No incremental compilation: a run builds each tree state once, so the incremental cache is written and never read, and a
+# target kept across landings grows by it (about 0.8 GB for each rebuild of a crate, measured). It costs a rebuild after a
+# small change about 9 s more.
+CARGO_INCREMENTAL=0
+export CARGO_INCREMENTAL
 # In the order they run: the quick ones that others need or that fail early first.
 test_steps="holder-tests test reserve-engine mac-apps package-mac-tests release-script-test package-scripts-tests clock-test
 ci-linux-tests sweep-tests flow-tests"
@@ -207,6 +222,29 @@ case "$1" in
 esac
 # What the tests work under must be a directory p-act's keygen tests accept (ci/sweep/tmpdir-check.sh): else stop here, naming it.
 sh ci/sweep/tmpdir-check.sh "${TMPDIR:-/tmp}" || exit 2
+# The size of cargo's target directory and the free space of its filesystem, once at the start (the step that keeps a run from
+# filling the disk). Where less is free than the floor (SWEEP_MIN_FREE_GB, whole gigabytes) the run stops here, before it builds
+# anything, with one line that names the directory and the command to clean it. This script deletes nothing there itself.
+# The directory is CARGO_TARGET_DIR, else target/ of this checkout (no build.target-dir is set in .cargo/config.toml); where
+# it does not exist yet the filesystem of its nearest existing parent is read.
+target_dir=${CARGO_TARGET_DIR:-target}
+case "$target_dir" in /*) ;; *) target_dir="$PWD/$target_dir" ;; esac
+disk_dir=$target_dir
+while [ ! -d "$disk_dir" ] && [ "$disk_dir" != / ]; do disk_dir=${disk_dir%/*}; [ -n "$disk_dir" ] || disk_dir=/; done
+target_kb=0
+[ ! -d "$target_dir" ] || target_kb=$(du -sk "$target_dir" 2> /dev/null | awk '{ print $1 + 0 }')
+free_kb=$(df -Pk "$disk_dir" 2> /dev/null | awk 'NR == 2 { print $4 + 0 }')
+min_free_gb=${SWEEP_MIN_FREE_GB:-30}
+gb() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }
+if [ -z "$free_kb" ]; then
+  echo "STOP: the free space of the filesystem of $target_dir cannot be read (df): nothing is built"
+  exit 2
+fi
+echo "target: $(gb "$target_kb") GB in $target_dir; free: $(gb "$free_kb") GB on its filesystem, floor $min_free_gb GB (SWEEP_MIN_FREE_GB)"
+if [ "$free_kb" -lt $((min_free_gb * 1048576)) ]; then
+  echo "STOP: $(gb "$free_kb") GB are free on the filesystem of $target_dir, under the floor of $min_free_gb GB, and the target holds $(gb "$target_kb") GB: nothing is built. Free the space, for this target with: cargo clean --target-dir $target_dir"
+  exit 2
+fi
 # What an earlier run of this checkout that was ended by SIGKILL left, by the paths it wrote at its start and only where a
 # path has the name of a directory this script makes.
 sweep_run=$(git rev-parse --git-path sweep-run 2> /dev/null)
@@ -450,6 +488,7 @@ sweep_tests() {
   run sweep-shell-settings-test '^(FAIL|STOP)' sh ci/sweep/tests/shell-settings-test.sh
   run sweep-flow-signals-test '^(FAIL|STOP)' sh ci/sweep/tests/flow-signals-test.sh
   run sweep-tmpdir-test '^(FAIL|STOP)' sh ci/sweep/tests/tmpdir-test.sh
+  run sweep-space-test '^(FAIL|STOP)' sh ci/sweep/tests/space-test.sh
 }
 clock_test() { run clock-test '^(FAIL|STOP)' sh ci/package/tests/clock-test.sh; }
 package_scripts_tests() { run package-scripts-tests '^(FAIL|STOP)' sh ci/package/tests/scripts-test.sh; }

@@ -68,7 +68,7 @@ no_process() { ! pgrep -f -- "$run_dir/" > /dev/null; }
 # END=red: the checks fail and leave pledge serve. END=signal: TERM to the run's process group while it serves.
 for end in red signal; do
   rm -rf "${d:?}/tmp/swiftpm.lock" "${d:?}/account-home" "${d:?}/run-dir"
-  env PATH="$d/bin:$PATH" TMPDIR="$d/tmp" SWEEP_SWIFT="$d/swift" CARGO_TARGET_DIR="$d/target" TEST_DIR="$d" END=$end \
+  env SWEEP_MIN_FREE_GB=0 PATH="$d/bin:$PATH" TMPDIR="$d/tmp" SWEEP_SWIFT="$d/swift" CARGO_TARGET_DIR="$d/target" TEST_DIR="$d" END=$end \
     perl -e 'setpgrp; exec @ARGV' sh "$d/repo/ci/sweep/sweep.sh" --since HEAD > "$d/$end.log" 2>&1
   rc=$?
   run_dir=$(cat "$d/run-dir" 2>/dev/null)
