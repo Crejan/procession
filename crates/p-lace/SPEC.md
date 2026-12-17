@@ -1225,7 +1225,9 @@ JSON, `schema_version` in every body, one record type per object
 
 Errors: `{"schema_version":1,"error":{"code":"held","message":...}}`, codes
 from a closed list (`held`, `full`, `not-allowed`, `retired`,
-`unknown-resource`, `invalid`, `adapter-refused`, `adapter-failed`).
+`unknown-resource`, `unknown-reservation` (a missing or already ended
+reservation), `unknown-person` (a sharee or new holder never seen),
+`invalid`, `adapter-refused`, `adapter-failed`).
 
 Built on `axum` and `tokio`; SSE with `axum::response::sse`.
 
