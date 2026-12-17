@@ -266,7 +266,11 @@ site's identity provider; that is the proxy's business) and adds headers:
 `user_header` (default `Remote-User`, the login), `groups_header`
 (`Remote-Groups`, comma-separated), `name_header` (`Remote-Name`),
 `email_header` (`Remote-Email`). These are the names forward-auth gates
-commonly use; each is configurable.
+commonly use; each is configurable. Every request states the person
+again: place takes the display name and mail from that request, so a
+request without a name header clears the stored name and one with another
+name replaces it. The proxy sends all four on every request, or only the
+login and the groups (then holders are shown by login).
 
 **The trust boundary is the TCP peer.** place accepts identity headers
 only on a connection whose peer address is in `trusted_proxies`
@@ -862,8 +866,13 @@ with its `host:<id>` token from `token_file` (0600 root), sends
 `If-None-Match` with the last ETag while the copy is still the one that
 tag is for, and writes `/run/place/reservation.json` atomically (a temp
 file of its own in the same directory, `0644 root:root`, rename) with
-the time of the last successful fetch. `claim` and `unclaim` on the host
-write the same file, with no lock between them and the service.
+the time of the last successful fetch, also on `304`. `claim` and
+`unclaim` on the host write the same file, with no lock between them and
+the service. The answer is read strictly (a repeated key refused), must be
+a `notice` of this resource, and its text must pass the rule for strings
+from outside, or nothing is written. The token file is read by the
+workspace's rules for secrets (a regular file, 0600, owned by root or the
+running user) and never appears in an error.
 
 Pull, because:
 
@@ -925,7 +934,10 @@ PAM through `pam_exec`, reading only the local file:
   greeter. Because a greeter message is easy to miss, an XDG autostart
   entry (`/etc/xdg/autostart/place-notice.desktop`) runs
   `place host notice --desktop`, which shows the same text as a desktop
-  notification (`notify-send`).
+  notification (`notify-send` where there is one, else it prints).
+  `notice` prints only when a session opens (`PAM_TYPE`, if set, is
+  `open_session`), and nothing for a login that is allowed, a free host,
+  or a missing or unreadable copy.
 - **Enforce** (account phase, only when `mode` is `enforce`), in the same
   files. In `sshd`, and in any named service whose name does not start
   with `gdm-`, one line:
@@ -933,8 +945,9 @@ PAM through `pam_exec`, reading only the local file:
   It exits non-zero (login refused, the holder printed) when the resource
   is held, the file is fresh, `mode` is `enforce`, and `PAM_USER` is not
   root, not in `allowed_logins` and in none of `exempt_groups`. Every
-  other case, including a missing, unreadable or stale file, exits 0. A
-  holder whose `until` has passed counts as gone. `stdout` hands the
+  other case, including a missing, unreadable or stale file, no
+  `PAM_USER`, or a group lookup that fails while the file names exempt
+  groups, exits 0. A holder whose `until` has passed counts as gone. `stdout` hands the
   printed line to the service that asked; without it `pam_exec` discards
   it. `ssh` shows it to the refused person: as a banner before the
   connection closes, or with keyboard-interactive as the text of a
@@ -1017,9 +1030,13 @@ stack: `cron`, `sudo`, `su`, `systemd-user` and the console `login` must
 not be gated, or a reservation would break a holder's cron jobs or an
 administrator's console. The local console is the way in when everything
 else is wrong. `place host install` / `uninstall` writes and removes
-exactly these lines (marked with a comment), the autostart file, the
-sync unit and `/run/place` through a `tmpfiles.d` line; provisioning may
-do the same itself, and installs the token. `place host uninstall` comes
+exactly these lines (each ending in `# p-lace host`; the gate's lines
+before the first `account` or `@include` line, the notice line at the
+end), the autostart file, the sync unit and `/run/place` through a
+`tmpfiles.d` line; the modes of existing files are kept, and `--root DIR`
+writes under `DIR` (images, tests). It does not run `systemctl`, write
+the sudo rule or the token; provisioning may do the same itself, and
+installs the token. `place host uninstall` comes
 **before** the program is removed or replaced by a file that cannot run:
 while the PAM lines stand without it, every login on the gated services
 is refused, root included, and the console is the way back.
@@ -1063,8 +1080,13 @@ the host never reserves on its own.
   (argv names no user; `SUDO_USER` must match, as the seat helpers do),
   reads the groups from the account database (a failing lookup refuses,
   5.2), and sends the request with the host token: this resource, this
-  login, these groups. The server applies 3.3 to that person as to any
-  other, and records the surface `host`.
+  login, these groups (`POST` and `DELETE
+  /api/v1/resources/<id>/reservations`; a host has no reservation
+  identifier to name). The server applies 3.3 to that person as to any
+  other, and records the surface `host`. The resource defaults to
+  `host.resource` or the short host name; `--holder` is refused on a host
+  (administrators use the server). `PLACE_BINARY` overrides the path the
+  sudo rule names.
 - The provisioning product's own command for claiming a desktop seat, on
   a site with place, calls `place host claim` first and stops if it is
   refused. The seat protocol itself is unchanged.
@@ -1234,6 +1256,7 @@ JSON, `schema_version` in every body, one record type per object
 | `POST resources/<id>/reservations` | reserve (with a host token only: `login` and `groups` in the body) |
 | `PATCH reservations/<rid>` | exactly one of `until` (a time, or `null` to remove), `share`, `unshare`, `hand_over` |
 | `DELETE reservations/<rid>` | release (with a host token only: `login` and `groups` in the body) |
+| `DELETE resources/<id>/reservations` | release the caller's own place of that resource (a host, 8.4) |
 | `POST resources/<id>/adopt` | adopt (administrators) |
 | `PUT resources/<id>/note` | |
 | `POST resources/<id>/actions/<capability>/<action>` | an adapter action, generated from `describe`; the body is the parameters, the action's name percent-encoded |
