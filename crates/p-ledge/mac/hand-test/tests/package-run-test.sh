@@ -192,9 +192,10 @@ S
 chmod +x "$T/preserve-app"
 stub open <<S
 #!/bin/sh
-# open -n APP --args ...: the app runs on, detached.
+# open -n APP [--args ...]: the app runs on, detached.
 app=\$2
-shift 3
+shift 2
+[ "\$#" = 0 ] || shift
 rm -f "$F/forgot" "$F/acted"
 n=\${app##*/}
 "\$app/Contents/MacOS/\${n%.app}-app" "\$@" < /dev/null > /dev/null 2>&1 &
@@ -273,8 +274,8 @@ S
 RUN=$TREE/mac/hand-test/package-run.sh
 STATE=$T/home/procession-archives/hand-checks/package.state
 echo > "$T/return"
-# For preserve's app: the return, then what the person says of the Setup pane. A whole run reads it too.
-printf '\ny\n' > "$T/sees"
+# For preserve's app: the return, what the person says of the Setup pane, then of the window. A whole run reads it too.
+printf '\ny\ny\n' > "$T/sees"
 printf '\npledge is not running.\n' > "$T/sees-other"
 # The test's calendar: a record's name holds the second it was begun in. Each look at it is one second later, so no two
 # runs share a record.
@@ -295,15 +296,15 @@ go() {
     HOME=$T/home TMPDIR=$T PATH="$T/stubs:$PATH" sh "$RUN" "$@" ) > "$T/out" 2>&1 < "${IN:-$T/return}"
 }
 # no_app_left: no process of the installed app or of the copy, and no copy.
-no_app_left() { ! pgrep -f "(pledge-app --socket-dir|preserve-app --pledge-socket-dir) $T/pledge-package" > /dev/null 2>&1 && ! ls -d "$T"/pledge-package.*/copy > /dev/null 2>&1; }
+no_app_left() { ! pgrep -f "(pledge-app --socket-dir|preserve-app --pledge-socket-dir) $T/pledge-package|$SYS/Applications/preserve.app/Contents/MacOS/preserve-app\$" > /dev/null 2>&1 && ! ls -d "$T"/pledge-package.*/copy > /dev/null 2>&1; }
 verdict() { grep -q "^  | $1" "$T/out"; }
 installed() { test -e "$SYS/usr/local/libexec/pledge/uninstall.sh"; }
 sudos() { cat "$F/sudo.log" 2> /dev/null | wc -l | tr -d ' '; }
 steps() { sed -n 's/^== step //p' "$T/out" | tr '\n' ' '; }
 nothing_left() { ! installed && ! test -e "$STATE" && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1; }
-ALL="1 2 3 4 5 6 7 8 9 10 11 12 39 40 44 45 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 41 42 43 46 47 31 32 33 34 35 36 37 "
+ALL="1 2 3 4 5 6 7 8 9 10 11 12 39 40 44 45 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 41 42 43 46 47 48 31 32 33 34 35 36 37 "
 
-printf '\n\ny\n' > "$T/whole"
+printf '\n\ny\ny\n' > "$T/whole"
 IN=$T/whole; go; rc=$?; IN=''
 check "a whole run without a value: tag, package, team and profile are found, every step as expected" \
   'test "$rc" -eq 0 && test "$(steps)" = "$ALL" && grep -q "release holder.provisionprofile" "$T/out"'
@@ -365,11 +366,11 @@ rm "$F/copy-keeps-signature"
 IN=/dev/null; go --phase app; rc=$?; IN=''
 check "app: with nobody at the terminal the app is not opened" 'test "$rc" -eq 1 && ! grep -q "^+ open " "$T/out" && no_app_left'
 IN=$T/sees; go --phase preserve-app; rc=$?; IN=''
-check "preserve-app: steps 46, 47 and 37, no sudo, the package stays, no app and no copy left" \
-  'test "$rc" -eq 0 && test "$(steps)" = "46 47 37 " && verdict "46: as expected" && verdict "47: as expected" && test "$(sudos)" = 0 && installed && no_app_left && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1'
+check "preserve-app: steps 46, 47, 48 and 37, no sudo, the package stays, no app and no copy left" \
+  'test "$rc" -eq 0 && test "$(steps)" = "46 47 48 37 " && verdict "46: as expected" && verdict "47: as expected" && verdict "48: as expected" && test "$(sudos)" = 0 && installed && no_app_left && ! ls -d "$T"/pledge-package.* > /dev/null 2>&1'
 IN=$T/sees-other; go --phase preserve-app; rc=$?; IN=''
-check "preserve-app: a Setup pane that does not show pledge's answers differs at 46, and 47 still runs" \
-  'test "$rc" -eq 1 && verdict "46: differs: the Setup pane does not show" && verdict "47: as expected" && no_app_left'
+check "preserve-app: a Setup pane that does not show pledge's answers differs at 46, and 47 still runs; no answer on the window differs at 48" \
+  'test "$rc" -eq 1 && verdict "46: differs: the Setup pane does not show" && verdict "47: as expected" && verdict "48: differs: " && no_app_left'
 : > "$F/app-dropped"
 IN=$T/sees; go --phase preserve-app; rc=$?; IN=''
 check "preserve-app: pledge dropping the installed app differs, whatever the person says" \

@@ -46,7 +46,7 @@ final class PreserveConnection: @unchecked Sendable {
     static let schemaVersion: Int64 = 1
     /// The longest answer or event.
     static let maxLine = 1024 * 1024
-    private static let quick: TimeInterval = 30
+    static let quick: TimeInterval = 30
 
     let can: [String]
     private let socket: LineSocket
@@ -56,14 +56,15 @@ final class PreserveConnection: @unchecked Sendable {
     private var count = 0
     private var ended: PreserveError?
 
-    init(socketPath: String) throws {
+    /// `within` is how long the greeting may take to be answered.
+    init(socketPath: String, within: TimeInterval = PreserveConnection.quick) throws {
         do {
             socket = try LineSocket.connecting(to: socketPath)
             let hello = JSONValue.object([
                 "schema_version": .int(Self.schemaVersion), "type": .string("hello"), "client": .string("preserve-app"),
             ])
-            try socket.writeLine(hello.encoded(), within: Self.quick)
-            guard let line = try socket.readLine(limit: Self.maxLine, within: Self.quick) else {
+            try socket.writeLine(hello.encoded(), within: within)
+            guard let line = try socket.readLine(limit: Self.maxLine, within: within) else {
                 throw PreserveError.dropped
             }
             let answer = try Self.message(line)

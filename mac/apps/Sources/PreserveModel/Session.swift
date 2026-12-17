@@ -53,6 +53,9 @@ public final class PreserveSession: @unchecked Sendable {
 
     private let socketPath: String
     private let retry: TimeInterval
+    /// How long `status` may stay unanswered: a preserve that accepts and says nothing is a link that is down, with
+    /// its cause shown, and never a window that waits.
+    private let answerWithin: TimeInterval
     private let publish: @Sendable (PreserveState) -> Void
 
     private let lock = NSRecursiveLock()
@@ -64,6 +67,8 @@ public final class PreserveSession: @unchecked Sendable {
     private var generation = 0
     private var statusSeq: Int64 = 0
     private var statusAsked = false
+    /// When the `status` that is not answered yet was sent.
+    private var statusSince: Date?
     private var statusWanted = false
     private var ownCurrent = false
     private var ended: PreserveError?
@@ -71,9 +76,13 @@ public final class PreserveSession: @unchecked Sendable {
     private let wake = DispatchSemaphore(value: 0)
     private let outbox = DispatchQueue(label: "de.c-it-work.procession.preserve.app.outbox")
 
-    public init(socketPath: String, retry: TimeInterval = 3, publish: @escaping @Sendable (PreserveState) -> Void) {
+    public init(
+        socketPath: String, retry: TimeInterval = 3, answerWithin: TimeInterval = 30,
+        publish: @escaping @Sendable (PreserveState) -> Void
+    ) {
         self.socketPath = socketPath
         self.retry = retry
+        self.answerWithin = answerWithin
         self.publish = publish
     }
 
@@ -246,13 +255,14 @@ public final class PreserveSession: @unchecked Sendable {
 
     /// One connection, from the first question until it ends: why it ended.
     private func follow() throws -> PreserveError {
-        let connection = try PreserveConnection(socketPath: socketPath)
+        let connection = try PreserveConnection(socketPath: socketPath, within: answerWithin)
         let current: Int = locked {
             generation += 1
             main = connection
             ended = nil
             statusSeq = 0
             statusAsked = false
+            statusSince = nil
             statusWanted = false
             if stopped { connection.close() }
             return generation
@@ -272,13 +282,18 @@ public final class PreserveSession: @unchecked Sendable {
             topics.append(topic)
         }
         // Subscribed before the state is read: a change made in between comes as an event.
-        _ = try connection.ask("subscribe", ["topics": .array(topics.map { .string($0) })], within: Self.quick)
+        _ = try connection.ask("subscribe", ["topics": .array(topics.map { .string($0) })], within: answerWithin)
         askStatus(current)
         while true {
-            let timedOut = wake.wait(timeout: .now() + Self.again) == .timedOut
-            let (why, stop) = locked { (ended, stopped) }
+            // Woken at the latest where the answer to `status` is due.
+            let due = locked { statusSince.map { max(0.01, answerWithin + $0.timeIntervalSinceNow) } }
+            let timedOut = wake.wait(timeout: .now() + min(due ?? Self.again, Self.again)) == .timedOut
+            let (why, stop, late) = locked {
+                (ended, stopped, statusSince.map { -$0.timeIntervalSinceNow >= answerWithin } ?? false)
+            }
             if let why { return why }
             if stop { return .dropped }
+            if late { return .timedOut }
             if timedOut { askStatus(current) }
         }
     }
@@ -291,6 +306,7 @@ public final class PreserveSession: @unchecked Sendable {
                 return nil
             }
             statusAsked = true
+            statusSince = Date()
             return main
         }
         connection?.send("status") { [weak self] result in
@@ -303,6 +319,7 @@ public final class PreserveSession: @unchecked Sendable {
         locked {
             guard current == generation else { return }
             statusAsked = false
+            statusSince = nil
             again = statusWanted
             statusWanted = false
             do {

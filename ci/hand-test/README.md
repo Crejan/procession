@@ -134,9 +134,10 @@ other. Its flow test starts a real `pledge` of the checkout, which has to be
 built (`cargo build -p p-ledge --bin pledge`; the sweep's workspace build has
 it).
 
-preserve's app has a property of its own in either candidate, about 2 minutes (an
-estimate): the release's `pledge` answers the installed `preserve.app` and drops
-its program signed ad hoc (`package-run.sh --phase preserve-app`). What a person
+preserve's app has a property of its own in either candidate, about 3 minutes (an
+estimate): the release's `pledge` answers the installed `preserve.app`, drops
+its program signed ad hoc, and its window is drawn on a Mac with no site
+(`package-run.sh --phase preserve-app`). What a person
 sees of it needs a backup to show, so it is the second candidate's, three
 properties of `first-backup-run.sh`, about 15 minutes together (estimates):
 `appsetup`, `app` and `appaccess`. The repository password is shown once in a

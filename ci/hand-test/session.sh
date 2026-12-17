@@ -144,7 +144,7 @@ title_of() {
     pledgeappbuild) echo "pledge's app compiles on a Mac, and the front ends' checks pass there" ;;
     pledgeapp) echo "pledge's app as a person sees and uses it" ;;
     appadmitted) echo "a release's pledge lets the installed app in, and not its program signed ad hoc" ;;
-    preserveappadmitted) echo "a release's pledge answers the installed preserve.app, and not its program signed ad hoc" ;;
+    preserveappadmitted) echo "a release's pledge answers the installed preserve.app, and not its program signed ad hoc, and its window is drawn on a Mac with no site" ;;
     helper) echo "preserve's snapshot helper (grants of Full Disk Access)" ;;
     sftp) echo "preserve over Apple's ssh, and preserve serve" ;;
     service) echo "whom pledge's bound key service serves" ;;
@@ -181,7 +181,7 @@ paths_of() {
     pledgeapp) echo "$app" ;;
     # Who is let in. The app's signature itself is looked at by the package's checks (steps 39 and 40).
     appadmitted) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $s/package_form.rs mac/apps/bundle/pledge.plist" ;;
-    preserveappadmitted) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $s/package_form.rs mac/apps/bundle/preserve.plist" ;;
+    preserveappadmitted) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $s/package_form.rs $papp" ;;
     # The setup asks pledge by way of its model of control.sock too.
     appsetup) echo "$papp mac/apps/Sources/PledgeModel $r/site.rs $s/target_service.rs" ;;
     app) echo "$papp $r/serve $r/owner.rs crates/p-reserve/mac/owner.m" ;;
@@ -234,7 +234,7 @@ needs_of() {
     pledgeappbuild) echo "pledge-app part build" ;;
     pledgeapp) echo "pledge-app part look" ;;
     appadmitted) printf 'package step %s\n' 41 42 43 ;;
-    preserveappadmitted) printf 'package step %s\n' 46 47 ;;
+    preserveappadmitted) printf 'package step %s\n' 46 47 48 ;;
     helper) echo "helper checks -" ;;
     sftp) echo "sftp checks -" ;;
     service) echo "bound checks -" ;;
@@ -362,7 +362,7 @@ plan() {
   ! owed reads || add "the window's buttons" 3
   ! owed pledgeapp || add "pledge's app" 6
   ! owed appadmitted || add "the installed app against the release's pledge" 2
-  ! owed preserveappadmitted || add "the installed preserve.app against the release's pledge" 2
+  ! owed preserveappadmitted || add "the installed preserve.app against the release's pledge, and its window" 3
   [ "$HELPER" = 0 ] || add "the snapshot helper and Full Disk Access" 10
   [ -z "$FIRST_OWED" ] || add "preserve's first backup: its start" 2
   ! owed first || add "the first backup and restore" 3

@@ -25,9 +25,9 @@
 #                                                  confirms the system's prompt (about 2 minutes, an estimate); the
 #                                                  package stays installed
 #   sh hand-test/package-run.sh --phase preserve-app
-#                                                  steps 46, 47 and 37; a person opens the Setup pane of preserve's app
-#                                                  twice and says what it shows (about 2 minutes, an estimate); the
-#                                                  package stays installed
+#                                                  steps 46, 47, 48 and 37; a person opens the Setup pane of preserve's app
+#                                                  twice and says what it shows, then says whether its window is drawn
+#                                                  (about 3 minutes, an estimate); the package stays installed
 #   sh hand-test/package-run.sh --phase remove     steps 31 to 36; the password of sudo, if it asks again
 # Each part writes its own record. A part that stops takes the package away, as a whole run does.
 # Exit code: 0 every step as expected or to see, or the undo or the check is done; 1 a step differed, the run stopped,
@@ -49,12 +49,12 @@ PRESERVE_SERVE_ID=de.c-it-work.procession.preserve.serve
 LIB=/usr/local/libexec/pledge
 APP=/Applications/pledge.app
 PAPP=/Applications/preserve.app
-PLAN="1 2 3 4 5 6 7 8 9 10 11 12 39 40 44 45 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 41 42 43 46 47 31 32 33 34 35 36 37"
+PLAN="1 2 3 4 5 6 7 8 9 10 11 12 39 40 44 45 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 41 42 43 46 47 48 31 32 33 34 35 36 37"
 # The parts of --phase. Step 37 removes the directory that the checks use, so it ends them.
 PLAN_INSTALL="1 2 3 4 5"
 PLAN_CHECKS="6 7 8 9 10 11 12 39 40 44 45 13 14 38 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 37"
 PLAN_APP="41 42 43 37"
-PLAN_PRESERVE_APP="46 47 37"
+PLAN_PRESERVE_APP="46 47 48 37"
 PLAN_REMOVE="31 32 33 34 35 36"
 # How long steps 42 and 47 wait for what the person's press does.
 PATIENCE=$HANG_GUARD
@@ -198,6 +198,8 @@ words() {
 47.run mkdir $R/copy && cp $PAPP/Contents/MacOS/preserve-app $R/copy/preserve-app && codesign --force --sign - --identifier de.c-it-work.procession.preserve.app $R/copy/preserve-app && codesign --display --verbose=4 $R/copy/preserve-app
 47.identifier Identifier=de.c-it-work.procession.preserve.app
 47.start $R/copy/preserve-app --pledge-socket-dir $R/run --socket-dir $R/none
+48.run open -n $PAPP
+48.panes Backup, Snapshots, Jobs, Repository and Setup
 WORDS
 }
 
@@ -501,7 +503,7 @@ wait_for() {
 # end_apps: ends the installed apps and the copies that this run started: those given this run's socket directory.
 end_apps() {
   [ -n "$R" ] || return 0
-  ours="(pledge-app --socket-dir|preserve-app --pledge-socket-dir) $R/run"
+  ours="(pledge-app --socket-dir|preserve-app --pledge-socket-dir) $R/run|$PAPP/Contents/MacOS/preserve-app\$"
   pids=$(pgrep -f "$ours" 2> /dev/null)
   [ -n "$pids" ] || return 0
   kill $pids 2> /dev/null
@@ -948,6 +950,37 @@ s_47() {
   [ ! -e "$R/copy" ] || run "$(w 43.remove)"
   [ ! -e "$R/copy" ] || differ "the copy is still there: $R/copy"
   serve_stop
+  finish
+}
+
+# preserve's app as the package installs it: opened with no argument, so against the launch agent's preserve serve (step 38)
+# and the person's own pledge, on a Mac that has no site bundle and no backup target. The app only reads. A window that is not
+# drawn is what the person sees and nothing in a log, so the person says it; where it is not, the script takes a sample of the
+# app and its log, for the one who reads it afterwards.
+s_48() {
+  begin 48
+  socket="$HOME/Library/Application Support/p-reserve/p-reserve.sock"
+  if [ ! -e "$socket" ]; then differ "no preserve serve of the package has made $socket: step 38 shows why"; finish; return; fi
+  run "$(w 48.run)"
+  if [ "$RC" != 0 ] || ! wait_for "$HANG_GUARD" 'pgrep -f "$PAPP/Contents/MacOS/preserve-app\$"'; then
+    differ "$PAPP does not run: $(said)"; end_apps; finish; return
+  fi
+  printf '\a'
+  say "You are needed now: the installed preserve.app is open, as for a person (no window: the drive symbol in the menu bar, Open window)."
+  say "Does the window show a side bar with $(w 48.panes), and on its right a notice or a pane, and not an empty window?"
+  printf 'Type y if so, otherwise what you see, then return: '
+  answer=''
+  read -r answer || answer='(no answer)'
+  printf 'answered: %s\n' "$answer" >> "$RECORD"
+  if [ "$answer" != y ]; then
+    differ "the window of preserve's app is not drawn as it should be: $answer"
+    if command -v sample > /dev/null 2>&1; then
+      sample preserve-app 3 -file "$RECORDS/package-preserve-app-sample.txt" > /dev/null 2>&1 || true
+      log show --last 2m --style compact --predicate 'process == "preserve-app"' > "$RECORDS/package-preserve-app-log.txt" 2>&1 || true
+      say "a sample of the app and its log of the last two minutes: $RECORDS/package-preserve-app-sample.txt and $RECORDS/package-preserve-app-log.txt"
+    fi
+  fi
+  end_apps
   finish
 }
 

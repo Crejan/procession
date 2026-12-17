@@ -79,7 +79,8 @@ case $me in
   | 42: as expected
   | 43: as expected'
     [ "$phase" != preserve-app ] || admitted='  | 46: as expected
-  | 47: as expected'
+  | 47: as expected
+  | 48: as expected'
     # Two parts of one second keep their records apart.
     [ "$undo" = 1 ] || printf 'part: %s\ncommit of this checkout: %s\n== result\nteam ABCDE12345\n%s\n%s\n' "$phase" "$head" "$admitted" "$good" > "$R/package-$stamp-$phase.log" ;;
   setup)

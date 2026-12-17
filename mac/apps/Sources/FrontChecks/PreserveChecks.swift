@@ -396,7 +396,7 @@ private final class Daemon {
 }
 
 /// The states a session publishes.
-private final class PreserveSeen: @unchecked Sendable {
+final class PreserveSeen: @unchecked Sendable {
     private let condition = NSCondition()
     private var latest = PreserveState()
 
