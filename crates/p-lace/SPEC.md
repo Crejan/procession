@@ -284,7 +284,11 @@ up at once instead of being treated as anonymous. place never reads
 - A login with no groups is a person in no group: they see the register
   and may reserve nothing.
 - Without a login header from a trusted peer, the API answers 401 and the
-  UI a page that says the proxy sent no identity.
+  UI a page that says the proxy sent no identity. An empty login header is
+  no login header.
+- A repeated login, groups, name or mail header, or a login, name or mail
+  value with a control character or bidirectional mark, is refused with
+  400, like an identity header from an untrusted peer.
 
 ### 5.2 The Unix socket
 
