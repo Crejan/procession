@@ -627,11 +627,11 @@ itself. A withdrawal or block an administrator made at the broker reaches
 pledge over its connection and has the same effect.
 
 **The broker.** pledge connects to the broker over TLS, checks the broker's
-TLS certificate against the TLS root it was given (any certificate pledge can verify; the site CA's key is the anchor for
+TLS certificate against the TLS root it was given (any certificate pledge can verify; the approvals CA's key is the anchor for
 signatures only), and signs in with
 its connection key. Whatever arrives as the broker's own word (a block, a
 withdrawal, a renewed certificate, the names of the person's groups) pledge
-accepts only with a signature by the key the site CA certified as `broker`.
+accepts only with a signature by the key the approvals CA certified as `broker`.
 A request passed on needs no such signature: it carries the service's.
 
 **Stage 2 as built (step 6).** `config.json` has a `broker` member (`address`

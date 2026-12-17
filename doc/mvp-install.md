@@ -9,8 +9,9 @@ path, account, group, mode, unit name and file format is either taken from
 the code as it is, or marked **reserved** (a name fixed here for a piece
 that is not built). A person can follow it by hand.
 
-It states the tree at the commit that introduces this page. Nothing here
-has run on a host: no unit was started, no Linux binary was built.
+Section 15 says what has run and what has not. A Linux binary has been
+built (the x86_64 archive of section 4); that a unit of this page ran on a
+host is not recorded here.
 
 The gate (probe stage 1, once, in a container of its own) is not part of
 this document. Its stage scripts build probe with test verbs, because the
@@ -47,7 +48,7 @@ name the socket's account and group, and acts only for members of
 `user_group`. The deployment's role writes all three (section 10); that is
 what a site built on the deployment project does, not procession's
 contract. Both guests
-are unprivileged Debian 13 containers. The person is the login `jan`: the
+are unprivileged Debian 13 containers. The person is the login `kim`: the
 same string in the site file, in `directory.json`, in the certificates'
 principals, and as the Unix account on the p-layer guest.
 
@@ -72,10 +73,10 @@ accepted by fundament on 2026-11-24.
 | settings | `/etc/page.json`, JSON, one object | root, root, 0644 | the default of `page serve` and of the administrator's verbs; `--config FILE` names another |
 | site file | `/etc/page/site.json`, JSON | root, root, 0644 | `site` in the settings |
 | directory | `/etc/page/directory.json`, JSON | root, root, 0644 | always beside the site file under this name; no setting |
-| site CA, public half | `/etc/page/site-ca.pub`, one public key line | root, root, 0644 | `site_ca` |
+| approvals CA, public half | `/etc/page/site-ca.pub`, one public key line | root, root, 0644 | `site_ca` |
 | persons' certificates | `/etc/page/certificates/`, files `<login>-<purpose>-cert.pub` | root, root, 0755; files 0644 | `certificates`; only names ending in `-cert.pub` are read |
 | broker key | `/etc/page/private/broker`, with `broker.pub` and `broker-cert.pub` beside it | directory `page-svc`, `page-svc`, 0700; the key 0600, the two others 0644 | `broker_key`; the two other names are derived from it |
-| TLS directory | `/etc/page/tls` | root, root, 0755 | made by hand, section 6 |
+| TLS directory | `/etc/page/tls` | root, root, 0755 | made by hand, section 6; a roll-out takes the pair from the site's own CA (section 14, point 6) |
 | TLS certificate | `/etc/page/tls/host.pem`, PEM, the chain, the server's certificate first | root, root, 0644 | `tls_cert` |
 | TLS key | `/etc/page/tls/host.key`, PEM, one private key | `page-svc`, `page-svc`, 0600 | `tls_key`; the service account's own file, on both guests (settled for this installation; section 14, point 1) |
 | TLS root | `/etc/page/tls/ca.pem`, PEM | root, root, 0644 | not read by the broker; the third path a roll-out takes, and what `openssl s_client` checks with |
@@ -101,7 +102,7 @@ The broker's settings, `crates/p-age/contrib/page.json`, as installed:
   once every person's pledge is from this commit or later.
 - The file must be a regular file owned by root or the broker's account,
   with no write bit for group or others. The same rule holds for the site
-  file, `directory.json`, the site CA's public half, the certificates
+  file, `directory.json`, the approvals CA's public half, the certificates
   directory and each certificate in it.
 - It holds paths only. No key is in it.
 
@@ -179,7 +180,7 @@ and the name in a TLS certificate are separate and may differ.
 | listener | none by default; `listen` in the settings opens a read-only TCP listener on a loopback address only | | |
 | state | none | | |
 | TLS files | none; the root daemon reads no TLS file | | |
-| a person's account | `jan`, an ordinary login with the uid of the site's person row | | the name rule: the person's name is the login |
+| a person's account | `kim`, an ordinary login with the uid of the site's person row | | the name rule: the person's name is the login |
 | needs | `/usr/bin/ssh-keygen` as on the broker guest (`openssh-client`); `sudo`, through which commands run as `player-svc` | | not used by the root daemon; `player service` signs and verifies with it through the shared service layer, at the same fixed path |
 
 What the root daemon can do in this guest, from a hand check in an
@@ -324,7 +325,7 @@ The names below were reserved by this document; the service confirms them.
 | setup unit and timer (the service key's certificate, from the host key) | `p-layer-agents-setup.service`, `p-layer-agents-setup.timer` (drop-in `p-layer-agents-setup-hardening.conf`): `player service setup --if-due` as root, daily |
 | settings | `/etc/player.json`, JSON, root's, 0644 |
 | service key and its certificate | `/etc/player/service-key`, `player-svc`'s after the first setup, 0600; the certificate beside it, 0644 |
-| site CA, public half | `/etc/player/site-ca.pub` |
+| approvals CA, public half | `/etc/player/site-ca.pub` |
 | used-identifier directory | `/var/lib/player/used`, `player-svc`, 0700, made by the roll-out; with `url` and `host_cert` it also holds `broker-entry.json`, how entering ended the last time |
 | change socket (`POST /act`) | `/run/p-layer/change.sock`: root's, group `player-change`, 0660, `player-svc` the only member of that group. The daemon admits exactly the uid of the configured account. Two settings of the daemon, the account and the group (`change_socket_account`, `change_socket_group`), looked up by name at start; an unknown name, uid 0 or gid 0 stops the start and fails `player check`; without them no change socket is bound. Confirmed by the designer |
 | listener | TCP 8444, TLS; set by `listen` in the service's settings |
@@ -1006,7 +1007,7 @@ until a release with a new profile is installed. The date is in step 3 of
   start with the `broker-state.json` of this one: to go back, stop it and take
   `client_release` and `releases_told` out of that file.
 - So three public values are handed to the Mac: the broker's address, the
-  TLS root, the site CA's public half. A service's `url` is `https` with a
+  TLS root, the approvals CA's public half. A service's `url` is `https` with a
   DNS name; the entry for p-layer is `{host: <the guest's name in the site
   file>, name: "player", url: "https://<its DNS name>:8444/mcp"}`. The path
   is part of the URL: pact posts to the `url` exactly as given, and a
@@ -1082,7 +1083,7 @@ public keys in `crates/p-ledge/testdata/` (`host_ed.pub`, `host_p256.pub`,
 installation replaces every key, name and group.
 
 There is no example of a certificate: a certificate the broker accepts
-must be issued by the site CA it is configured with, and no CA key is in
+must be issued by the approvals CA it is configured with, and no CA key is in
 the tree.
 
 ## 4. The archive
@@ -1553,16 +1554,16 @@ commands; it holds no key.
 
 | Kind | What | Made by | Lands at |
 |---|---|---|---|
-| SSH, the site CA for approvals | signs the broker's certificate and the persons' approval-key certificates | the roll-out's gate, once, into its store; never by hand, never on a guest | private half: never on a guest. Public half: `/etc/page/site-ca.pub`, pledge's `broker.site_ca`, later the service's `site_ca` |
+| SSH, the approvals CA | signs the broker's certificate and the persons' approval-key certificates | the roll-out's gate, once, into its store; never by hand, never on a guest | private half: never on a guest. Public half: `/etc/page/site-ca.pub`, pledge's `broker.site_ca`, later the service's `site_ca` |
 | SSH, the broker's signing key | signs clearances and what the broker says in its own name | the roll-out | `/etc/page/private/broker` and `broker.pub` |
-| SSH certificate | the broker's own | issued with the site CA | `/etc/page/private/broker-cert.pub` |
+| SSH certificate | the broker's own | issued with the approvals CA | `/etc/page/private/broker-cert.pub` |
 | SSH, a person's four keys | delegation, confirmed, automatic, connection | the person, with `pledge keys create` on the Mac | the Mac; the public halves in the site file |
-| SSH certificates | a person's `confirmed` and `automatic` keys | issued with the site CA | `/etc/page/certificates/jan-confirmed-cert.pub`, `jan-automatic-cert.pub` |
+| SSH certificates | a person's `confirmed` and `automatic` keys | issued with the approvals CA | `/etc/page/certificates/kim-confirmed-cert.pub`, `kim-automatic-cert.pub` |
 | SSH, the host key of the p-layer guest | certifies the service's key | the guest's own, Ed25519 or ECDSA P-256 | the guest; the public half in the site file's `hosts` |
 | X.509, the TLS root | what pledge, pact and the service verify a TLS certificate with | the operator, by hand, on their own machine: a throwaway (section 6) | private half: never on a guest. Certificate: `/etc/page/tls/ca.pem`; pledge's `tls_root` on the Mac |
 | X.509, a guest's TLS pair | the broker's listener and the listener of `player service` | the key on the guest, the certificate signed with the root by the operator (section 6) | `/etc/page/tls/host.key`, `host.pem`; `/etc/player/tls/host.key`, `host.pem` |
 
-What the code asks of the site CA and its certificates:
+What the code asks of the approvals CA and its certificates:
 
 - The CA key is an SSH key of type `ssh-ed25519` or `ecdsa-sha2-nistp256`;
   no other type is read (`SUPPORTED_KEYS` in `crates/p-act/src/sign.rs`).
@@ -1573,7 +1574,7 @@ What the code asks of the site CA and its certificates:
   principal**, **no critical option and no extension**, issued by that CA
   and no other. The principal is `broker` for the broker's own,
   `<person>:confirmed` or `<person>:automatic` for a person's approval key
-  (`jan:confirmed`, `jan:automatic`).
+  (`kim:confirmed`, `kim:automatic`).
 - The key id (`-I`) is read and shown and decides nothing. Any text does.
 - Validity: a certificate must be valid at the moment it is used, that is
   all. No least or greatest lifetime is demanded, of the broker's own or of
@@ -1593,9 +1594,9 @@ How such a certificate is issued, in the form the tests of this repository
 issue theirs; whoever holds the CA key runs it:
 
 ```
-ssh-keygen -q -s <site CA private key> -I broker -n broker -V <validity> -O clear <broker.pub>
-ssh-keygen -q -s <site CA private key> -I jan-confirmed -n jan:confirmed -V <validity> -O clear <jan's confirmed key>.pub
-ssh-keygen -q -s <site CA private key> -I jan-automatic -n jan:automatic -V <validity> -O clear <jan's automatic key>.pub
+ssh-keygen -q -s <approvals CA private key> -I broker -n broker -V <validity> -O clear <broker.pub>
+ssh-keygen -q -s <approvals CA private key> -I kim-confirmed -n kim:confirmed -V <validity> -O clear <kim's confirmed key>.pub
+ssh-keygen -q -s <approvals CA private key> -I kim-automatic -n kim:automatic -V <validity> -O clear <kim's automatic key>.pub
 ```
 
 Each writes `<name>-cert.pub` beside the public key given. `-O clear` is
@@ -1603,17 +1604,19 @@ required: without it ssh-keygen adds extensions and the certificate is
 refused. `<validity>` is ssh-keygen's own form (the check script of the
 administrators' group uses `-1d:+30d`).
 
-None of this is TLS. The site CA above is an SSH key and signs approval
+None of this is TLS. The approvals CA above is an SSH key and signs approval
 certificates; the TLS root of section 6 is an X.509 certificate and lets a
 client reach the right server. They are two keys, made by two parties, and
 pledge refuses a configuration in which they are the same key.
 
 ## 6. TLS by hand: a throwaway root and one pair per guest
 
-The site has no TLS authority for this installation. The operator makes
+A roll-out takes each guest's TLS pair from the site's own CA (section 14,
+point 6); this section is the way by hand, where no site CA stands behind
+the installation. The operator makes
 one throwaway root on their own machine and signs one server certificate
 per guest with it. Nothing renews these; a file replaced by hand needs a
-restart by hand. This is not the site CA for approvals of section 5.
+restart by hand. This is not the approvals CA of section 5.
 
 ### What the programs check
 
@@ -1875,7 +1878,7 @@ unknown, if its gid is 0, or if it is the caller's primary group
 (`resolve_group` in `crates/p-age/src/admin.rs`). What it needs of the
 caller: its uid owns the state directory (`check_state_dir` in
 `crates/p-age/src/perm.rs`); `register.json` is there, 0600 and readable;
-the settings, the site file and the site CA's public half are owned by
+the settings, the site file and the approvals CA's public half are owned by
 root or the caller, not writable by group or others, and readable, as are
 `tls_cert` and `tls_key`. With `log` set to `"stderr"`, as installed here,
 nothing of the log is looked at; with a file instead, it can be opened for
@@ -1937,7 +1940,7 @@ guest's first converge has made `page-svc` and the pair has been placed
 `cannot read /etc/page/tls/host.pem: ...`, which still shows that the
 binary runs and reads its settings.) The throwaway
 settings name the example site file and directory, the
-guest's own TLS pair, and, as a stand-in for the site CA's public half,
+guest's own TLS pair, and, as a stand-in for the approvals CA's public half,
 the guest's SSH host public key (a public key file that is there; it
 certifies nothing here). No broker key is given, so the broker starts and
 says that it has no certificate of its own: that is the expected state of
@@ -1981,7 +1984,7 @@ bin/page serve --config /root/page-smoke/page.json
   error too, one JSON object per line (lines starting with `{`); this
   step makes none unless `directory.json` and the site file disagree. If it ends instead, the line
   starts with `page serve:` and names what it could not use (the settings,
-  the site file, a TLS file, the register, the site CA's key); exit code 1.
+  the site file, a TLS file, the register, the approvals CA's key); exit code 1.
 - In a second terminal on the guest:
   `bin/page status --config /root/page-smoke/page.json` answers with the
   list of what holds and exits 7 (no valid certificate of its own). Exit 3
@@ -2014,12 +2017,12 @@ root-owned key at 0600 could not be read by it.
    apt-get install -y sudo openssh-client
    groupadd --system page-admins
    useradd --system --no-create-home --shell /usr/sbin/nologin page-svc
-   usermod -aG page-admins jan
+   usermod -aG page-admins kim
    ```
 
    Expect no output after apt's. `id page-svc` lists `page-svc` only. The
-   last line makes `jan` an administrator of the broker; it needs the
-   account `jan` on this guest. Where the site has its group of
+   last line makes `kim` an administrator of the broker; it needs the
+   account `kim` on this guest. Where the site has its group of
    administrators already, the `groupadd` line falls away and that group's
    name stands wherever this page says `page-admins`.
 
@@ -2065,7 +2068,7 @@ root-owned key at 0600 could not be read by it.
 
 6. The files, each with the owner and mode of section 2: the settings
    (`install -o root -g root -m 0644 ./contrib/p-age/page.json /etc/page.json`),
-   the site file, `directory.json`, the site CA's public half, the persons'
+   the site file, `directory.json`, the approvals CA's public half, the persons'
    certificates, the broker's key with its public half and its certificate.
    The three TLS files are in place since step 2.
 
@@ -2105,7 +2108,7 @@ root-owned key at 0600 could not be read by it.
    entries, one JSON object per request; the other lines start with
    `page`.
 
-9. The first check, as `jan`, without sudo:
+9. The first check, as `kim`, without sudo:
 
    ```
    /usr/local/bin/page status
@@ -2264,7 +2267,7 @@ The hand form:
    names another file. `player threads`, `player irqs` and `player kernel`
    take the same options and exit the same way.
 
-3. The account of the person: `jan`, an ordinary login, with the uid the
+3. The account of the person: `kim`, an ordinary login, with the uid the
    site's person row states.
 
 4. The service, `player service` (section 2), in this order. The heavy
@@ -2325,10 +2328,10 @@ The hand form:
 
 ## 11. The first checks a person does
 
-1. On the Mac, as `jan`:
+1. On the Mac, as `kim`:
 
    ```
-   ssh -L 8080:/run/p-layer/p-layer.sock jan@<p-layer guest>
+   ssh -L 8080:/run/p-layer/p-layer.sock kim@<p-layer guest>
    ```
 
    and in a browser on the Mac `http://localhost:8080/`. Use `localhost`
@@ -2346,9 +2349,9 @@ The hand form:
 2. On the Mac, with `pledge serve` running and its `config.json` naming the
    broker: pledge says that it is connected and shows the standing. On the
    broker guest `page status` still exits 0.
-3. On the broker guest, as `jan`: `page block jan` prints
-   `blocked and stored: jan`, pledge on the Mac shows the block,
-   `page unblock jan` lifts it. `/var/lib/page/register.json` names the uid
+3. On the broker guest, as `kim`: `page block kim` prints
+   `blocked and stored: kim`, pledge on the Mac shows the block,
+   `page unblock kim` lifts it. `/var/lib/page/register.json` names the uid
    and the account that blocked.
 4. A call through `pact` to p-layer: `pact tools` lists `player_host`,
    `player_threads`, `player_irqs`, `player_kernel`; `player_host` runs
@@ -2394,7 +2397,7 @@ systemctl daemon-reload
 that key; the site file's entry for the host stays until the deploying
 side removes it.
 
-`/run/p-layer` goes with the unit. The account `jan` is not this
+`/run/p-layer` goes with the unit. The account `kim` is not this
 installation's and stays. The TLS files went with `/etc/page`; what to
 destroy off the guests is in section 6.
 
@@ -2597,11 +2600,11 @@ Setup:
 
 - `/etc/p-layer.toml`: `user_group = "<grp>"`,
   `change_socket_account = "player-svc"`,
-  `change_socket_group = "player-change"`. `jan` is a member of `<grp>`.
+  `change_socket_group = "player-change"`. `kim` is a member of `<grp>`.
 - If the hardening drop-in is installed, it must no longer carry
   `RestrictRealtime=true`: its own comment says that line refuses a
   realtime policy. Then: `systemctl restart p-layer`
-- As `jan`: `sleep 600 &` (P is its pid). `tid`, `start_time` and `comm`
+- As `kim`: `sleep 600 &` (P is its pid). `tid`, `start_time` and `comm`
   come from: `player threads --text sleep --format json`
 - Each request is sent as:
   `sudo -u player-svc curl -s --unix-socket /run/p-layer/change.sock -H 'Content-Type: application/json' -d '<body>' http://localhost/act`
@@ -2617,12 +2620,12 @@ Checks:
 - H3: under stock limits, policy other 0 to fifo 10: `rt_not_permitted`.
   Then `prlimit --pid P --rtprio=10:10`; fifo 10: done (`chrt -p P` shows
   `SCHED_FIFO` priority 10); fifo 11: `rt_priority_over_limit`.
-- H4: as `jan`, `systemd-run --user --scope -p AllowedCPUs=0 sleep 600 &`,
+- H4: as `kim`, `systemd-run --user --scope -p AllowedCPUs=0 sleep 600 &`,
   then affinity from its current set to every online CPU: done with
   effective 0.
 - H5: with P at rtprio limit 10 (H3): `chrt -R -r -p 5 P`, then policy
   rr 5 to fifo 5 through the daemon. `chrt -p P` must show
   `SCHED_FIFO|SCHED_RESET_ON_FORK`.
-- H6: as `jan`, curl on `change.sock`: Permission denied (the file mode).
+- H6: as `kim`, curl on `change.sock`: Permission denied (the file mode).
 - H7: once end to end: an agent's MCP call to `player_set_nice` or `player_set_affinity`, approved
-  by `jan`: done, and the journal line carries the call id the agent saw.
+  by `kim`: done, and the journal line carries the call id the agent saw.

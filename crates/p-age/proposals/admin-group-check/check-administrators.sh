@@ -16,7 +16,7 @@
 #             the TLS certificate (all 0644), and two directories of the broker's (0700): state/ (the register and
 #             admin.sock) and private/ (its key, its certificate, its TLS key, its log and what it prints).
 #   Made here with the tools the host has, the way the tests do:
-#     site CA key        ssh-keygen -t ed25519: signs the broker's certificate; its public half is `site_ca` in the config
+#     approvals CA key        ssh-keygen -t ed25519: signs the broker's certificate; its public half is `site_ca` in the config
 #     broker key + cert  ssh-keygen -t ed25519, certified by the CA with principal `broker`, no extension, valid from
 #                        yesterday for 30 days: the broker's own certificate (`<broker_key>-cert.pub`), without which it
 #                        is "not ready"

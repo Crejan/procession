@@ -7,7 +7,7 @@
 //!   waiting or performed at once (`max_waiting`),
 //!   and who approves ([`Approver`]). Private fields; made only by [`Settings::local`].
 //! - [`Approver::Local`]: one person on this machine, their two approval keys listed directly, pledge's `service.sock`
-//!   (stage 1). [`Approver::Broker`]: the site's broker over TLS, the site CA's key standing behind every approval and
+//!   (stage 1). [`Approver::Broker`]: the site's broker over TLS, the approvals CA's key standing behind every approval and
 //!   clearance (stage 2); made only by [`Settings::broker`]. A service is set up for exactly one, never inferred.
 //! - [`COMMON_MEMBERS`] and one list per approver form ([`LOCAL_MEMBERS`], [`BROKER_MEMBERS`]): the names of the members a service's file has for
 //!   the shared part; each service tests that its file knows exactly the common ones and those of its approver's form (and
@@ -30,7 +30,7 @@ pub const LOCAL_MEMBERS: [&str; 5] = ["person", "confirmed_key", "automatic_key"
 
 /// The members of a service's file for [`Approver::Broker`], as pledge's `broker` block names them: where the broker is, the
 /// name its TLS certificate must have (the host part of `address` if absent), the site's TLS root (the only anchor for
-/// *reaching* the broker) and the site CA's public key line (the anchor for *who signed what*).
+/// *reaching* the broker) and the approvals CA's public key line (the anchor for *who signed what*).
 pub const BROKER_MEMBERS: [&str; 4] = ["address", "server_name", "tls_root", "site_ca"];
 
 /// What is wrong with a member: its name and the rule it breaks. Never the value.
@@ -262,7 +262,7 @@ impl Broker {
         &self.tls_root
     }
 
-    /// The site CA's public key: the anchor for who signed what (the people's approval keys, the broker's clearances).
+    /// The approvals CA's public key: the anchor for who signed what (the people's approval keys, the broker's clearances).
     #[must_use]
     pub fn site_ca(&self) -> &crate::sign::PublicKey {
         &self.site_ca
@@ -342,7 +342,7 @@ impl Settings {
     /// The settings of a service whose approvals come from the site's broker, with what the types do not say checked: the
     /// host's name, the paths absolute, at least one call may wait, `address` as `host:port` with a port, a server name
     /// without whitespace, `tls_root` one or more PEM certificates and nothing else, `site_ca` an Ed25519 or ECDSA P-256 public
-    /// key line, and **the two anchors never the same key**: the site CA's key must not occur in the TLS root's certificates,
+    /// key line, and **the two anchors never the same key**: the approvals CA's key must not occur in the TLS root's certificates,
     /// so that neither can stand in for the other (the key material is compared, not the encoding).
     ///
     /// # Errors
@@ -506,7 +506,7 @@ mod tests {
 
     // ---- the broker's form ----
 
-    /// A certificate authority's PEM and, for a site CA, a public key line made from the same P-256 key (so that
+    /// A certificate authority's PEM and, for an approvals CA, a public key line made from the same P-256 key (so that
     /// "the same key material in both anchors" can be tested), and another key's line.
     fn anchors() -> (String, String, String) {
         use base64::Engine as _;

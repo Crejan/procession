@@ -37,8 +37,8 @@ here; that is the next document.
 |---|---|---|
 | call | the agent's key, certified by its person's delegation key | `call-v1@procession` |
 | request | the service's key, certified by its host's key | `request-v1@procession` |
-| approval | the person's confirmed or automatic approval key, certified by the site CA | `approval-v1@procession` |
-| clearance | the broker's key, certified by the site CA | `clearance-v1@procession` |
+| approval | the person's confirmed or automatic approval key, certified by the approvals CA | `approval-v1@procession` |
+| clearance | the broker's key, certified by the approvals CA | `clearance-v1@procession` |
 | enrolment request (section 12) | the person's new connection key, a plain key | `enrolment-v1@procession` |
 | service entry (section 13) | the service's key, certified by its host's key | `service-v1@procession` |
 
@@ -69,7 +69,7 @@ reader refuses a `v` it does not know.
   messages on both of the broker's connections, the broker's register, the
   broker's own and the persons' certificates as far as stage 2 uses them.
 - With stage 3: the broker's site file in its target form (what `page load`
-  reads), the certificates the site CA issues, the site bundle, the code's
+  reads), the certificates the approvals CA issues, the site bundle, the code's
   tag, the enrolment request, the service entry and the messages that bring it
   to the broker and carry it.
 
@@ -240,10 +240,10 @@ bytes are five strings:
 - A delegation without services, or without narrowings, has that string
   empty.
 
-### 3.2 The certificates the site CA issues
+### 3.2 The certificates the approvals CA issues
 
 For a person's two approval keys and for the broker's key. Each is a user
-certificate, issued by the site CA's key and no other, with exactly one
+certificate, issued by the approvals CA's key and no other, with exactly one
 principal (`<person>:confirmed`, `<person>:automatic`, or `broker`), a
 validity (`approvals.md`, section 7), **no critical option and no
 extension**: issued with everything cleared (`-O clear`), and a verifier
@@ -344,7 +344,7 @@ already too old, and the person would be asked a second time.
 
 ### 6.1 The list of hosts' keys, dropped
 
-There is none. A document `hosts`, signed by the issuer with the site CA's key
+There is none. A document `hosts`, signed by the issuer with the approvals CA's key
 itself, was to tell a pledge which key is a host's. It was never built. The
 hosts' SSH host certificates in the service entries (section 13) take its place
 ([host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)).
@@ -388,8 +388,8 @@ not verify under this name.
 **The approval and the clearance**, by a service:
 
 ```
-*:confirmed,*:automatic cert-authority,namespaces="approval-v1@procession" <the site CA's public key>
-broker cert-authority,namespaces="clearance-v1@procession" <the site CA's public key>
+*:confirmed,*:automatic cert-authority,namespaces="approval-v1@procession" <the approvals CA's public key>
+broker cert-authority,namespaces="clearance-v1@procession" <the approvals CA's public key>
 ```
 
 Two lines, so that a certificate under any other name verifies nowhere.
@@ -419,7 +419,7 @@ namespace.
 A verifier may write a line with only the namespace it is verifying; it
 must never write one with more.
 
-**Names that the site CA must never certify for a person:** anything without
+**Names that the approvals CA must never certify for a person:** anything without
 the `:confirmed` or `:automatic` ending. A person's name
 never contains `:` or `@` (section 2): the endings rely on the first, and
 by the second no person's name has the form of a service's,
@@ -427,7 +427,7 @@ by the second no person's name has the form of a service's,
 
 ## 8. In the first stage
 
-Stage 1 of approvals.md has no broker and no site CA. The formats are the
+Stage 1 of approvals.md has no broker and no approvals CA. The formats are the
 same; only the allowed-signers lines differ:
 
 - the service lists the one person's two approval keys directly, as
@@ -473,7 +473,7 @@ checks the tag first and reads the document only then. The document:
 | `broker.address` | string | `host:port`: a DNS name or an IPv4 address, and a decimal port |
 | `broker.server_name` | string | the DNS name the broker's TLS certificate is checked for. Always written |
 | `tls_root` | string | the site's TLS root: exactly one PEM certificate. It and `vpn.client_ca` are the strings in which a line feed (U+000A) is allowed |
-| `approvals_ca` | string | the public key of the site CA of approvals (section 3.2), a key line |
+| `approvals_ca` | string | the public key of the approvals CA (section 3.2), a key line |
 | `ssh_ca` | string | the public key of the site's own SSH CA, which certifies its hosts' keys (section 13), one key line. Exactly one, and never an origin's |
 | `release.tag` | string | the pledge the site has pinned: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. It is the tag the source was built from, the one `pledge --version` names, so that the two can be compared; not the name of a page the signed package is published under |
 | `release.sha256` | string | the digest of that release's package, in a hash's form (section 2) |

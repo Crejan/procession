@@ -476,7 +476,7 @@ struct DirectoryState {
     last_look: SystemTime,
 }
 
-/// What a broker needs to know to vouch for itself: the site CA's key, and the time it starts.
+/// What a broker needs to know to vouch for itself: the approvals CA's key, and the time it starts.
 #[derive(Debug, Clone)]
 pub struct Trust {
     pub site_ca: PublicKey,
@@ -722,7 +722,7 @@ impl Core {
         self.administrators.as_ref()
     }
 
-    /// The certificates the broker carries to pledge come from a directory (a separate input), checked against the site
+    /// The certificates the broker carries to pledge come from a directory (a separate input), checked against the approvals
     /// CA's key; they are read now, and again by the sweep when the directory changed or one has ended or begun.
     #[must_use]
     pub fn with_certificates(mut self, input: CertificateInput, now: SystemTime) -> Core {

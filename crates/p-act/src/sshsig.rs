@@ -392,7 +392,7 @@ mod tests {
             self.dir.path().join(name)
         }
 
-        /// A CA key (the "delegation" or site CA): Ed25519 or P-256, as a file; its public key.
+        /// A CA key (the "delegation" or approvals CA): Ed25519 or P-256, as a file; its public key.
         fn ca(&self, name: &str, p256: bool) -> (PathBuf, PublicKey) {
             let path = self.path(name);
             let kind = if p256 { vec!["-t", "ecdsa", "-b", "256"] } else { vec!["-t", "ed25519"] };

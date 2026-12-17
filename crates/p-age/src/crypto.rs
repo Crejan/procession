@@ -45,7 +45,7 @@ pub trait Crypto: Send + Sync {
     fn verify_connection(&self, doc: &ConnectionDocument, sig: &str, key: &PublicKey) -> Result<(), CryptoError>;
     /// An agent's certificate, read under formats section 3.1 and checked to be issued by `delegation_key`.
     fn check_agent_certificate(&self, line: &str, delegation_key: &PublicKey) -> Result<Agent, CryptoError>;
-    /// A certificate of an approval key, checked against the site CA's key by `p_act::sign::check_approval_certificate`
+    /// A certificate of an approval key, checked against the approvals CA's key by `p_act::sign::check_approval_certificate`
     /// (shape, name, no critical option, signature and issuer); validity is the caller's to judge.
     fn check_approval_certificate(
         &self,
@@ -53,7 +53,7 @@ pub trait Crypto: Send + Sync {
         site_ca: &PublicKey,
     ) -> Result<sign::ApprovalCertificate, CryptoError>;
     /// The broker's own certificate, as it is presented in every signature: it must be for the name `broker`, issued by
-    /// the site CA, valid at `now`, with no critical option and no extension, and certify the key the broker holds.
+    /// the approvals CA, valid at `now`, with no critical option and no extension, and certify the key the broker holds.
     fn check_broker_certificate(
         &self,
         site_ca: &PublicKey,
@@ -136,7 +136,7 @@ impl Crypto for SshCrypto {
         if !path.exists() {
             return Err(BrokerCertificateFailure::Missing);
         }
-        // The certificate is read from its file and verified by p-act, for the name `broker`, issued by the site CA, with
+        // The certificate is read from its file and verified by p-act, for the name `broker`, issued by the approvals CA, with
         // no critical option and no extension; the time is judged here, so that "not yet" and "ended" are told apart.
         let bytes = p_act::settings::read_checked(&path, 16 * 1024).map_err(|e| refused(&e))?;
         let text = String::from_utf8(bytes).map_err(|_| BrokerCertificateFailure::Refused("not UTF-8".to_owned()))?;

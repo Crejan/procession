@@ -237,7 +237,7 @@ pub type Clock = Box<dyn Fn() -> Timestamp + Send + Sync>;
 enum Verifier {
     /// Stage 1: one person's two approval keys, listed directly. No clearance.
     Local { person: String, confirmed: PublicKey, automatic: PublicKey },
-    /// Stage 2: the site CA's key stands behind the approval key (certified for `<person>:confirmed` or `:automatic`, the
+    /// Stage 2: the approvals CA's key stands behind the approval key (certified for `<person>:confirmed` or `:automatic`, the
     /// person the call's certificate names) and behind the broker's clearance.
     #[cfg_attr(not(feature = "service-broker"), allow(dead_code))]
     Site(PublicKey),
@@ -662,7 +662,7 @@ impl<A: Actions> Service<A> {
                 verify_approval(request, approval, trust).map_err(refused)
             }
             Verifier::Site(site_ca) => {
-                // The key is the site CA's for `<person>:confirmed` or `:automatic`, the person the call's certificate names.
+                // The key is the approvals CA's for `<person>:confirmed` or `:automatic`, the person the call's certificate names.
                 let kind = verify_approval(request, approval, ApprovalTrust::SiteCa(site_ca)).map_err(refused)?;
                 // And the broker's clearance over exactly this request and this approval, fresh.
                 let Some(cleared) = &approved.clearance else {

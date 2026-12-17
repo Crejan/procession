@@ -1,7 +1,7 @@
 //! The certificates of persons' approval keys that the broker carries to pledge: **a separate input** beside the
 //! site file, a directory of `*-cert.pub` files (OpenSSH's own naming) written by the site's signing step.
 //!
-//! The broker never makes or changes one. Each is checked when it is loaded, with `p-act`'s verifier against the site
+//! The broker never makes or changes one. Each is checked when it is loaded, with `p-act`'s verifier against the approvals
 //! CA's key (shape, name `<person>:confirmed` or `<person>:automatic`, no critical option, signature and issuer), for
 //! validity now, and against the site file: the person must be there and the certified key must be the one the site
 //! file lists for that person and purpose. A certificate that fails any of it is **not carried** and is reported
@@ -272,7 +272,7 @@ pub enum BrokerCertificateFailure {
     Missing,
     NotYetValid,
     Expired,
-    /// Anything else: not the name `broker`, not issued by the site CA, a critical option, an extension, not for the
+    /// Anything else: not the name `broker`, not issued by the approvals CA, a critical option, an extension, not for the
     /// key the broker holds, not readable. The text is for standard error.
     Refused(String),
 }

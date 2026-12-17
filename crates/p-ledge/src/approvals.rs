@@ -526,7 +526,7 @@ fn refuse(reason: PledgeReason) -> Ending {
     Ending::Refused(reason)
 }
 
-/// The blob an approval of `role` carries as its key: the certificate the site CA made for it when a broker
+/// The blob an approval of `role` carries as its key: the certificate the approvals CA made for it when a broker
 /// is configured (a service holds one CA line and nothing else), else the plain key (stage 1: the service
 /// lists the person's two keys). `Err` if a broker is configured and no certificate is held yet: not signed.
 fn approval_key_blob(shared: &Shared, key: &KeyInfo, role: &str) -> Result<Vec<u8>, ()> {

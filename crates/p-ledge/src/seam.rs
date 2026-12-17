@@ -17,7 +17,7 @@ use crate::shared::Shared;
 const SIGN_WAIT: Duration = crate::shared::LOGIN_DIALOG;
 
 /// A key of the holder, signing under `signing` (its plain public blob) and standing in the signature as
-/// `shown` (the same blob, or the certificate the site CA made for it). How the holder's call ended, if it
+/// `shown` (the same blob, or the certificate the approvals CA made for it). How the holder's call ended, if it
 /// did not sign, is kept in `ending`.
 struct HolderKey<'a> {
     shared: &'a Shared,

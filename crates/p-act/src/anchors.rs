@@ -1,5 +1,5 @@
 //! The rule for the site's two anchors, **one function for everyone who is given both**: the TLS root (the only anchor for
-//! *reaching* the broker, a PEM certificate) and the site CA's public key (the anchor for *who signed what*, an SSH public key
+//! *reaching* the broker, a PEM certificate) and the approvals CA's public key (the anchor for *who signed what*, an SSH public key
 //! line). They must never stand in for each other, so a configuration that puts the same key material in both is refused.
 //! An SSH public key and an X.509 certificate are different encodings, so they are compared by the key's raw bytes (32 for
 //! Ed25519, the 65-byte uncompressed point for P-256) occurring inside the certificate's DER, which holds its public key as one

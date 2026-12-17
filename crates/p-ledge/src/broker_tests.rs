@@ -1,5 +1,5 @@
 //! The session with the broker, driven line by line with the broker's side played by the tests: real
-//! signatures by `ssh-keygen` (a throwaway site CA, a broker key it certified), real approvals checked
+//! signatures by `ssh-keygen` (a throwaway approvals CA, a broker key it certified), real approvals checked
 //! against the CA. The conversation over real TLS against p-age's own code is `tests/broker_tls.rs`.
 
 use std::collections::VecDeque;
@@ -250,7 +250,7 @@ impl W {
     pub(crate) fn verifies_with_ca(&self, request: &Request, approval: &str) -> ApprovalKind {
         let ca = PublicKey::parse(&self.lab.material.ca_line()).expect("ca");
         verify_approval(request, approval, ApprovalTrust::SiteCa(&ca))
-            .expect("verifies against the site CA's single line")
+            .expect("verifies against the approvals CA's single line")
     }
 }
 
@@ -328,7 +328,7 @@ fn a_standing_counts_only_if_it_verifies_is_for_this_person_and_connection_and_i
         w.feed(&notice).expect("ignored, not an error");
         assert!(w.lab.rig.shared.broker_state.is_blocked(), "{what}");
     }
-    // Not signed by the broker's key (signed by the site CA's own key: a different name): ignored.
+    // Not signed by the broker's key (signed by the approvals CA's own key: a different name): ignored.
     let standing = Standing::compose(&lifted).expect("standing");
     let sig = p_act::sign::sign_broker(
         &p_act::sign::Signer::plain(w.lab.material.dir.path().join("site-ca")),

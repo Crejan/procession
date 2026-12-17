@@ -135,7 +135,7 @@ no secret in it. The shared layer's members and its `broker` block, `url` and
 
 The binary; the service's account `porter-svc`; `/etc/porter.json`; the sudo rule
 of `contrib/porter.sudoers`; the units; the TLS pair from the site's CA; the
-site CA's public key; the used-identifier directory owned by the service; a
+approvals CA's public key; the used-identifier directory owned by the service; a
 port for agents; outbound TLS to the broker. The unit must not set
 `NoNewPrivileges`, which would stop sudo.
 

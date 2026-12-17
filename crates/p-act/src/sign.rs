@@ -133,7 +133,7 @@ pub enum SignError {
     #[error("the agent's certificate has the critical option `{}`", shown(.0, 128))]
     CriticalOption(String),
     #[error(
-        "the certificate has the extension `{}`; certificates the site CA issues carry none (issue them with `-O clear`)",
+        "the certificate has the extension `{}`; certificates the approvals CA issues carry none (issue them with `-O clear`)",
         shown(.0, 128)
     )]
     SiteCertificateExtension(String),
@@ -814,9 +814,9 @@ pub fn verify_request(request: &Request, sig: &str, host_key: &PublicKey) -> Res
 /// What stands behind a person's approvals.
 #[derive(Debug, Clone, Copy)]
 pub enum ApprovalTrust<'a> {
-    /// The site CA's key, which certified `<person>:confirmed` and `<person>:automatic`.
+    /// The approvals CA's key, which certified `<person>:confirmed` and `<person>:automatic`.
     SiteCa(&'a PublicKey),
-    /// The one person's two approval keys, listed directly (stage 1: no site CA). `person` says whose
+    /// The one person's two approval keys, listed directly (stage 1: no approvals CA). `person` says whose
     /// they are: a request whose call is another person's is refused ([`SignError::ApprovalForAnotherPerson`]),
     /// since the keys prove nothing about a person the trust does not name.
     PersonKeys { person: &'a str, confirmed: &'a PublicKey, automatic: &'a PublicKey },
@@ -839,7 +839,7 @@ impl ApprovalKind {
 }
 
 /// An approval is the signature over the request's bytes. `signer` holds the
-/// person's confirmed or automatic approval key, certified by the site CA.
+/// person's confirmed or automatic approval key, certified by the approvals CA.
 pub fn sign_approval(signer: &(impl SshsigSigner + ?Sized), request: &Request) -> Result<String, SignError> {
     signer.sign(Namespace::Approval, request.as_bytes())
 }
@@ -877,7 +877,7 @@ pub fn verify_approval(request: &Request, sig: &str, trust: ApprovalTrust<'_>) -
     };
     let attempt = |kind: ApprovalKind| {
         signed(kind)?;
-        // Signed by a key certified by the site CA: its certificate has no option or extension.
+        // Signed by a key certified by the approvals CA: its certificate has no option or extension.
         if matches!(trust, ApprovalTrust::SiteCa(_)) {
             site_certificate_in(sig)?;
         }
@@ -893,12 +893,12 @@ pub fn verify_approval(request: &Request, sig: &str, trust: ApprovalTrust<'_>) -
     }
 }
 
-/// Sign a clearance with the broker's key, certified by the site CA as `broker`.
+/// Sign a clearance with the broker's key, certified by the approvals CA as `broker`.
 pub fn sign_clearance(signer: &(impl SshsigSigner + ?Sized), clearance: &Clearance) -> Result<String, SignError> {
     signer.sign(Namespace::Clearance, clearance.as_bytes())
 }
 
-/// Verify a clearance against the site CA, under the name `broker`, and that it names exactly `approval`, the armoured
+/// Verify a clearance against the approvals CA, under the name `broker`, and that it names exactly `approval`, the armoured
 /// signature the service holds ([`Clearance::names_approval`]): a clearance says what it cleared, one approval by one
 /// key, and another is [`SignError::ClearanceNamesAnotherApproval`]. Whether it is fresh, and whether it covers the
 /// request at hand ([`Clearance::covers`]), is the caller's to check.
@@ -999,13 +999,13 @@ pub fn verify_service_entry(
 }
 
 /// Sign what the broker says in its own name (the standing) with the broker's key, certified by the
-/// site CA as `broker`: `broker-v1@procession`.
+/// approvals CA as `broker`: `broker-v1@procession`.
 pub fn sign_broker(signer: &(impl SshsigSigner + ?Sized), document: &[u8]) -> Result<String, SignError> {
     signer.sign(Namespace::Broker, document)
 }
 
 /// Verify what the broker says in its own name, as pledge does: `broker-v1@procession`, under the name
-/// `broker`, against the site CA's key. A person's key, certified for a person, does not verify here.
+/// `broker`, against the approvals CA's key. A person's key, certified for a person, does not verify here.
 pub fn verify_broker(site_ca: &PublicKey, sig: &str, document: &[u8]) -> Result<(), SignError> {
     let allowed = ca_line("broker", &[Namespace::Broker], site_ca);
     verify(Namespace::Broker, &allowed, "broker", sig, document)?;
@@ -1065,7 +1065,7 @@ pub fn verify_agent_certificate(line: &str, delegation_key: &PublicKey) -> Resul
 }
 
 // ---------------------------------------------------------------------------
-// An approval key's certificate, against the site CA
+// An approval key's certificate, against the approvals CA
 // ---------------------------------------------------------------------------
 
 /// What a verified certificate of an approval key says.
@@ -1104,13 +1104,13 @@ fn cut(s: &str) -> String {
 }
 
 /// A certificate of an approval key, as the issuer made it (the line of a `-cert.pub` file), checked against the
-/// site CA's key `site_ca` at the time `now`, for pledge loading certificates from a standing or from disk and for
+/// approvals CA's key `site_ca` at the time `now`, for pledge loading certificates from a standing or from disk and for
 /// the broker's separate input. It is accepted only if **all** of this holds:
 ///
 /// - it is one certificate line, of an Ed25519 or ECDSA P-256 key, issued by an Ed25519 or P-256 key;
 /// - it is a user certificate with **one** principal, `<person>:confirmed` or `<person>:automatic`, `<person>` being a
 ///   person's name, and **no critical option**;
-/// - **its signature is good and is the site CA's, and no other key's**: `ssh-keygen -L` verifies the certificate's
+/// - **its signature is good and is the approvals CA's, and no other key's**: `ssh-keygen -L` verifies the certificate's
 ///   signature and the issuer it prints is compared with `site_ca` ([`certificate_issuer`]);
 /// - `now` is not before its start and before its end (the caller gives the time; ends are exclusive, as `ssh-keygen`
 ///   treats them).
@@ -1141,7 +1141,7 @@ pub fn verify_approval_certificate_for(
     if cert.person == person && cert.kind == kind { Ok(cert) } else { Err(SignError::NotTheExpectedName) }
 }
 
-/// A certificate the site CA issues (an approval key's, the broker's) carries **no critical option and no extension**
+/// A certificate the approvals CA issues (an approval key's, the broker's) carries **no critical option and no extension**
 /// (`approval-formats.md` section 3.2): what is not specified must not be there, since some other consumer of OpenSSH
 /// certificates might honour it.
 fn no_option_or_extension(cert: &Certificate) -> Result<(), SignError> {
@@ -1159,7 +1159,7 @@ fn site_certificate_in(sig: &str) -> Result<(), SignError> {
     no_option_or_extension(&signature_certificate(sig)?)
 }
 
-/// What every certificate the site CA issues has: one certificate line whose blob ends with its signature, a user
+/// What every certificate the approvals CA issues has: one certificate line whose blob ends with its signature, a user
 /// certificate, no critical option, no extension, exactly one principal. Returns it and that principal.
 fn site_certificate_shape(line: &str) -> Result<(Certificate, String), SignError> {
     let cert = certificate_from_blob(&certificate_line_blob(line)?)?;
@@ -1219,7 +1219,7 @@ pub(crate) fn valid_between(after: u64, before: u64, now: crate::time::Timestamp
     }
 }
 
-/// The broker's own certificate, as the site CA issued it (the line of a `-cert.pub` file), at the time `now`: a user
+/// The broker's own certificate, as the approvals CA issued it (the line of a `-cert.pub` file), at the time `now`: a user
 /// certificate with exactly one principal, `broker`, issued by `site_ca` and no other, valid at `now`, with **no
 /// critical option, no extension** and nothing after its signature (formats section 3.2). The same rules as
 /// [`verify_approval_certificate`], for the one name that one refuses.

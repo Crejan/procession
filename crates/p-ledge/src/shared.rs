@@ -297,7 +297,7 @@ impl Shared {
     }
 
     /// Judges again the certificates kept from before: with a broker configured, each must still verify
-    /// against the site CA for its own key; without one, none is kept.
+    /// against the approvals CA for its own key; without one, none is kept.
     ///
     /// # Errors
     ///

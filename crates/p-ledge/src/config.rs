@@ -51,7 +51,7 @@ pub struct BrokerEntry {
     pub server_name: Option<String>,
     /// The site's TLS root, a PEM certificate: the only anchor for *reaching* the broker.
     pub tls_root: String,
-    /// The site CA's public key line: the anchor for *who signed what* (the broker's signature on the
+    /// The approvals CA's public key line: the anchor for *who signed what* (the broker's signature on the
     /// standing, the certificates of the person's keys).
     pub site_ca: String,
     /// The site's own SSH CA's public key line, the anchor for its hosts' keys: without it no service's entry is used.
@@ -82,7 +82,7 @@ impl BrokerEntry {
             return Err("broker.server_name is not a name".into());
         }
         // The two anchors, one rule for everyone given both (`p_act::broker_tls::anchors_distinct`): the TLS root is a PEM
-        // certificate, the site CA an Ed25519 or ECDSA P-256 key line, and never the same key material.
+        // certificate, the approvals CA an Ed25519 or ECDSA P-256 key line, and never the same key material.
         p_act::broker_tls::anchors_distinct(&self.tls_root, &self.site_ca).map_err(|e| format!("broker.{e}"))?;
         // The third anchor, by the same rule, and not the approvals CA either.
         if let Some(ssh_ca) = &self.ssh_ca {
@@ -416,8 +416,8 @@ mod tests {
                 "a root that holds no certificate",
                 broker("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", other),
             ),
-            ("a site CA that is not a key", broker(root, "nonsense")),
-            ("an RSA site CA", broker(root, "ssh-rsa AAAAB3NzaC1yc2E")),
+            ("an approvals CA that is not a key", broker(root, "nonsense")),
+            ("an RSA approvals CA", broker(root, "ssh-rsa AAAAB3NzaC1yc2E")),
             (
                 "an address without a port",
                 r#"{"broker":{"address":"broker.example","tls_root":"x","site_ca":"y"}}"#.to_owned(),

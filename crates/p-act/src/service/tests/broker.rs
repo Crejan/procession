@@ -3,7 +3,7 @@
 //! a cut connection, a `pong` and nothing else, a wrong, stale or misdirected clearance, a code nobody knows.
 //!
 //! Everything here runs in the sandbox: TLS over Unix sockets under `/tmp/claude` (or the system's temporary directory),
-//! `ssh-keygen` for the site CA, the approval keys and the broker's key. The one thing that cannot: the TCP path (name
+//! `ssh-keygen` for the approvals CA, the approval keys and the broker's key. The one thing that cannot: the TCP path (name
 //! resolution, `connect_timeout`, a real listener), which is the last test, **skipped unless a port can be bound**, and
 //! failing instead under `PACT_REQUIRE_TCP=1`. The real broker, `p-age`, is exercised in `p-age`'s tests.
 

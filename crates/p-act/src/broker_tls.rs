@@ -2,7 +2,7 @@
 //! needs to speak the exchange's lines over TLS 1.3 (`approval-connections.md` section 4, "Connection").
 //!
 //! - [`client_config`]: TLS 1.3 only, the `ring` provider, **the site's TLS root and nothing else** as the anchor (no
-//!   operating-system roots), no client certificate. The site CA's key, which says who signed what, is another anchor for
+//!   operating-system roots), no client certificate. The approvals CA's key, which says who signed what, is another anchor for
 //!   another purpose and never appears here.
 //! - [`Wire`]: what a connection is made of: a TCP stream, a Unix stream (tests), with the two timeouts.
 //! - [`TlsLines`]: the handshake, then lines out and lines in, a read that waits at most a stated time.

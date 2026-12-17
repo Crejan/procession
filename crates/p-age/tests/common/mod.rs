@@ -262,7 +262,7 @@ impl World {
         let jan_confirmed = keys.certified("jan-confirmed", &site_ca, "jan:confirmed", VALID, &[]);
         let validity = span(clock.unix(), -300, 8 * 3600);
         let agent = keys.certified("agent", &jan_delegation, "jan", &validity, &["extension:groups@procession=ops"]);
-        // every approval key is certified by the site CA, issued as the signing step does (`-O clear`)
+        // every approval key is certified by the approvals CA, issued as the signing step does (`-O clear`)
         let jan_automatic = keys.certified("jan-automatic", &site_ca, "jan:automatic", VALID, &[]);
         let eva_confirmed = keys.certified("eva-confirmed", &site_ca, "eva:confirmed", VALID, &[]);
         let eva_automatic = keys.certified("eva-automatic", &site_ca, "eva:automatic", VALID, &[]);

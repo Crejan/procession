@@ -56,7 +56,7 @@ fn a_configuration_builds_a_broker_with_defaults_for_what_is_left_out() {
     // the first start is explicit: without a register the broker is not built
     assert!(matches!(config.build(), Err(ConfigError::State(_))));
     p_age::core::Core::init_state(&dir.path().join("register.json")).unwrap();
-    // the site CA key is read (with the settings rule); the broker has no certificate here, and says so, but is built
+    // the approvals CA key is read (with the settings rule); the broker has no certificate here, and says so, but is built
     write(dir.path(), "site-ca.pub", KEY);
     let broker = config.build().unwrap();
     assert_eq!(broker.held_count(), 0);

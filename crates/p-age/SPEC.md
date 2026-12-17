@@ -38,7 +38,7 @@ group the person is in. Not built: the other half of check 4 (a group of the ser
 - **Release an action.** A service acts only on an approval signed by the
   person's machine. The broker has no key a service would accept in its
   place.
-- **Say who a person is.** Persons' keys are certified by the site CA, whose
+- **Say who a person is.** Persons' keys are certified by the approvals CA, whose
   key is not here.
 - **Put a foreign request in front of a person.** pledge checks itself that
   a request is from one of its own agents.
@@ -56,10 +56,10 @@ administrator's blocks, refuse everything, and see who asks for what.
 
 ## What it does
 
-**It proves who it is.** Its key is certified by the site CA under the name
+**It proves who it is.** Its key is certified by the approvals CA under the name
 `broker`, which no person can have. It signs every clearance with it, and
 everything it tells a pledge in its own name. Its TLS certificate is one that
-the pledge and the services can verify, from the site's TLS root (the site CA's
+the pledge and the services can verify, from the site's TLS root (the approvals CA's
 key is the anchor for signatures only, never for TLS). A pledge or a service
 that cannot verify both treats it as absent.
 
@@ -261,10 +261,10 @@ seconds of connecting, a pledge answers the challenge within 10 seconds.
 **The broker's own certificate** is not in that directory and has no member in
 the configuration: its path is derived, `<broker_key>-cert.pub` beside the key
 (`ssh-keygen` finds the key by the certificate's name), and `page status` names
-it. `site_ca` (the path to the site CA's public key) is required: there is no
+it. `site_ca` (the path to the approvals CA's public key) is required: there is no
 mode, test support included, in which the broker does not check its own
 certificate. It is checked at start and once a minute: its one principal is
-`broker`, issued by the site CA, valid now, no critical option, no extension, and
+`broker`, issued by the approvals CA, valid now, no critical option, no extension, and
 it certifies the key the broker holds (the broker reads `<broker_key>-cert.pub`,
 checks it with `p_act::sign::check_broker_certificate` and compares its key with
 `<broker_key>.pub`; the time it judges itself, so that "not yet valid" and
@@ -313,7 +313,7 @@ broker's certificate valid it shows the days left.
 **Certificates.** The certificates of persons' approval keys that the broker
 carries to pledge are a separate input, not part of the site file (which has no
 `certificates` member). The configuration has two members, given together or
-not at all: `site_ca`, the path to the site CA's public key (one line, read
+not at all: `site_ca`, the path to the approvals CA's public key (one line, read
 with the settings rule), and `certificates`, a directory. The broker reads the
 files named `*-cert.pub` in it (OpenSSH's own convention; the writer's is
 `<login>-<purpose>-cert.pub`) and nothing else there: a plain `*.pub` beside
@@ -323,7 +323,7 @@ certificate, never from the file's name. The directory and each file follow
 group or others; a file that is a link is not a regular file); a directory that
 fails it is refused whole and nothing is carried. Each certificate is checked
 when it is loaded with `p_act::sign::check_approval_certificate` against the
-site CA (one line, a user certificate with the one principal
+approvals CA (one line, a user certificate with the one principal
 `<person>:confirmed` or `:automatic`, no critical option, signature and issuer),
 for validity now, and against the site file: the person must be in it with keys,
 and the certified key must be the one the site file lists for that person and
@@ -693,7 +693,7 @@ view:
 
 **Certificates are not part of this view.** The certificates the broker carries
 to a pledge are products of the converge's signing step: a separate input
-beside the view, with its own check (signed by the site CA; the name; the
+beside the view, with its own check (signed by the approvals CA; the name; the
 validity), as above under "What it does".
 
 ## Open, each with a proposal

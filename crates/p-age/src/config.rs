@@ -37,7 +37,7 @@ pub enum ConfigError {
     DirectoryMaxAge,
     #[error("`client_release`: {0}")]
     ClientRelease(p_act::ParseError),
-    #[error("the site CA key {path}: {}", crate::util::shown(why))]
+    #[error("the approvals CA key {path}: {}", crate::util::shown(why))]
     SiteCa { path: String, why: String },
     #[error("cannot open the log {path}: {source}")]
     Log { path: String, source: std::io::Error },
@@ -86,14 +86,14 @@ pub struct Config {
     /// The TLS certificate chain and key (PEM), from the site's TLS root.
     pub tls_cert: PathBuf,
     pub tls_key: PathBuf,
-    /// The broker's private key; its certificate (`broker`, from the site CA) is `<key>-cert.pub` beside it.
+    /// The broker's private key; its certificate (`broker`, from the approvals CA) is `<key>-cert.pub` beside it.
     pub broker_key: PathBuf,
     /// Where the register is kept across restarts.
     pub state_dir: PathBuf,
     /// The log: a JSON line per request, appended to this file; or, with the value [`LOG_TO_STDERR`], written to
     /// standard error (a file of that name is written `./stderr`).
     pub log: PathBuf,
-    /// The site CA's public key, one `.pub` line: what the broker's own certificate (`<broker_key>-cert.pub`, beside the
+    /// The approvals CA's public key, one `.pub` line: what the broker's own certificate (`<broker_key>-cert.pub`, beside the
     /// key: there is no member for it) and the approval-key certificates are checked against. Required: there is no mode
     /// in which the broker does not check its own certificate.
     pub site_ca: PathBuf,

@@ -1,4 +1,4 @@
-//! The broker's own certificate: checked at start and once a minute for the name `broker`, the site CA, validity, no
+//! The broker's own certificate: checked at start and once a minute for the name `broker`, the approvals CA, validity, no
 //! critical option and no extension, and for the key the broker holds. A broker without a valid one issues no
 //! clearance and no standing, and `page status` says so (exit 7).
 
@@ -64,7 +64,7 @@ async fn each_way_a_certificate_can_be_wrong_is_a_broker_without_a_certificate_a
         ("a person's purpose name", w.site_ca.clone(), "broker:confirmed", VALID, vec![], "refused"),
         ("a critical option", w.site_ca.clone(), "broker", VALID, vec!["force-command=ls"], "refused"),
         ("an extension", w.site_ca.clone(), "broker", VALID, vec!["extension:permit-pty"], "refused"),
-        ("not the site CA", rogue, "broker", VALID, vec![], "refused"),
+        ("not the approvals CA", rogue, "broker", VALID, vec![], "refused"),
     ];
     for (what, ca, principals, validity, options, code) in cases {
         reissue(&w, &ca, principals, validity, &options);

@@ -1,5 +1,5 @@
 //! The certificates the broker carries to pledge: a separate input (a directory of `*-cert.pub` files, checked
-//! against the site CA), with real keys and a real `ssh-keygen`.
+//! against the approvals CA), with real keys and a real `ssh-keygen`.
 
 mod common;
 
@@ -267,7 +267,7 @@ fn the_configuration_names_the_site_ca_and_may_name_the_directory() {
         std::fs::write(&path, t).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     };
-    // the site CA key is required (the broker's own certificate is checked against it)
+    // the approvals CA key is required (the broker's own certificate is checked against it)
     write(text(""));
     assert!(matches!(Config::read(&path), Err(ConfigError::Settings(_))));
     write(text(&format!(r#","site_ca":"{dir}/site-ca.pub""#)));
@@ -287,7 +287,7 @@ fn the_configuration_names_the_site_ca_and_may_name_the_directory() {
     assert_eq!(s.certificates.unwrap().carried, 4);
     assert!(s.broker_certificate.valid);
     assert_eq!(s.broker_certificate.path, format!("{dir}/broker-cert.pub"));
-    // a site CA key that others can write is refused, like a settings file
+    // an approvals CA key that others can write is refused, like a settings file
     std::fs::set_permissions(w.keys.path("site-ca.pub"), std::fs::Permissions::from_mode(0o666)).unwrap();
     assert!(matches!(config.build(), Err(ConfigError::SiteCa { .. })));
 }

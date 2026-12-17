@@ -317,7 +317,7 @@ fn a_request_is_refused_for_another_service_host_key_bytes_namespace_and_expiry(
 }
 
 // ---------------------------------------------------------------------------
-// The approval and the clearance, under a site CA
+// The approval and the clearance, under an approvals CA
 // ---------------------------------------------------------------------------
 
 struct Site {
@@ -512,7 +512,7 @@ fn person_keys_say_whose_they_are_and_refuse_another_persons_request() {
             "{bad:?}"
         );
     }
-    // The site CA's trust names no person: the person is the call's and the certificate's name must agree, as before.
+    // The approvals CA's trust names no person: the person is the call's and the certificate's name must agree, as before.
     let site = site();
     let ca = site.keys.public(&site.ca);
     let bob = site.keys.certified("bob-confirmed", &site.ca, "bob:confirmed", VALID);
@@ -968,7 +968,7 @@ fn signatures_travel_as_base64_of_their_armour() {
 }
 
 // ---------------------------------------------------------------------------
-// The site CA's two lines (formats section 7)
+// The approvals CA's two lines (formats section 7)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1759,7 +1759,7 @@ fn a_delegation_message_carries_a_certificate_read_with_the_rules_of_section_3_1
 }
 
 // ---------------------------------------------------------------------------
-// An approval key's certificate, against the site CA
+// An approval key's certificate, against the approvals CA
 // ---------------------------------------------------------------------------
 
 fn at(s: &str) -> Timestamp {

@@ -96,7 +96,7 @@ impl Material {
     pub(crate) fn signer(&self, name: &str) -> Signer {
         Signer::certified(self.dir.path().join(name)).expect("certified")
     }
-    /// The site CA's public key line.
+    /// The approvals CA's public key line.
     pub(crate) fn ca_line(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("site-ca.pub")).expect("site-ca.pub").trim().to_owned()
     }
@@ -131,7 +131,7 @@ impl Lab {
         Self::build_with(move |_| extra, delegation_type)
     }
 
-    /// Stage 2: a `broker` member in the configuration, with a throwaway TLS root and the site CA of the material.
+    /// Stage 2: a `broker` member in the configuration, with a throwaway TLS root and the approvals CA of the material.
     pub(crate) fn stage2() -> Self {
         Self::build_with(
             |m| {

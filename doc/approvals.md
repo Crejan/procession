@@ -4,21 +4,22 @@
 
 How a service learns that a person agrees to an action their agent asked for.
 This document is about the whole system: several programs on several
-machines. Five of them are programs of this workspace's crates:
+machines. Six of them are programs of this workspace's crates:
 
 | Program | Crate | Part |
 |---|---|---|
 | `pledge` | [`p-ledge`](../crates/p-ledge/SPEC.md) | the person's end |
 | `page` | [`p-age`](../crates/p-age/SPEC.md) | the broker |
 | `pact` | [`p-act`](../crates/p-act/doc/pact.md) | the agent's end: signs each call |
-| `probe` | [`p-robe`](../crates/p-robe/SPEC.md) | the first service |
-| `player` | [`p-layer`](../crates/p-layer/SPEC.md) | the second service |
+| `probe` | [`p-robe`](../crates/p-robe/SPEC.md) | a service: a host's diagnostics |
+| `player` | [`p-layer`](../crates/p-layer/SPEC.md) | a service: places and tunes a host's processes |
+| `porter` | [`p-orter`](../crates/p-orter/SPEC.md) | a service: compiled catalogues of rated commands |
 
 Status: built in part. Stages 1 and 2 of section 8 are built, with the
 persons' keys in files. Not built: of stage 2, keys in the Secure Enclave, the
 presence check in hardware and the sandbox of R2; of stage 3, R10 at the
 broker, the job that reads group memberships, and renewals of the certificates
-the site CA issues; stage 4. What each program does today is in its own
+the approvals CA issues; stage 4. What each program does today is in its own
 specification.
 
 This document fixes who does what and why. The formats are in
@@ -46,8 +47,8 @@ word stands for that instead.
 | pledge | the program on the person's machine that holds their keys, asks them and signs. "The person's machine" is the machine it runs on |
 | broker | the one central program of a site (`page`): it checks that a request may be put to a person, carries it there and back, registers delegations |
 | site project | the fundament site repository: the source of truth for persons, groups, hosts and rules. On a site with a directory, who is in which group is the directory's |
-| site CA | the key that certifies persons' keys and the broker's |
-| issuer | whoever holds the site CA's key and signs with it. Never the broker |
+| approvals CA | the key that certifies persons' keys and the broker's |
+| issuer | whoever holds the approvals CA's key and signs with it. Never the broker |
 
 **What is said and signed**
 
@@ -330,9 +331,9 @@ request in front of a person that is not from that person's agent.
 | A request says something else than the call | G1 | R6 | Nothing known; the service is trusted anyway |
 | The sandbox leaks: the agent gets its person's account | G1 | Nothing in this design (trusted, above) | Everything the person can do on that host. R1 does not apply any more |
 | A person approves the wrong thing, or asks for more than they may | G3 | R10 at the broker. R9: the dialog shows the request as it is | An entitled person approving a wrong but permitted action. A second person's approval is later |
-| A stranger sends calls, requests or approvals | G4, G6 | An approval verifies only with a key the site CA certified for that person. R8 keeps requests away. A request verifies only with a service key that a known host certified. The broker is recognised by its certificate | Nothing known |
+| A stranger sends calls, requests or approvals | G4, G6 | An approval verifies only with a key the approvals CA certified for that person. R8 keeps requests away. A request verifies only with a service key that a known host certified. The broker is recognised by its certificate | Nothing known |
 | A person's machine is stolen | G4 | A confirmed approval and a new delegation need a presence check. An administrator blocks its keys at the broker; no clearance, no action | Until it is blocked: automatic approvals for agents already running. On a Mac the automatic key is usable after the first unlock since boot, so a locked screen does not stop them; what bounds them is the delegation's end and the administrator's block. |
-| A person signs as another | G5 | Each key is certified for one person by the site CA; a service checks that the approval is by the person the request names; an administrator, not the person, enters keys | An administrator entering a wrong key (trusted) |
+| A person signs as another | G5 | Each key is certified for one person by the approvals CA; a service checks that the approval is by the person the request names; an administrator, not the person, enters keys | An administrator entering a wrong key (trusted) |
 | Someone floods a person with dialogs | G6 | R8, checked by pledge itself; limits and muting (section 7), enforced by pledge; one dialog at a time | A person's own agent, up to those limits |
 | The broker is taken over | G3 | R1, R6, R8 are checked by pledge and by services without it | R10 is gone: a person can have carried out what the site would not let them. Withdrawals by an administrator and blocks are gone. It can refuse everything, and sees who asks for what |
 | The broker is taken over and a person's machine is stolen | G4 | The presence check for confirmed approvals | Automatic approvals, until that person's certificates run out |
@@ -372,12 +373,12 @@ comparison in person shows it
 The keys an SSH client logs in with are separate again (p-ledge's
 specification).
 
-**Certificates for persons.** The site CA certifies the two approval keys
+**Certificates for persons.** The approvals CA certifies the two approval keys
 for their person and use (`<person>:confirmed`, `<person>:automatic`). A
-service holds one line, the site CA's key, and tells a confirmed approval
+service holds one line, the approvals CA's key, and tells a confirmed approval
 from an automatic one by the name it verifies against. A certificate is
 valid for 90 days and renewed at a converge while the person is enabled in
-the site project (section 7). The site CA's key is the issuer's (section 6), never at
+the site project (section 7). The approvals CA's key is the issuer's (section 6), never at
 the broker: a broker that could certify keys could approve as anyone.
 
 **A service has a key of its own, certified by its host.** The host's SSH
@@ -391,14 +392,14 @@ site's provisioning, as root), and is renewed on the host by a root timer,
 without a converge (section 7). A host that
 is taken over has lost its services anyway, so this adds no new trust.
 
-**The broker has a certificate too.** The site CA certifies the broker's key
+**The broker has a certificate too.** The approvals CA certifies the broker's key
 under the name `broker`, which no person can have. With that key the broker
 signs its clearances and everything it sends to a pledge (blocks,
 withdrawals, renewed certificates, group names), and pledge and services
 accept nothing as the broker's that it does not verify. The connections to
 the broker are TLS with a certificate from the site's own certificate
 authority; every site has one (section 10). A service and a pledge
-therefore hold two things, each for one purpose. The site CA's key is the
+therefore hold two things, each for one purpose. The approvals CA's key is the
 anchor for who signed what; nothing that matters rests on anything else.
 The TLS root says only that a connection reaches the broker or a service: it protects against delay, loss and listening, not against
 forgery.
@@ -436,7 +437,7 @@ skipped.
 | the approval is over exactly this request, by the person the call's delegation names | yes | | |
 | the approval's key fits the rating (R4) | yes | | |
 | at the moment of acting: the deadline has not passed, and nothing was carried out for this call's identifier before | yes | | |
-| the clearance is over exactly this request, fresh, and by the key the site CA certified as `broker` | yes | | |
+| the clearance is over exactly this request, fresh, and by the key the approvals CA certified as `broker` | yes | | |
 | what arrives over the connection as the broker's is signed by that key | | | yes |
 
 **Withdrawing.** A person withdraws in pledge, which stops signing for that
@@ -472,7 +473,7 @@ certified key verifies against a single CA line; the same signature is
 refused for another person's name, another namespace, changed data, an
 expired certificate and a revoked key; two certified keys of one person are
 told apart by name; a person's key can issue a certificate for an agent's
-key, and that does not verify through the site CA. A host key certifying a
+key, and that does not verify through the approvals CA. A host key certifying a
 service's key is that last mechanism again, with the host key in the place
 of the person's. **Not checked:** any of it with keys in a Secure Enclave;
 an SSH host key in the issuing role (it is an ordinary key, so expected to
@@ -484,10 +485,10 @@ work).
 |---|---|---|
 | the person's machine | pledge | the person's keys, in hardware; the ceilings of their delegations; the calls it has signed for; the record |
 | the sandbox | the agent | its key and certificate |
-| a host | a service | its own key, with the certificate the host key issued for it; the site CA's public key |
-| the broker's host | the broker (`page`); a job that reads group memberships where the site keeps them and writes them in the form `page load` takes | its key, with the certificate the site CA issued for it; its TLS certificate; requests waiting for a person, until their deadlines; persons and their keys, hosts with their keys, and which groups may use which service on which host, from the site project; who is in which group, from the site project or the directory; for each of these where it came from and when; the register of delegations |
+| a host | a service | its own key, with the certificate the host key issued for it; the approvals CA's public key |
+| the broker's host | the broker (`page`); a job that reads group memberships where the site keeps them and writes them in the form `page load` takes | its key, with the certificate the approvals CA issued for it; its TLS certificate; requests waiting for a person, until their deadlines; persons and their keys, hosts with their keys, and which groups may use which service on which host, from the site project; who is in which group, from the site project or the directory; for each of these where it came from and when; the register of delegations |
 | the site's provisioning | the site project, the roll-out | |
-| the issuer: the operator, at a converge (section 10). Never the broker's host, and no host that is always on | the site CA; the site's SSH CA | the site CA's key; the site's SSH CA key |
+| the issuer: the operator, at a converge (section 10). Never the broker's host, and no host that is always on | the approvals CA; the site's SSH CA | the approvals CA's key; the site's SSH CA key |
 
 ```
  person's machine                         broker's host
@@ -565,7 +566,7 @@ certificates for every enabled person's approval keys that have fewer than
 | a delegation's validity | 8 hours by default, 24 at most | pledge when issuing; broker and pledge when checking |
 | a call's deadline | the agent's choice; 2 minutes ahead is a sensible default, more than 10 is refused | service, pledge |
 | a clearance | issued when the approval comes back; good for 60 seconds | service |
-| a person's certificate, and the broker's | valid 90 days; renewed at any converge once fewer than 60 remain; an alert when one nears its end | the issuer, with the site CA's key |
+| a person's certificate, and the broker's | valid 90 days; renewed at any converge once fewer than 60 remain; an alert when one nears its end | the issuer, with the approvals CA's key |
 | a service's certificate | valid 30 days, renewed once 20 have passed. Provisioning installs the service and runs `probe setup` once as root, which reads the host key and certifies the service's key; a root timer on the host runs the same command again, with no arguments from outside. Nothing off the host is needed and it does not wait for a converge (a converge may renew too; nothing relies on it). The service's account never reads the host key. `sys kit` reports the days left; fewer than 5 is a warning | the host key, on the host |
 | requests the broker keeps for a pledge that is not connected | until each one's deadline; per agent as many as the setting below, further ones are refused | broker |
 | how long used identifiers are remembered | until the call's deadline; kept on disk across restarts | service, pledge |
@@ -584,7 +585,7 @@ Each stage is usable by itself and is the test of the one before.
 
 1. **One Linux machine, keys in files.** pledge in its development form
    (p-ledge, order of work, step 2), `probe` with the verbs p-rover has, an
-   agent in a sandbox on the same machine. No broker, no site CA: the
+   agent in a sandbox on the same machine. No broker, no approvals CA: the
    service's allowed-signers file lists the one person's two approval keys
    directly, and there is no R10 because the machine has one person. This
    proves calls, requests, approvals, ratings, deadlines and the record.
@@ -593,7 +594,7 @@ Each stage is usable by itself and is the test of the one before.
    checks, dialogs. The broker (`page`) between the Mac and a Linux host,
    with its register and with hosts and persons from a file. The signer
    runs apart from the model (R2).
-3. **A site.** The site CA and certificates, the roll-out from the site
+3. **A site.** The approvals CA and certificates, the roll-out from the site
    project to broker, hosts and pledge, R10 from the site's model, renewal,
    blocking.
 4. **The command (U6)**, and verbs beyond p-rover's.
@@ -656,19 +657,19 @@ specifications:
 - There is one broker per site. It learns of hosts and their keys with the
   roll-out, like everything else. Its clearance says "passed" and nothing
   more.
-- The issuer is the operator at a converge: the site CA's key is used there
+- The issuer is the operator at a converge: the approvals CA's key is used there
   and nowhere else, and no host that is always on holds it. No host that is
   always on holds the site's SSH CA key either, and never the broker's host:
   that key is the issuer's, used at a converge and nowhere else
   ([host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)). Certificates
-  the site CA issues are valid 90 days and renewed at any converge once
+  the approvals CA issues are valid 90 days and renewed at any converge once
   fewer than 60 remain, with an alert when one nears its end. Nothing
   scheduled depends on a converge: the broker's data from the site project
   arrives when the broker's host is converged, and stopping someone at once
   is `page block` (for a leaver: block, then a limited converge of the
   broker's host, then the rest). Stages 1 and 2 need no issuer.
 - A service's key is certified by its host's key (section 5), not by the
-  site CA. pledge knows a host's key from the host's SSH host certificate in
+  approvals CA. pledge knows a host's key from the host's SSH host certificate in
   a service's entry, not from a signed list
   ([host-keys-reach-pledge-as-ssh-host-certificates](adr/host-keys-reach-pledge-as-ssh-host-certificates.md)).
 - On a site with a directory, who is in which group comes from the
@@ -723,13 +724,11 @@ specifications:
 
 Open:
 
-- **In fundament's model**, to be agreed there: a home for a person's four
-  keys, which must be four different keys; the broker as a service type; the
-  host key certifying a service's key as part of the roll-out, refused where
-  the host's live key is not the one the site holds. Decided here: which
-  groups may use a service is a required `groups` parameter on the service's
-  binding, and that is its one home (finer rules per action or noun only
-  when one is needed).
+- **Decided here:** which groups may use a service is a required `groups`
+  parameter on the service's binding, and that is its one home (finer rules
+  per action or noun only when one is needed). Fundament's model has the
+  home for a person's four keys, the broker as a service type and the host
+  key certifying a service's key.
 - **How a command (U6) is matched against grants.** "As sudo matches" is not
   a design: it makes the broker a second sudo matcher, and gives the service
   a sudo rule as wide as every group grant on its host. Stage 4.

@@ -1,5 +1,5 @@
 //! A certificate for one of the person's approval keys, as the standing carries it, judged by pledge itself:
-//! it is accepted only if the site CA's signature verifies, for **this** pledge's key of that role, and the
+//! it is accepted only if the approvals CA's signature verifies, for **this** pledge's key of that role, and the
 //! name is `<person>:<role>` (`doc/approval-connections.md`, section 5, "certificates"). The broker's
 //! signature on the standing is not what makes it good; the CA's is. The judgement of the certificate itself
 //! is `p_act::sign::verify_approval_certificate`; what is pledge's is whose key it is.
@@ -31,7 +31,7 @@ pub struct Good {
 
 fn why(error: &SignError) -> &'static str {
     match error {
-        SignError::WrongIssuer => "the site CA's signature does not verify",
+        SignError::WrongIssuer => "the approvals CA's signature does not verify",
         SignError::CertificateNotYetValid | SignError::CertificateExpired => "the certificate is not valid now",
         _ => "the certificate does not read as an approval key's",
     }
@@ -89,7 +89,7 @@ mod tests {
             .expect("fits")
     }
 
-    /// A rig with a confirmed and an automatic key, a site CA, and a function that certifies `role`'s key.
+    /// A rig with a confirmed and an automatic key, an approvals CA, and a function that certifies `role`'s key.
     struct World {
         rig: Rig,
         dir: crate::testing::TestDir,

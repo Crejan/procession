@@ -92,7 +92,7 @@ impl Site2 {
             .expect("site");
         let clock = Arc::new(MovableClock(std::sync::atomic::AtomicI64::new(crate::approvals_tests::now())));
         let TestBroker { broker, .. } = BrokerSetup::new(site, dir.join("broker"), dir.join("state"))
-            .certificates(PublicKey::parse(&lab.material.ca_line()).expect("site ca"), dir.join("certificates"))
+            .certificates(PublicKey::parse(&lab.material.ca_line()).expect("approvals ca"), dir.join("certificates"))
             .clock(clock.clone())
             .start();
         let pki = TestPki::new(&["broker.test"]);

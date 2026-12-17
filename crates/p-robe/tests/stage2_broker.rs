@@ -1,5 +1,5 @@
 //! Stage 2, the real parts against each other over TCP and TLS: the real `page` (a site file, `directory.json`, a
-//! throwaway site CA, the broker's certificate, the approval keys' certificates), the real `pledge serve` signed in to it
+//! throwaway approvals CA, the broker's certificate, the approval keys' certificates), the real `pledge serve` signed in to it
 //! with the person scripted on its standard input, the real `pact` binary as the agent's client, and between them the
 //! service `probe serve` builds from a settings file with `tls_cert`, `tls_key` and the `broker` block (`Form::load`,
 //! `BrokerFile::settings`, `Service::open`, the shared TLS listener `serve_async`).
@@ -45,7 +45,7 @@ fn write_mode(path: &Path, text: &str, mode: u32) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Certifies `<key>.pub` with the site CA as the site's signing step does: its certificate line.
+/// Certifies `<key>.pub` with the approvals CA as the site's signing step does: its certificate line.
 fn certify(ca: &Path, key: &Path, identity: &str, principal: &str) -> String {
     let public = format!("{}.pub", key.display());
     let ca = ca.to_str().unwrap();

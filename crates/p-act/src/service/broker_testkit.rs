@@ -406,14 +406,14 @@ pub struct Site {
     pub automatic: PathBuf,
     /// The broker's key, certified as `broker`.
     pub broker: PathBuf,
-    /// A key of the person that the site CA never certified.
+    /// A key of the person that the approvals CA never certified.
     pub uncertified: PathBuf,
     site_ca_line: String,
     clock: Arc<AtomicI64>,
 }
 
 impl Site {
-    /// A new site (its directory is removed when the last clone is dropped) for `person`: the site CA, the person's two
+    /// A new site (its directory is removed when the last clone is dropped) for `person`: the approvals CA, the person's two
     /// approval keys certified as `<person>:confirmed` and `<person>:automatic`, the broker's key certified as `broker`, and a
     /// key nobody certified. The clock is frozen at the time of the call.
     ///
@@ -465,7 +465,7 @@ impl Site {
         &self.person
     }
 
-    /// The site CA's public-key line: a service's `site_ca`.
+    /// The approvals CA's public-key line: a service's `site_ca`.
     #[must_use]
     pub fn site_ca_line(&self) -> &str {
         &self.site_ca_line

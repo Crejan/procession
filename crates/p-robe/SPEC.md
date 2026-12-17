@@ -285,7 +285,7 @@ nothing else.
    - the call's deadline has not passed, and nothing was run for this call's
      identifier before;
    - the clearance is a valid signature over this request, by the key the
-     site CA certified as `broker`, and not older than 60 seconds (not in
+     approvals CA certified as `broker`, and not older than 60 seconds (not in
      stage 1), **and it names the approval this service holds**: the clearance's
      `approval` is the hash of that approval's bytes (p-act's `verify_clearance`
      takes the approval); a clearance for another approval is no clearance.

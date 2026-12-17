@@ -372,7 +372,7 @@ impl Standing {
     }
 
     /// Verify `sig` over `bytes` as what the broker says in its own name (`broker-v1@procession`, under
-    /// `broker`, against the site CA's key), and only then read it, as a verifier does. That `to` is the
+    /// `broker`, against the approvals CA's key), and only then read it, as a verifier does. That `to` is the
     /// person's own, the nonce this connection's and `n` higher than the last accepted is
     /// [`Standing::accepted_by`].
     pub fn parse_verified(
@@ -390,7 +390,7 @@ impl Standing {
         &self.content
     }
 
-    /// Sign it with the broker's key, certified by the site CA as `broker`.
+    /// Sign it with the broker's key, certified by the approvals CA as `broker`.
     pub fn sign(&self, signer: &(impl SshsigSigner + ?Sized)) -> Result<String, SignError> {
         sign_broker(signer, &self.bytes)
     }

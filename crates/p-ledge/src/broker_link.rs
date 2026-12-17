@@ -8,7 +8,7 @@
 //! signs in anew and nothing carries over.
 //!
 //! What this program never does with what the broker says: act on a standing that does not verify as
-//! `broker` against the site CA, is not for this person, is not for this connection (its nonce) or is not newer
+//! `broker` against the approvals CA, is not for this person, is not for this connection (its nonce) or is not newer
 //! (`n`); accept a certificate the CA did not sign for its own key; use a service's entry it has not verified itself
 //! (`known_services.rs`); or treat a request as anything but a request to check.
 //!
@@ -305,7 +305,7 @@ impl BrokerLink {
 pub struct SessionConfig {
     /// The person.
     pub person: String,
-    /// The site CA's key: the anchor for the standing and the certificates.
+    /// The approvals CA's key: the anchor for the standing and the certificates.
     pub site_ca: PublicKey,
 }
 

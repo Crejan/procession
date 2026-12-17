@@ -295,7 +295,7 @@ broker's TLS certificate against the site's TLS root (section 8). There is no
 client certificate and no sign-in: the request's signature is what identifies
 the service. The broker treats the connection as nobody's until the request on
 it verifies. TLS is version 1.3 and nothing older. A service set up for the
-broker has no `person` setting: it verifies an approval under the site CA for
+broker has no `person` setting: it verifies an approval under the approvals CA for
 the person the call's certificate names, whoever that is.
 
 **One address, and the first message says which exchange this is.** The broker
@@ -537,7 +537,7 @@ carries a **connection document**, a signed document of the system:
 where `doc` is the bytes of
 
 ```json
-{"v":1,"type":"connection","person":"jan","nonce":"q3V0w9h1...","tls":"Zk0r..."}
+{"v":1,"type":"connection","person":"kim","nonce":"q3V0w9h1...","tls":"Zk0r..."}
 ```
 
 | Member | Meaning |
@@ -651,7 +651,7 @@ sending it again.
 with `doc` the bytes of
 
 ```json
-{"v":1,"type":"standing","to":"jan","nonce":"q3V0w9h1...","n":0,"at":"2026-11-18T10:15:00Z","blocked":false,"blocked_keys":[],"withdrawn":["SHA256:Qm3..."],"certificates":["ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29t... jan:confirmed"],"groups":["ops","rt"]}
+{"v":1,"type":"standing","to":"kim","nonce":"q3V0w9h1...","n":0,"at":"2026-11-18T10:15:00Z","blocked":false,"blocked_keys":[],"withdrawn":["SHA256:Qm3..."],"certificates":["ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29t... kim:confirmed"],"groups":["ops","rt"]}
 ```
 
 | Member | Meaning |
@@ -663,7 +663,7 @@ with `doc` the bytes of
 | `blocked` | an administrator blocked the person |
 | `blocked_keys` | fingerprints of this person's keys an administrator blocked, `SHA256:...` as `ssh-keygen -l` prints them |
 | `withdrawn` | identifiers of delegations an administrator withdrew and that have not ended. The broker forgets an ended one |
-| `certificates` | the person's current certificates for the approval keys, as the issuer (whoever holds the site CA's key) made them and the site's data gave them to the broker (required, may be empty) |
+| `certificates` | the person's current certificates for the approval keys, as the issuer (whoever holds the approvals CA's key) made them and the site's data gave them to the broker (required, may be empty) |
 | `groups` | the names of the person's groups, from `directory.json` (required, may be empty) |
 | `client_release` | the release of pledge the site has pinned, `{"tag": ..., "sha256": ...}` in the site bundle's forms (`approval-formats.md`, section 10), from the broker's settings. Left out when they name none. It decides nothing: pledge tells its person |
 
@@ -691,7 +691,7 @@ How pledge uses it:
   waiting (`blocked`, `delegation-withdrawn`). These only restrict. The absence of
   one, in a *newer* standing, lifts it.
 - `certificates`: pledge accepts a certificate **only** after verifying it
-  against the site CA's key itself, for its own key and the right name
+  against the approvals CA's key itself, for its own key and the right name
   (`<person>:confirmed` or `<person>:automatic`). The broker's signature on the
   standing is not what makes a certificate good; the CA's is. The broker does not
   renew or issue anything: it carries what it was given.
@@ -787,7 +787,7 @@ nature (the approval inside an `answer`).
 **Delegations.**
 
 ```json
-{"schema_version":1,"type":"delegation","cert":"ssh-ed25519-cert-v01@openssh.com AAAA... jan"}
+{"schema_version":1,"type":"delegation","cert":"ssh-ed25519-cert-v01@openssh.com AAAA... kim"}
 ```
 
 `cert` is the agent's certificate, the text of the public certificate. What
@@ -895,12 +895,12 @@ In the manner of `approval-formats.md` section 7. `<person>`, `<service>`,
 |---|---|---|---|---|---|
 | `submit` (`request`, `request_sig`), on all three hops | the service's key, certified by its host's key | `request-v1@procession` | the broker **and** pledge (on `service.sock`: pledge) | `<service>@<host>`, from the call inside (`<service>` is the catalogue type's name; one of a type per host) | the host's public key |
 | `signin` (`doc`, `doc_sig`: the connection document) | the person's connection key | `connection-v1@procession` | the broker | `<person>` | the person's connection key, site project |
-| `answer`'s `approval` | the person's confirmed or automatic approval key, certified by the site CA | `approval-v1@procession` | **the service** (the broker only reads it) | `<person>:confirmed` or `<person>:automatic` | the site CA's key |
-| `answer`'s `clearance`, `clearance_sig` | the broker's key, certified by the site CA | `clearance-v1@procession` | the service | `broker` | the site CA's key |
+| `answer`'s `approval` | the person's confirmed or automatic approval key, certified by the approvals CA | `approval-v1@procession` | **the service** (the broker only reads it) | `<person>:confirmed` or `<person>:automatic` | the approvals CA's key |
+| `answer`'s `clearance`, `clearance_sig` | the broker's key, certified by the approvals CA | `clearance-v1@procession` | the service | `broker` | the approvals CA's key |
 | `service`, and the `carried` that has it on (`doc`, `doc_sig`: the entry) | the service's key, certified by its host's key | `service-v1@procession` | the broker **and** pledge | `<name>@<host>`, from the entry | the key `host_cert` certifies |
 | an entry's `host_cert` | the site's SSH CA | (a certificate) | the broker and pledge | `<host>`, one of its principals | the broker: the host's key in the site file, which it must certify; pledge: the site's SSH CA, from the site bundle |
-| `notice` (`doc`, `doc_sig`: the standing) | the broker's key, certified by the site CA | `broker-v1@procession` | pledge | `broker` | the site CA's key |
-| a certificate in the standing | the site CA | (a certificate) | pledge | its own key and `<person>:confirmed` / `:automatic` | the site CA's key |
+| `notice` (`doc`, `doc_sig`: the standing) | the broker's key, certified by the approvals CA | `broker-v1@procession` | pledge | `broker` | the approvals CA's key |
+| a certificate in the standing | the approvals CA | (a certificate) | pledge | its own key and `<person>:confirmed` / `:automatic` | the approvals CA's key |
 | `delegation`'s `cert` (a certificate, not a signature) | the person's delegation key | (a certificate) | the broker, with `p-act` | the person, as its only principal | the person's delegation key, site project |
 | the messages themselves, and `answer` without approval (`declined`, `refused`, `expired`), `cancel`, `withdraw`, `ping`, `pong`, `ack`, `kept`, `not-kept`, `registered`, `not-registered`, `withdrawn`, `not-ready`, `hello`, `challenge`, `ready`, `error` | nobody | none | nobody | none | TLS and, on pledge's connection, the sign-in |
 
@@ -911,10 +911,10 @@ verifying as another):
 # the broker, for a connection
 <person> namespaces="connection-v1@procession" <the person's connection public key>
 # services, for approvals and clearances (approval-formats.md section 7: two lines)
-*:confirmed,*:automatic cert-authority,namespaces="approval-v1@procession" <the site CA's public key>
-broker cert-authority,namespaces="clearance-v1@procession" <the site CA's public key>
+*:confirmed,*:automatic cert-authority,namespaces="approval-v1@procession" <the approvals CA's public key>
+broker cert-authority,namespaces="clearance-v1@procession" <the approvals CA's public key>
 # pledge, for what the broker says in its own name
-broker cert-authority,namespaces="broker-v1@procession" <the site CA's public key>
+broker cert-authority,namespaces="broker-v1@procession" <the approvals CA's public key>
 # the broker, for a call (as pledge does)
 <person> cert-authority,namespaces="call-v1@procession" <the person's delegation public key>
 # the broker and pledge, for a service's entry
@@ -927,9 +927,9 @@ ssh-keygen -Y verify -f allowed -I broker -n broker-v1@procession -s notice.sig 
 ssh-keygen -Y verify -f allowed -I <name>@<host> -n service-v1@procession -s doc.sig < doc
 ```
 
-The services' lines for the site CA (formats section 7) list
+The services' lines for the approvals CA (formats section 7) list
 `approval-v1@procession` and `clearance-v1@procession` each under its own
-names and **not** `broker-v1@procession`; pledge's line for the site CA lists
+names and **not** `broker-v1@procession`; pledge's line for the approvals CA lists
 `broker-v1@procession` and neither of those two. A verifier writes only the
 namespace it is verifying. So a standing never verifies as a clearance, and the broker's key
 cannot be made to say anything to a service that it did not say as a
@@ -947,7 +947,7 @@ implementation to believe it.
 **"What it must not be able to do" (SPEC)**
 
 - *Release an action.* A service acts only on an approval that verifies with
-  the site CA's key under `<person>:...`. No message gives the broker a way
+  the approvals CA's key under `<person>:...`. No message gives the broker a way
   to produce one: it holds no such key, and `answer`'s `result` is
   information only (3.6). **Tempting:** a service that reads
   `"result":"approved"` and acts; a service that accepts a clearance without
@@ -1027,7 +1027,7 @@ rewrites atomically; that is not a dependency either.
 sign-in is the system's own mechanism, and a person's key in key hardware
 would otherwise need an X.509 form of it too.
 
-**Two anchors, each for one purpose** (`approvals.md` section 5). The site CA's
+**Two anchors, each for one purpose** (`approvals.md` section 5). The approvals CA's
 key says **who signed what**: persons and the broker (which key is a host's is
 said by a third anchor, the site's SSH CA). The TLS root is only for **reaching** the broker and the services: it keeps a
 stranger from standing in their place on the network, and decides nothing that

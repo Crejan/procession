@@ -275,11 +275,11 @@ pub struct TestBroker {
     pub log: MemoryLog,
     /// The register file.
     pub register: PathBuf,
-    /// The site CA the broker checks against: the one given, or the one the builder made.
+    /// The approvals CA the broker checks against: the one given, or the one the builder made.
     pub site_ca: p_act::sign::PublicKey,
 }
 
-/// Make a site CA in `dir` and issue the certificate (`broker`, no extension, valid until 2099) for `broker_key`, in
+/// Make an approvals CA in `dir` and issue the certificate (`broker`, no extension, valid until 2099) for `broker_key`, in
 /// the place `ssh-keygen` finds it: `<broker_key>-cert.pub`. The CA's public key.
 fn make_site_ca(dir: &Path, broker_key: &Path) -> p_act::sign::PublicKey {
     let ca = dir.join("test-site-ca");
@@ -309,11 +309,11 @@ fn make_site_ca(dir: &Path, broker_key: &Path) -> p_act::sign::PublicKey {
         "clear",
         &public,
     ]);
-    p_act::sign::PublicKey::read(&PathBuf::from(format!("{}.pub", ca.display()))).expect("the made site CA")
+    p_act::sign::PublicKey::read(&PathBuf::from(format!("{}.pub", ca.display()))).expect("the made approvals CA")
 }
 
 impl BrokerSetup {
-    /// `broker_key` is the broker's private key file; its certificate (`broker`, from the site CA) is
+    /// `broker_key` is the broker's private key file; its certificate (`broker`, from the approvals CA) is
     /// `<key>-cert.pub` beside it. `state_dir` holds the register; it is made private (0700).
     #[must_use]
     pub fn new(site: Site, broker_key: impl Into<PathBuf>, state_dir: impl Into<PathBuf>) -> BrokerSetup {
@@ -364,9 +364,9 @@ impl BrokerSetup {
         self
     }
 
-    /// The site CA the broker's own certificate (`<broker_key>-cert.pub`) and the approval-key certificates are
+    /// The approvals CA the broker's own certificate (`<broker_key>-cert.pub`) and the approval-key certificates are
     /// checked against. There is no broker that does not check its certificate: without this call (or
-    /// [`BrokerSetup::certificates`], which names one too) the builder **makes a site CA** in the state directory and
+    /// [`BrokerSetup::certificates`], which names one too) the builder **makes an approvals CA** in the state directory and
     /// issues the broker's certificate for the key with it (the key's `.pub` must be there); [`TestBroker::site_ca`] is
     /// its public key.
     #[must_use]
