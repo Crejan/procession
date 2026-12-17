@@ -3,6 +3,7 @@
 //! the housekeeping CPUs; min/avg/max per thread and the count at or over
 //! the threshold, read from cyclictest's histogram summary.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use p_roc::CpuSet;
@@ -12,6 +13,8 @@ use crate::config::JitterConfig;
 use crate::env::Env;
 use crate::error::Error;
 use crate::observe;
+use crate::probe::session::{self, ChildSpec, Ended, Hands};
+use crate::probe::{signals, store};
 use crate::report::{Cost, Mode, Report};
 
 /// `--duration` when none is given.
@@ -174,12 +177,51 @@ struct Plan<'a> {
     duration_s: u64,
 }
 
+/// Where cyclictest is looked up: fixed, never `$PATH`.
+const TRUSTED_DIRS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
+
+fn program() -> PathBuf {
+    TRUSTED_DIRS
+        .iter()
+        .map(|d| Path::new(d).join(PROGRAM))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| Path::new(TRUSTED_DIRS[1]).join(PROGRAM))
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Rec<'a> {
+    JitterRun {
+        ledger: &'a str,
+        ended: String,
+        restored_clean: bool,
+    },
+    JitterThread {
+        #[serde(flatten)]
+        t: &'a ThreadLatency,
+    },
+}
+
 /// Runs `probe jitter`: limits and guards first; refused unless every one
-/// passes and `--arm` is given.
+/// passes and `--arm` is given, otherwise cyclictest runs under a ledger.
 ///
 /// # Errors
 /// When the configuration holds an invalid glob or regex.
 pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
+    run_with(env, args, None, None)
+}
+
+/// [`run`] with the hands and the program a test brings; `None` is the live host and
+/// cyclictest from the trusted directories.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_with(
+    env: &Env,
+    args: &Args,
+    hands: Option<&mut Hands<'_>>,
+    program_path: Option<PathBuf>,
+) -> Result<Report, Error> {
     let mut report = Report::new(env, "probe jitter", Cost::Heavy);
     report.mode = Mode::Probe;
     let cpus = observe::cpus(env, &mut report);
@@ -190,9 +232,10 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
     if cpus.housekeeping.is_empty() {
         reasons.push("no housekeeping CPU for cyclictest's main thread".into());
     }
+    let mut argv = Vec::new();
     match limits(&env.config.probe.jitter, args.duration) {
         Ok(l) if reasons.is_empty() => {
-            let argv = cyclictest_args(&l, &cpus.isolated, &cpus.housekeeping, args.duration);
+            argv = cyclictest_args(&l, &cpus.isolated, &cpus.housekeeping, args.duration);
             report.push(&Plan {
                 program: PROGRAM,
                 args: &argv,
@@ -208,5 +251,48 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
         Err(why) => reasons.extend(why),
     }
     let guards = super::guards(env, &cpus.isolated, &cpus.isolated)?;
-    Ok(super::conclude(env, report, args.arm, reasons, &guards))
+    reasons.extend(super::push_guards(&mut report, &guards));
+    if !args.arm {
+        reasons.push("missing --arm".into());
+    }
+    if !reasons.is_empty() {
+        return Ok(super::conclude(env, report, &reasons));
+    }
+    let spec = ChildSpec {
+        comm: PROGRAM,
+        program: program_path.unwrap_or_else(program),
+        args: &argv,
+        duration: args.duration,
+    };
+    let outcome = match hands {
+        Some(h) => session::run(env, h, "probe jitter", &spec, &mut report),
+        None => session::with_system(env, |h| session::run(env, h, "probe jitter", &spec, &mut report)),
+    };
+    let run = match outcome {
+        Ok(run) => run,
+        Err(why) => return Ok(super::conclude(env, report, &[why])),
+    };
+    let mut failed = None;
+    match &run.ended {
+        Ended::Completed => match parse_histogram(&run.stdout) {
+            Ok(threads) => {
+                for t in &threads {
+                    report.push(&Rec::JitterThread { t });
+                }
+            }
+            Err(e) => failed = Some(e),
+        },
+        Ended::Failed(why) => failed = Some(format!("{PROGRAM} failed: {why}")),
+        Ended::Signal(sig) => failed = Some(format!("stopped by {}", signals::name(*sig))),
+        Ended::Cap => failed = Some("stopped at the wall-clock cap".into()),
+        Ended::Error(why) => failed = Some(why.clone()),
+    }
+    let ended = failed.clone().unwrap_or_else(|| "completed".into());
+    report.push(&Rec::JitterRun { ledger: &run.id, ended, restored_clean: run.clean });
+    if !run.clean {
+        report.findings.push(store::incomplete(&run.id));
+    }
+    report.failed = failed.is_some();
+    observe::finish(env, &mut report);
+    Ok(report)
 }

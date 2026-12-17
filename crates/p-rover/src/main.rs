@@ -7,10 +7,12 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use p_roc::{CpuSet, Root};
-use p_rover::analyze;
 use p_rover::observe::{clock, cmdline, hung, irq, lastboot, nic, procs, sched, serial};
 use p_rover::probe::jitter;
+use p_rover::probe::session;
+use p_rover::probe::store::{self, Which};
 use p_rover::{Config, Env, Error, Report, render};
+use p_rover::{analyze, apply};
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum Format {
@@ -138,6 +140,25 @@ enum Cmd {
         #[arg(long, default_value_t = irq::DEFAULT_TOP)]
         top: usize,
     },
+    /// Writes the changes a report's findings recommend, through a ledger that is the revert file (needs the privilege the knobs need).
+    Apply {
+        /// A report written with `--format json`.
+        report: PathBuf,
+        /// Only the findings with this id (repeatable).
+        #[arg(long = "only")]
+        only: Vec<String>,
+        /// Check every change against the live value and say what would be written; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Puts back what `apply` changed: the ledger directory it named, or its plan.json.
+    Revert {
+        /// The revert file.
+        file: PathBuf,
+        /// Write a knob back also where it holds another value than `apply` left.
+        #[arg(long)]
+        force: bool,
+    },
     /// Probes load the host or change knobs; each refuses without --arm, outside the configured limits, or when a guard matches.
     Probe {
         #[command(subcommand)]
@@ -155,6 +176,19 @@ enum ProbeCmd {
         /// How long cyclictest runs, at most `[probe.jitter] max_duration`.
         #[arg(long, default_value = "60s", value_parser = humantime::parse_duration)]
         duration: Duration,
+    },
+    /// Every probe ledger and where it stands: restored, running, stale (a probe died), kept (an apply's revert file).
+    Status,
+    /// Puts back what a probe left: one ledger by id, or every stale one.
+    Restore {
+        /// Write a knob back also where it holds another value than the probe left.
+        #[arg(long)]
+        force: bool,
+        /// Restore every stale ledger.
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+        /// The ledger's id, as `probe status` lists it.
+        id: Option<String>,
     },
     /// Loopback NIC sweep; refused: this version does not have it.
     NicSweep {
@@ -199,12 +233,50 @@ fn run(cli: &Cli) -> Result<Report, Error> {
         Cmd::Cmdline => cmdline::run(&env),
         Cmd::Irq { duration, top } => irq::run(&env, &irq::Args { duration: *duration, top: *top }),
         Cmd::Probe { probe: ProbeCmd::Jitter { arm, duration } } => {
+            // An armed probe changes the live host: never with the files of another one.
+            if *arm {
+                live_only(&env, "probe jitter --arm")?;
+            }
             jitter::run(&env, &jitter::Args { arm: *arm, duration: *duration })
+        }
+        Cmd::Probe { probe: ProbeCmd::Status } => {
+            let mut knobs = p_roc::sys::SystemKnobs { root: env.root.clone() };
+            store::status(&env, &mut knobs)
+        }
+        Cmd::Probe { probe: ProbeCmd::Restore { force, all, id } } => {
+            let which = match (id, all) {
+                (Some(id), false) => Which::Id(id.clone()),
+                (None, true) => Which::All,
+                _ => return Err(Error::Refused("probe restore needs a ledger id or --all".into())),
+            };
+            live_only(&env, "probe restore")?;
+            session::with_system(&env, |h| store::restore(&env, h.knobs, &which, *force))
+        }
+        Cmd::Apply { report, only, dry_run } => {
+            if !*dry_run {
+                live_only(&env, "apply")?;
+            }
+            apply::run(&env, &apply::Args { report: report.clone(), only: only.clone(), dry_run: *dry_run }, None)
+        }
+        Cmd::Revert { file, force } => {
+            live_only(&env, "revert")?;
+            apply::revert(&env, file, *force, None)
         }
         Cmd::Probe { probe: ProbeCmd::NicSweep { .. } } => {
             Err(Error::Refused("probe nic-sweep is not built in this version".into()))
         }
     }
+}
+
+/// What writes knobs reads the host's own files: not a copy under `--proc-root` and the others.
+fn live_only(env: &Env, what: &str) -> Result<(), Error> {
+    let sys = Root::system();
+    if env.root.proc != sys.proc || env.root.sys != sys.sys || env.root.dev != sys.dev {
+        return Err(Error::Refused(format!(
+            "{what} works on the live host: --proc-root, --sys-root and --dev-root are for reading"
+        )));
+    }
+    Ok(())
 }
 
 fn emit(cli: &Cli, report: &Report) -> Result<(), Error> {

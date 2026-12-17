@@ -1,8 +1,12 @@
 //! The probes (`p-rover probe <name> --arm`): the guards every probe
 //! evaluates before it touches anything, and the refusal that follows from
-//! them, from a limit or from a missing `--arm`.
+//! them, from a limit or from a missing `--arm`; the ledger a probe that runs
+//! writes ([`session`]), and the verbs that read and restore it ([`store`]).
 
 pub mod jitter;
+pub mod session;
+pub mod signals;
+pub mod store;
 
 use std::path::Path;
 
@@ -188,10 +192,29 @@ fn site(env: &Env) -> Result<Guard, Error> {
     Ok(g)
 }
 
-/// The lock between probes lives with the ledger, which this version does not have.
-fn lock() -> Guard {
+/// Another probe holds the lock. Read only: a shared lock is tried and let go at once, and
+/// nothing is created, so a probe that is not armed leaves the ledger directory as it was.
+fn lock(env: &Env) -> Guard {
+    let path = env.config.probe.ledger_dir.join("lock");
     let mut g = Guard::new("lock");
-    g.unreadable.push("no probe lock exists: the probe ledger is not built".into());
+    g.checked.push("no other probe holds the flock on the lock file of the ledger directory".into());
+    match std::fs::File::open(&path) {
+        Ok(f) => {
+            // SAFETY: `flock` on a descriptor this function owns, with constant flags.
+            let rc = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&f), libc::LOCK_SH | libc::LOCK_NB) };
+            if rc != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    g.matched.push(format!("{} is held by another probe", path.display()));
+                } else {
+                    g.unread([Unreadable::new(path.display().to_string(), &e)]);
+                }
+            }
+        }
+        // No lock file: no probe has run, nobody holds it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => g.unread([Unreadable::new(path.display().to_string(), &e)]),
+    }
     g
 }
 
@@ -200,27 +223,25 @@ fn lock() -> Guard {
 /// # Errors
 /// When the configuration holds an invalid glob or regex.
 pub fn guards(env: &Env, live_isolated: &CpuSet, targets: &CpuSet) -> Result<Vec<Guard>, Error> {
-    Ok(vec![isolation(env, live_isolated), rt_threads(env, targets), fieldbus_master(env)?, site(env)?, lock()])
+    Ok(vec![isolation(env, live_isolated), rt_threads(env, targets), fieldbus_master(env)?, site(env)?, lock(env)])
 }
 
-/// Ends a probe's report with its guards and the refusal: `limits` are the
-/// reasons the probe's own limits refuse. Nothing has been touched.
-fn conclude(env: &Env, mut report: Report, arm: bool, limits: Vec<String>, guards: &[Guard]) -> Report {
-    let mut reasons = limits;
+/// Pushes one record per guard; the reasons the guards that refuse give.
+fn push_guards(report: &mut Report, guards: &[Guard]) -> Vec<String> {
+    let mut reasons = Vec::new();
     for g in guards {
         report.push(&Record::Guard { guard: g, refuses: g.refuses() });
         if g.refuses() {
             reasons.push(format!("guard {}", g.guard));
         }
     }
-    if !arm {
-        reasons.push("missing --arm".into());
-    }
-    if arm && reasons.is_empty() {
-        // Unreachable while the lock guard refuses; stated so a future change cannot run unrecorded.
-        reasons.push("the probe ledger is not built: nothing can be recorded before it is changed".into());
-    }
-    report.push(&Record::Refusal { reasons: &reasons });
+    reasons
+}
+
+/// Ends a probe's report with its refusal: `reasons` are the limits, the guards and a missing
+/// `--arm`. Nothing has been touched.
+fn conclude(env: &Env, mut report: Report, reasons: &[String]) -> Report {
+    report.push(&Record::Refusal { reasons });
     report.refused = true;
     observe::finish(env, &mut report);
     report

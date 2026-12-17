@@ -427,7 +427,7 @@ Kernel-side filtering, per-CPU ring buffers, default window 30 s. The
 report states the event count, lost events and the backend, so a reader
 can judge how much the measurement disturbed what it measured.
 
-## Later: apply / revert
+## apply / revert
 
 - `p-rover apply <report.json> [--only <finding-id>...] [--dry-run]`:
   checks each `Change`'s `from` against the live value and skips (and
@@ -439,6 +439,27 @@ can judge how much the measurement disturbed what it measured.
 - Respects p-usher's allowed set (never moves a thread onto housekeeping)
   and warns when a change will be undone at boot by static IRQ pinning.
 
+**Built.** `apply` reads the report as a settings file (a regular file owned
+by root or the running user, not writable by group or others; JSON without a
+repeated key). A change is skipped when the live value is not its `from`, or
+when it is a `SetAffinity` onto CPUs outside p-usher's allowed set (the status
+file, else `/etc/p-usher.toml`). The warning at boot is given for a
+`SetIrqAffinity` while the command line holds `irqaffinity=` other than the
+new mask, or an `[irq] expected` entry matching the IRQ's name says another.
+The writes go through the ledger (fsynced before each knob changes); `--dry-run`
+reads only and takes no lock. The ledger's tool is `apply`: it is a revert
+file kept until `revert <ledger directory or its plan.json> [--force]` or
+`probe restore <id>` asks for it, so `stale-probe` and the next probe leave it
+alone and `probe restore --all` does not take it. A change is written back
+only while the knob holds what `apply` left; a nice value cannot be lowered
+again by an account without `CAP_SYS_NICE`, which the restore reports as
+failed.
+
+**Not built.** The re-measurement for the same window and the before / after
+per finding as measurements: a report does not carry the arguments of the run
+that wrote it (the window, the interface), and `apply` records only the value
+of each changed knob before and after.
+
 ## Phases
 
 1. `p-roc` extracted from p-usher (see Shared base); p-usher depends on it.
@@ -446,8 +467,8 @@ can judge how much the measurement disturbed what it measured.
    (+ `--delta`), `serial`, `clock`, `lastboot`, `hung`; the JSON conventions;
    `analyze --static`, including the kernel-bypass detection.
 3. Tracing and packets: `wake`, `cycle`, traced `analyze` (A1-A8).
-4. Probes: `probe jitter`, `probe nic-sweep`.
-5. `apply` / `revert`.
+4. Probes: `probe jitter` (built, with the ledger: lock, restore of stale ledgers, signals and the cap, `probe status`, `probe restore`); `probe nic-sweep` (not built, see Open decisions).
+5. `apply` / `revert` (built, without the re-measurement).
 
 ## Porting source
 
@@ -503,6 +524,14 @@ well-formed, else from `/etc/p-usher.toml`.
   raw socket or bypasses the kernel (see Kernel-bypass masters) is to be
   checked on a host. It decides whether A4–A6 and `cycle` apply there or
   the report stops at A1–A3 and A7–A8.
+
+- **Knobs of `probe nic-sweep`.** Ring sizes, coalescing and link admin state
+  have no `Change` variant and no `Knobs` method: p-roc dropped its `Ethtool`
+  variant (2026-11-26) because it needed netlink, and no netlink crate is in
+  `Cargo.lock`; the reads of p-rover go through the `ethtool` binary. Writing
+  them through the binary or through netlink, and with which variants, decides
+  how the ledger records and restores them. The sweep also needs a raw packet
+  socket (`CAP_NET_RAW`) and a cabled pair, neither of which the agent guest has.
 
 ## Resolved
 

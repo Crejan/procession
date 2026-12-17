@@ -53,13 +53,7 @@ pub fn finish(env: &Env, report: &mut Report) {
 
 fn finish_findings(env: &Env, report: &mut Report) {
     let dir = &env.config.probe.ledger_dir;
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut stale: Vec<String> = rd
-        .filter_map(Result::ok)
-        .filter(|e| e.path().join("plan.json").is_file() && !e.path().join("restored").exists())
-        .map(|e| p_roc::text::entry_name(&e))
-        .collect();
-    stale.sort();
+    let stale = crate::probe::store::unrestored(dir);
     if !stale.is_empty() {
         report.findings.push(Finding {
             id: "stale-probe",

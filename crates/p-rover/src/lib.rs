@@ -3,6 +3,7 @@
 //! [`Report`]; the `prover` binary only parses arguments and prints.
 
 pub mod analyze;
+pub mod apply;
 pub mod config;
 pub mod env;
 pub mod error;

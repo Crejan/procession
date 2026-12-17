@@ -144,6 +144,10 @@ pub struct Report {
     /// reasons are a record).
     #[serde(skip)]
     pub refused: bool,
+    /// A probe that ran did not complete (a signal, the cap, a failed child): exit code 3 (not
+    /// serialized; the run is a record).
+    #[serde(skip)]
+    pub failed: bool,
 }
 
 impl Report {
@@ -166,6 +170,7 @@ impl Report {
             findings: Vec::new(),
             findings_json: Vec::new(),
             refused: false,
+            failed: false,
         }
     }
 
@@ -224,12 +229,15 @@ impl Report {
         }
     }
 
-    /// The process exit code: 4 when a probe refused, else what the findings call for: 0 nothing
+    /// The process exit code: 4 when a probe refused, 3 when one that ran did not complete, else what the findings call for: 0 nothing
     /// above info, 1 warnings, 2 critical.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         if self.refused {
             return 4;
+        }
+        if self.failed {
+            return 3;
         }
         match self.findings.iter().map(|f| f.severity).max() {
             Some(Severity::Crit) => 2,

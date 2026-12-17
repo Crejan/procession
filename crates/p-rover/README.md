@@ -32,8 +32,15 @@ Probe (loads the host):
 
 | Subcommand | What it does |
 |---|---|
-| `probe jitter [--duration 60s] [--arm]` | evaluates the limits and every guard, lists what each guard checked and the cyclictest call; refuses, with or without `--arm` (guard `lock`) |
-| `probe nic-sweep` | refuses |
+| `probe jitter [--duration 60s] [--arm]` | evaluates the limits and every guard, lists what each guard checked and the cyclictest call; with `--arm` and every guard clear it runs cyclictest as a child under a ledger and reports min/avg/max and the count at or over the threshold per thread |
+| `probe status` | every ledger under `[probe] ledger_dir` and where it stands: `restored`, `running`, `stale` (a probe died), `kept` (the revert file of an `apply`) |
+| `probe restore [--force] <id> \| --all` | puts back what a probe left; `--all` takes the stale ledgers, a kept one only by its id |
+| `probe nic-sweep` | refuses: not built (see the SPEC) |
+| `apply <report.json> [--only <id>...] [--dry-run]` | writes the changes the findings of a report recommend, each checked against the live value, through a ledger that is the revert file |
+| `revert <revert-file> [--force]` | puts back what `apply` changed |
+
+`probe jitter --arm`, `probe restore`, `apply` (not `--dry-run`) and `revert`
+change the live host and refuse `--proc-root`, `--sys-root` and `--dev-root`.
 
 ## Conventions
 
@@ -43,7 +50,11 @@ Probe (loads the host):
   diagnostic failed, 4 refused (a usage error, a limit, a guard, a missing
   `--arm`).
 - Every subcommand reports `stale-probe` while a directory under
-  `[probe] ledger_dir` holds a `plan.json` without a `restored` marker.
+  `[probe] ledger_dir` holds a `plan.json` without a `restored` marker, an
+  `apply` ledger (a revert file kept on purpose) excepted.
+- A probe that ran and did not complete (a signal, the wall-clock cap, a
+  failed child) exits 3; a restore that left an entry open reports
+  `probe-restore-incomplete` and exits 1.
 
 ## Probe guards
 
@@ -58,7 +69,7 @@ refuses when it matched something or could not read a source it needs.
 | `rt-threads` | a userspace FIFO or RR thread with priority > 0, or a DEADLINE thread, is allowed onto a target CPU |
 | `fieldbus-master` | a packet socket on ethertype `0x88a4` or `0x8892`, a packet socket on an interface matching `fieldbus_interfaces` (an unbound one counts when any glob is set), a network device bound to `vfio-pci`, `uio_pci_generic` or `igb_uio`, or `/sys/module/ec_master` or `ec_generic` |
 | `site` | a process comm matches a `guard_processes` regex (unanchored) or a `guard_paths` path exists |
-| `lock` | always: there is no probe ledger to take a lock in |
+| `lock` | another probe holds the `flock` on `<ledger_dir>/lock` (read only: a shared lock is tried and let go, nothing is created) |
 
 `/proc/net/packet` is readable without privilege and lists the packet
 sockets of the caller's network namespace.
@@ -87,3 +98,23 @@ The cyclictest call is rt-tests 2.x: `--quiet --mlockall --policy=fifo
 --affinity=<isolated> --mainaffinity=<housekeeping> --duration=<s>s
 --histogram=<threshold>`; its summary lines (`# Total:`, `# Min/Avg/Max
 Latencies:`, `# Histogram Overflows:`) are read per thread.
+
+## Ledger, restore and apply
+
+An armed probe takes the exclusive `flock` on `<ledger_dir>/lock`, restores
+every stale ledger first (one that cannot be restored cleanly refuses the
+probe), then writes its own ledger `<ledger_dir>/<UTC time>-<pid>/plan.json`
+before it starts anything: cyclictest is recorded right after its spawn and
+ends with the probe (`PR_SET_PDEATHSIG`). The restore runs when the child
+exits, fails, on SIGINT, SIGTERM and SIGHUP, and at the wall-clock cap
+(`--duration` plus 10 s); it is idempotent. Each handled entry is a
+`restored` record with what the knob reads now against what was recorded.
+
+`apply` skips a change whose `from` is not the live value (it moved since the
+report) and a change that would move a thread onto a CPU outside p-usher's
+allowed set; it warns when a change of an IRQ's affinity will be undone at
+boot (`irqaffinity=` on the command line, an `[irq] expected` entry). Its
+ledger has the tool name `apply`: it is kept until `revert` or
+`probe restore <id>`, and neither `stale-probe` nor the next probe touches it.
+The re-measurement the SPEC describes is not built: a report does not carry
+the arguments of the run that wrote it.
