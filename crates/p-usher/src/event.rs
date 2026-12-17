@@ -98,7 +98,11 @@ impl WatchdogEvent {
     pub fn subject(&self) -> Option<&Offender> {
         let tid = match self.change.as_ref()? {
             Change::SetPolicy { tid, .. } | Change::SetNice { tid, .. } | Change::SetAffinity { tid, .. } => *tid,
-            Change::SetIrqAffinity { .. } | Change::SetIrqThreadPriority { .. } => {
+            Change::SetIrqAffinity { .. }
+            | Change::SetIrqThreadPriority { .. }
+            | Change::SetRing { .. }
+            | Change::SetCoalesce { .. }
+            | Change::SetLinkUp { .. } => {
                 return self.offenders.first();
             }
         };

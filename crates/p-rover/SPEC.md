@@ -69,7 +69,45 @@ its own output and none that puts it together for one process.
 | Probe | What it does | Restores |
 |---|---|---|
 | `jitter [--duration 60s]` | cyclictest on the isolated set at the configured priority and interval, one thread per isolated CPU, its main thread pinned to the housekeeping CPUs: min/avg/max per thread, count at or over threshold | cyclictest stopped |
-| `nic-sweep <if> [--matrix quick\|full] [--cell 5s]` | Loopback harness on the configured cabled pair: `<if>` is the measured receiver, the peer the sender. Cyclic bursts of synthetic frames (EtherCAT's ethertype, a magic and a sequence number, no protocol payload) under a matrix of ring size × coalescing × IRQ core × RT hog; `quick` is the fault cell plus one knob flipped at a time, `full` all 16 cells. Needs two isolated CPUs (dirty: IRQ and hog; clean: IRQ and sink) and one housekeeping CPU (sender). A pre-flight of 50 frames proves the loop is closed before the sweep spends minutes on it. Per cell: `rx_missed`, `rx_fifo`, `rx_no_buffer`, application losses, with the knobs as actually applied | ring, coalescing, IRQ affinity, link admin state (IFF_UP, not operstate), child processes |
+| `nic-sweep <if> [--matrix quick\|full] [--cell 5s]` | Loopback harness on the configured cabled pair: `<if>` is the measured receiver, the peer the sender. Cyclic bursts of synthetic frames (EtherCAT's ethertype, a magic and a sequence number, no protocol payload) under a matrix of ring size × coalescing × IRQ core × RT hog; `quick` is the fault cell plus one knob flipped at a time, `full` all 16 cells. Needs two isolated CPUs (dirty: IRQ and hog; clean: IRQ and sink) and one housekeeping CPU (sender). A pre-flight of 50 frames proves the loop is closed before the sweep spends minutes on it. Per cell: `rx_missed`, `rx_fifo`, `rx_no_buffer`, application losses, with the knobs as actually applied | ring, coalescing, IRQ affinity, link admin state (IFF_UP, not operstate); the load runs as threads of the probe, which end with it |
+
+**`nic-sweep`, as built.** `<if>` is the receiver and must be the second name of
+`[probe.nic_sweep] pair = [sender, receiver]`. The axes and their fault values: the ring of the
+receiver at `ring_small` (good value: the ring it had; its tx ring is not changed), rx-usecs at
+`coalesce_us` (good: 0), the IRQs of the receiver on the dirty CPU (good: the clean one), an RT hog
+at `hog_priority` on the dirty CPU (good: none). The dirty and the clean CPU are the first two
+isolated CPUs, the sender runs on the first housekeeping CPU, the sink on the clean CPU. `quick` is
+the fault cell, then the fault cell with one axis at its good value, four times; `full` all 16 cells.
+It refuses, before any write, when: the pair or a value of `[probe.nic_sweep]` is not in its range;
+`<if>` is not the receiver; a cell is under 1 s or over `cell_max_duration`; the whole sweep (cells
+× (cell + 2 s) + 6 s of setup) is longer than `max_duration`; fewer than two isolated or no
+housekeeping CPU; an interface of the pair or an IRQ of the receiver is not found; the ring, rx-usecs
+or the admin state cannot be read; the ring is not above `ring_small` or rx-usecs is not 0 (the sweep
+compares against 0); a guard matches (against the two target CPUs); `--arm` is missing; the packet
+sockets cannot be opened (`CAP_NET_RAW`).
+
+Under the ledger it first brings the pair up where it is down, then sends the pre-flight of 50
+frames (1 kHz, one per burst) and refuses, restored, when none of them arrives. Per cell, in this
+order: the ring, then the receiver's IRQs read again (a ring change may reset the device and give its
+IRQs other numbers, so an affinity is never written against a number read before it), then their
+affinity, then rx-usecs; one second of settle; the receiver's counters; the load for the cell's
+duration; the counters again. Every write is a `Change` through the ledger, which holds it on disk
+before the knob changes; a knob written twice keeps its first value. A cell's record carries the
+knobs as read back, `rx_missed`, `rx_fifo`, `rx_no_buffer` (the driver's counters and the kernel's,
+by their usual names, `null` where the driver has none), the frames sent and received, and
+`application_lost`, the difference. The load is bursts of `burst` frames at `freq_hz` of `frame_bytes`
+bytes with EtherCAT's ethertype from an `AF_PACKET` socket on the sender to one on the receiver, a
+sink counting the frames with the probe's own magic and pid, and the hog; all of it threads of the
+probe, so none outlives it (SIGKILL included) and the ledger holds no child. The restore runs on
+normal end, on a failed load or knob write, on SIGINT, SIGTERM and SIGHUP (read between polls), on
+the wall-clock cap (`max_duration` and the grace of the probe) and when the probe panics; a value
+that cannot be put back (a large ring failing with `ENOMEM`) is the finding
+`probe-restore-incomplete`, the ledger stays unrestored and `probe restore <id>` tries again.
+
+Not verified here: the guest has no `CAP_NET_ADMIN`, no `CAP_NET_RAW` and no cabled pair, so the
+writes of ring, coalescing and `IFF_UP`, the packet sockets and the load have run only against the
+fakes (`FakeKnobs`, a stand-in for the frames); the read ioctls ran for real. The real sweep is the
+operator's check on a host with a cabled pair, at the release candidate.
 
 Limits (maximum durations, priorities, matrix axes) come from the config;
 a probe refuses arguments outside them. Probes need explicit limits: a
@@ -235,7 +273,8 @@ frame_bytes = 128
   (`lastboot`, via `sd-journal` or `journalctl`), `ethtool` (`nic`, `analyze`:
   the reference implementation for driver settings and counters; `--json`
   first, text where that is refused; an ioctl or netlink transport may replace
-  it behind the same trait). Everything else native:
+  it behind the same trait; `probe nic-sweep` writes ring, coalescing and the
+  admin state through p-roc's ioctls, and needs no `ethtool` for a write). Everything else native:
   procfs, sysfs, ethtool over netlink, BPF, `AF_PACKET`.
 
 ## analyze
@@ -399,9 +438,9 @@ Initial rules (`analyze` unless noted):
 | `helper-on-rt-core` | non-cyclic thread of the process on the RT core | SetPolicy / SetAffinity |
 | `relative-sleep` | cyclic loop sleeps relative | none |
 | `no-mlock` | VmLck < VmRSS, or faults in activations | none |
-| `coalescing-on` | rx-usecs > 0 on a cyclic interface (also `nic`) | Ethtool |
-| `multi-queue` | cyclic interface has several queues | Ethtool (channels 1) |
-| `eee-on` | EEE enabled on a cyclic interface (also `nic`) | Ethtool |
+| `coalescing-on` | rx-usecs > 0 on a cyclic interface (also `nic`) | SetCoalesce (not yet emitted) |
+| `multi-queue` | cyclic interface has several queues | none; a channels change is not built |
+| `eee-on` | EEE enabled on a cyclic interface (also `nic`) | none; an EEE change is not built |
 | `nic-drops` | error or drop counters move (`nic --delta`) | none |
 | `irqbalance` | irqbalance running | none |
 | `deadline-miss` | runtime + jitter exceeds the period | none |
@@ -482,7 +521,7 @@ of each changed knob before and after.
    (+ `--delta`), `serial`, `clock`, `lastboot`, `hung`; the JSON conventions;
    `analyze --static`, including the kernel-bypass detection.
 3. Tracing and packets: `wake`, `cycle`, traced `analyze` (A1-A8).
-4. Probes: `probe jitter` (built, with the ledger: lock, restore of stale ledgers, signals and the cap, `probe status`, `probe restore`); `probe nic-sweep` (not built, see Open decisions).
+4. Probes: `probe jitter` (built, with the ledger: lock, restore of stale ledgers, signals and the cap, `probe status`, `probe restore`); `probe nic-sweep` (built, with its writes checked against fakes only: see the SPEC of the probe).
 5. `apply` / `revert` (built, without the re-measurement).
 
 ## Porting source
@@ -526,7 +565,9 @@ well-formed, else from `/etc/p-usher.toml`.
 - Rule engine: table tests from data model to findings and changes.
 - JSON output: snapshot tests of the schema of every subcommand.
 - Probes: guard and limit refusals, including a `nic-sweep` pre-flight
-  that sees no frame; restore on normal exit, error, SIGINT/SIGTERM and the
+  that sees no frame (a sweep's change is on disk before it is written and put back on every way
+  out: end, failed load, signal, panic; a ring that cannot be put back is a finding and `probe
+  restore` retries it; IRQs are read again after a ring change); restore on normal exit, error, SIGINT/SIGTERM and the
   cap against a fake knob backend; a stale ledger restored by the next
   probe, listed by `probe status`, applied by `probe restore`; the
   post-restore diff.
@@ -540,15 +581,12 @@ well-formed, else from `/etc/p-usher.toml`.
   checked on a host. It decides whether A4–A6 and `cycle` apply there or
   the report stops at A1–A3 and A7–A8.
 
-- **Knobs of `probe nic-sweep`.** Ring sizes, coalescing and link admin state
-  have no `Change` variant and no `Knobs` method: p-roc dropped its `Ethtool`
-  variant (2026-11-26) because it needed netlink, and no netlink crate is in
-  `Cargo.lock`; the reads of p-rover go through the `ethtool` binary. Writing
-  them through the binary or through netlink, and with which variants, decides
-  how the ledger records and restores them. The sweep also needs a raw packet
-  socket (`CAP_NET_RAW`) and a cabled pair, neither of which the agent guest has.
-
 ## Resolved
+
+- **Knobs of `probe nic-sweep`** (decided 2026-12-17, the operator's answer c): ring size, rx
+  coalescing and the admin state are written through the ioctls `SIOCETHTOOL` and
+  `SIOCSIFFLAGS` over `libc`, as the `Change` variants `SetRing`, `SetCoalesce` and
+  `SetLinkUp` of p-roc; no fetch. `doc/adr/nic-sweep-writes-its-knobs-through-the-ethtool-ioctl.md`.
 
 - **BPF toolchain** (decided 2026-11-11): aya in userspace (pure Rust, does
   the CO-RE relocations itself); the BPF objects built by the maintainer

@@ -1,6 +1,6 @@
-//! An armed probe that runs one child: the lock, the restore of what a dead
-//! probe left, the ledger, the child recorded right after its spawn, the wait
-//! under a wall-clock cap and the signals, and the restore on every way out.
+//! An armed probe: the lock, the restore of what a dead probe left, the ledger, and the restore on
+//! every way out. [`run`] runs one child (recorded right after its spawn, waited for under a
+//! wall-clock cap and the signals); [`under_ledger`] runs a body that writes knobs itself.
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -174,6 +174,61 @@ pub fn run(
     let _ = child.wait();
     let stdout = out.and_then(|h| h.join().ok()).unwrap_or_default();
     Ok(Run { id, ended, stdout, clean })
+}
+
+/// What [`under_ledger`] left behind.
+#[derive(Debug)]
+pub struct Held {
+    /// The ledger's id.
+    pub id: String,
+    /// What the restore left open: false when an entry was skipped or failed.
+    pub clean: bool,
+    /// Why the ledger could not be written during the restore, when it could not.
+    pub error: Option<String>,
+}
+
+/// Takes the lock, restores what a dead probe left, opens a ledger and runs `body` with it; the
+/// restore runs whichever way `body` ends, also when it panics (the panic then goes on). The
+/// body's knobs are written through the ledger, which holds each entry on disk before its knob
+/// changes.
+///
+/// # Errors
+/// A refusal: the lock is held, a stale ledger could not be restored, the ledger could not be made.
+/// Nothing but the ledger directory, its lock file and the restore of a stale ledger was touched.
+pub fn under_ledger<R>(
+    env: &Env,
+    hands: &mut Hands<'_>,
+    tool: &str,
+    report: &mut Report,
+    body: impl FnOnce(&mut Ledger<'_>, &mut Hands<'_>, &mut Report) -> R,
+) -> Result<(R, Held), Refusal> {
+    let dir = &env.config.probe.ledger_dir;
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(dir)
+            .map_err(|e| format!("ledger directory {}: {e}", dir.display()))?;
+    }
+    let lock = Lock::take(dir).map_err(|e| match e {
+        LedgerError::Busy(_) => "guard lock".to_string(),
+        other => format!("lock: {other}"),
+    })?;
+    store::restore_stale(report, dir, &lock, hands.knobs)?;
+    let id = store::new_id(env);
+    let mut ledger =
+        Ledger::create(&dir.join(&id), &lock, &id, tool, hands.knobs).map_err(|e| format!("ledger: {e}"))?;
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&mut ledger, hands, report)));
+    let restored = ledger.restore(hands.knobs, false);
+    let (clean, error) = match &restored {
+        Ok(r) => (store::report_restore(report, &id, &r.handled, hands.knobs), None),
+        Err(e) => (false, Some(format!("restore: {e}"))),
+    };
+    match outcome {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(r) => Ok((r, Held { id, clean, error })),
+    }
 }
 
 /// Waits for the child; a signal or the cap ends the wait with the child still running.

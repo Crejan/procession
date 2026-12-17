@@ -1,4 +1,4 @@
-//! `Change`: what a tool does to a thread or an IRQ, carrying the value it
+//! `Change`: what a tool does to a thread, an IRQ or an interface, carrying the value it
 //! replaces so it can be checked before it is applied and reverted after.
 //! The on-disk record of applied changes is [`crate::ledger`].
 
@@ -61,6 +61,39 @@ pub enum Change {
         /// The wanted value.
         to: u8,
     },
+    /// Rx and tx ring size of an interface (`ETHTOOL_SRINGPARAM`).
+    SetRing {
+        /// The interface.
+        ifname: String,
+        /// Its index when the change was made: an interface replaced since is gone, not another one.
+        ifindex: u32,
+        /// The live value, rx and tx.
+        from: (u32, u32),
+        /// The wanted value, rx and tx.
+        to: (u32, u32),
+    },
+    /// Rx coalescing of an interface in microseconds (`ETHTOOL_SCOALESCE`).
+    SetCoalesce {
+        /// The interface.
+        ifname: String,
+        /// Its index when the change was made.
+        ifindex: u32,
+        /// The live value (`rx-usecs`).
+        from: u32,
+        /// The wanted value.
+        to: u32,
+    },
+    /// The admin state of an interface (`IFF_UP`, not the carrier).
+    SetLinkUp {
+        /// The interface.
+        ifname: String,
+        /// Its index when the change was made.
+        ifindex: u32,
+        /// The live value.
+        from: bool,
+        /// The wanted value.
+        to: bool,
+    },
 }
 
 impl Change {
@@ -75,6 +108,11 @@ impl Change {
             Self::SetIrqThreadPriority { irq, tid, from, to } => {
                 Self::SetIrqThreadPriority { irq, tid, from: to, to: from }
             }
+            Self::SetRing { ifname, ifindex, from, to } => Self::SetRing { ifname, ifindex, from: to, to: from },
+            Self::SetCoalesce { ifname, ifindex, from, to } => {
+                Self::SetCoalesce { ifname, ifindex, from: to, to: from }
+            }
+            Self::SetLinkUp { ifname, ifindex, from, to } => Self::SetLinkUp { ifname, ifindex, from: to, to: from },
         }
     }
 
@@ -86,7 +124,9 @@ impl Change {
             | Self::SetPolicy { tid, .. }
             | Self::SetNice { tid, .. }
             | Self::SetIrqThreadPriority { tid, .. } => Some(*tid),
-            Self::SetIrqAffinity { .. } => None,
+            Self::SetIrqAffinity { .. } | Self::SetRing { .. } | Self::SetCoalesce { .. } | Self::SetLinkUp { .. } => {
+                None
+            }
         }
     }
 
@@ -98,10 +138,14 @@ impl Change {
             Self::SetPolicy { from, .. } => policy_text(*from),
             Self::SetNice { from, .. } => from.to_string(),
             Self::SetIrqThreadPriority { from, .. } => from.to_string(),
+            Self::SetRing { from, .. } => ring_text(*from),
+            Self::SetCoalesce { from, .. } => from.to_string(),
+            Self::SetLinkUp { from, .. } => link_text(*from),
         }
     }
 
-    /// The live value as text: a CPU list, `fifo 50`, a nice value, a priority.
+    /// The live value as text: a CPU list, `fifo 50`, a nice value, a priority, `rx 512 tx 512`, a
+    /// number of microseconds, `up` or `down`.
     ///
     /// # Errors
     /// What the read returned; [`sys::is_gone`] holds when the thread or IRQ does not exist.
@@ -112,6 +156,18 @@ impl Change {
             Self::SetNice { tid, .. } => k.nice(*tid)?.to_string(),
             Self::SetIrqAffinity { irq, .. } => k.irq_affinity(*irq)?.to_string(),
             Self::SetIrqThreadPriority { tid, .. } => k.policy(*tid)?.1.to_string(),
+            Self::SetRing { ifname, ifindex, .. } => {
+                same_interface(k, ifname, *ifindex)?;
+                ring_text(k.ring(ifname)?)
+            }
+            Self::SetCoalesce { ifname, ifindex, .. } => {
+                same_interface(k, ifname, *ifindex)?;
+                k.rx_usecs(ifname)?.to_string()
+            }
+            Self::SetLinkUp { ifname, ifindex, .. } => {
+                same_interface(k, ifname, *ifindex)?;
+                link_text(k.link_up(ifname)?)
+            }
         })
     }
 
@@ -123,6 +179,9 @@ impl Change {
             Self::SetIrqAffinity { irq, to, .. } => k.set_irq_affinity(*irq, to),
             // The kernel runs an IRQ thread under SCHED_FIFO.
             Self::SetIrqThreadPriority { tid, to, .. } => k.set_policy(*tid, Policy::Fifo, *to),
+            Self::SetRing { ifname, to, .. } => k.set_ring(ifname, to.0, to.1),
+            Self::SetCoalesce { ifname, to, .. } => k.set_rx_usecs(ifname, *to),
+            Self::SetLinkUp { ifname, to, .. } => k.set_link_up(ifname, *to),
         }
     }
 
@@ -167,6 +226,21 @@ impl Change {
                 Self::SetIrqThreadPriority { irq, tid, from, .. },
                 Self::SetIrqThreadPriority { irq: i, tid: t, to, .. },
             ) if irq == i && tid == t => Some(Self::SetIrqThreadPriority { irq, tid, from, to }),
+            (Self::SetRing { ifname, ifindex, from, .. }, Self::SetRing { ifname: n, ifindex: x, to, .. })
+                if ifname == n && ifindex == x =>
+            {
+                Some(Self::SetRing { ifname, ifindex, from, to })
+            }
+            (Self::SetCoalesce { ifname, ifindex, from, .. }, Self::SetCoalesce { ifname: n, ifindex: x, to, .. })
+                if ifname == n && ifindex == x =>
+            {
+                Some(Self::SetCoalesce { ifname, ifindex, from, to })
+            }
+            (Self::SetLinkUp { ifname, ifindex, from, .. }, Self::SetLinkUp { ifname: n, ifindex: x, to, .. })
+                if ifname == n && ifindex == x =>
+            {
+                Some(Self::SetLinkUp { ifname, ifindex, from, to })
+            }
             _ => None,
         }
     }
@@ -178,6 +252,10 @@ impl Change {
             Self::SetIrqAffinity { .. } => {
                 Some("the kernel picks the effective CPU inside the mask; it may differ from the one before")
             }
+            Self::SetRing { .. } => Some(
+                "the device may have reset: the link went down and up, its counters restarted, its IRQ vectors may be allocated again with another affinity or number",
+            ),
+            Self::SetLinkUp { .. } => Some("the peer saw the carrier go and come back"),
             _ => None,
         }
     }
@@ -185,6 +263,20 @@ impl Change {
 
 fn policy_text((policy, priority): (Policy, u8)) -> String {
     format!("{} {priority}", policy.short())
+}
+
+fn ring_text((rx, tx): (u32, u32)) -> String {
+    format!("rx {rx} tx {tx}")
+}
+
+fn link_text(up: bool) -> String {
+    (if up { "up" } else { "down" }).into()
+}
+
+/// The interface still has the index the change recorded; otherwise it is gone (a replaced
+/// interface is not the one the change was made on).
+fn same_interface(k: &mut dyn Knobs, ifname: &str, ifindex: u32) -> io::Result<()> {
+    if k.if_index(ifname)? == ifindex { Ok(()) } else { Err(io::ErrorKind::NotFound.into()) }
 }
 
 /// What [`Change::apply`] did.
@@ -203,7 +295,7 @@ pub enum Applied {
         /// The live value.
         live: String,
     },
-    /// Not written: the thread or IRQ does not exist.
+    /// Not written: the thread, IRQ or interface does not exist.
     Gone,
     /// Not written: the write itself failed, the value is as it was.
     Refused {
@@ -290,6 +382,9 @@ mod tests {
             Change::SetPolicy { tid: 1, from: (Policy::Other, 0), to: (Policy::Fifo, 50) },
             Change::SetIrqAffinity { irq: 30, from: set("0-3"), to: set("") },
             Change::SetNice { tid: 1, from: -5, to: 0 },
+            Change::SetRing { ifname: "lan0".into(), ifindex: 3, from: (512, 256), to: (64, 64) },
+            Change::SetCoalesce { ifname: "lan0".into(), ifindex: 3, from: 0, to: 50 },
+            Change::SetLinkUp { ifname: "lan0".into(), ifindex: 3, from: false, to: true },
         ] {
             assert_eq!(serde_json::from_str::<Change>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
         }

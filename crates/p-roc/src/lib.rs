@@ -14,6 +14,7 @@ pub mod error;
 pub mod fd;
 pub mod fieldbus;
 pub mod host;
+pub mod ifctl;
 pub mod irq;
 pub mod ledger;
 pub mod limits;

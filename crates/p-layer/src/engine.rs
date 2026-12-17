@@ -623,7 +623,7 @@ fn replaced(request: &Request, knobs: &mut dyn Knobs) -> Option<&'static str> {
     }
 }
 
-/// The knob of a thread change; `None` for an IRQ's.
+/// The knob of a thread change; `None` for an IRQ's or an interface's.
 fn knob_of(change: &Change) -> Option<Knob> {
     use crate::authz::NewPolicy;
     Some(match change {
@@ -633,7 +633,11 @@ fn knob_of(change: &Change) -> Option<Knob> {
             from: NewPolicy::from_parts(from.0, from.1)?,
             to: NewPolicy::from_parts(to.0, to.1)?,
         }),
-        Change::SetIrqAffinity { .. } | Change::SetIrqThreadPriority { .. } => return None,
+        Change::SetIrqAffinity { .. }
+        | Change::SetIrqThreadPriority { .. }
+        | Change::SetRing { .. }
+        | Change::SetCoalesce { .. }
+        | Change::SetLinkUp { .. } => return None,
     })
 }
 

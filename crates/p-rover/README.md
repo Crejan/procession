@@ -35,11 +35,11 @@ Probe (loads the host):
 | `probe jitter [--duration 60s] [--arm]` | evaluates the limits and every guard, lists what each guard checked and the cyclictest call; with `--arm` and every guard clear it runs cyclictest as a child under a ledger and reports min/avg/max and the count at or over the threshold per thread |
 | `probe status` | every ledger under `[probe] ledger_dir` and where it stands: `restored`, `running`, `stale` (a probe died), `kept` (the revert file of an `apply`) |
 | `probe restore [--force] <id> \| --all` | puts back what a probe left; `--all` takes the stale ledgers, a kept one only by its id |
-| `probe nic-sweep` | refuses: not built (see the SPEC) |
+| `probe nic-sweep <if> [--matrix quick\|full] [--cell 5s] [--arm]` | the loopback harness on the configured cabled pair (`[probe.nic_sweep] pair = [sender, receiver]`, `<if>` the receiver): frames from the sender to the receiver under a matrix of ring size, rx coalescing, IRQ core and an RT hog, with the receiver's drop counters and the frames lost per cell. Refuses outside its limits, with a guard that matches, without a pair, two isolated CPUs and a housekeeping one, a ring above `ring_small`, a raw packet socket (`CAP_NET_RAW`) or `--arm`; with `--arm` it changes the ring, rx-usecs, the IRQ affinity and the admin state of the pair through the ledger and puts each back on every way out. Its writes need `CAP_NET_ADMIN`; they and the frames have run only against fakes, a sweep on a cabled pair is the operator's check |
 | `apply <report.json> [--only <id>...] [--dry-run]` | writes the changes the findings of a report recommend, each checked against the live value, through a ledger that is the revert file |
 | `revert <revert-file> [--force]` | puts back what `apply` changed |
 
-`probe jitter --arm`, `probe restore`, `apply` (not `--dry-run`) and `revert`
+`probe jitter --arm`, `probe nic-sweep --arm`, `probe restore`, `apply` (not `--dry-run`) and `revert`
 change the live host and refuse `--proc-root`, `--sys-root` and `--dev-root`.
 
 ## Conventions

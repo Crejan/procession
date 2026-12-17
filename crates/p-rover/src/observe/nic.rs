@@ -190,6 +190,19 @@ fn counters(env: &Env, iface: &str, report: &mut Report) -> BTreeMap<String, u64
     all
 }
 
+/// The IRQs of an interface: the device's MSI vectors, else the rows of `/proc/interrupts` that carry
+/// the interface name.
+pub(crate) fn irq_numbers(
+    interface: &Interface,
+    interrupts: &Result<p_roc::irq::Interrupts, p_roc::Error>,
+) -> Vec<u32> {
+    let mut irqs = interface.irqs.clone();
+    if let (true, Ok(i)) = (irqs.is_empty(), interrupts) {
+        irqs = i.rows.iter().filter(|r| r.name.contains(&interface.name)).filter_map(|r| r.id.parse().ok()).collect();
+    }
+    irqs
+}
+
 /// Runs `nic`.
 ///
 /// # Errors
@@ -312,12 +325,8 @@ fn statics(env: &Env, args: &Args, interface: &Interface, report: &mut Report) -
         report.findings.extend(interface_findings(interface, &data));
     }
 
-    // IRQs: the device's MSI vectors, else the rows of /proc/interrupts that carry the interface name.
     let interrupts = irq::read_interrupts(&env.root);
-    let mut irqs = interface.irqs.clone();
-    if let (true, Ok(i)) = (irqs.is_empty(), &interrupts) {
-        irqs = i.rows.iter().filter(|r| r.name.contains(&iface)).filter_map(|r| r.id.parse().ok()).collect();
-    }
+    let irqs = irq_numbers(interface, &interrupts);
     let scan = irq::read_irqs(&env.root)?;
     report.unreadable(scan.unreadable);
     let threads = task::scan(&env.root, |s| s.comm.starts_with("irq/"))?;

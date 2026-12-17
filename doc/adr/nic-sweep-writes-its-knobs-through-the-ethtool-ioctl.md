@@ -2,9 +2,14 @@
 id: nic-sweep-writes-its-knobs-through-the-ethtool-ioctl
 title: probe nic-sweep writes ring, coalescing and link admin state through the ethtool ioctl, as Change variants of p-roc
 date: 2026-12-17
-status: proposed
+status: accepted
 ---
 # probe nic-sweep writes ring, coalescing and link admin state through the ethtool ioctl, as Change variants of p-roc
+
+Accepted on 2026-12-17 by the operator, answer c: "nic-sweep writes ring size, rx
+coalescing and the link state through the ioctls SIOCETHTOOL and SIOCSIFFLAGS
+over libc 0.2.191 (already in Cargo.lock), with the three new variants in p-roc
+(SetRing, SetCoalesce, SetLinkUp); no fetch."
 
 ## Context
 

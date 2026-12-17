@@ -47,7 +47,8 @@ differently, and each has its own idea of which CPUs are isolated.
 | `irq` | `/proc/interrupts` (per-CPU counts, chip, name, devices, the named rows `LOC`, `CAL`, `RES`, `TLB`), `/proc/irq/<n>/{smp,effective}_affinity_list`, IRQ thread by comm `irq/<n>-<name>` | clockwork `irqs`, aidx `rt irq` |
 | `pci` | network-class devices, bound driver, kernel bypass (`vfio-pci`, `uio_pci_generic`, `igb_uio`) | p-rover |
 | `fieldbus` | interfaces matching configured globs; evidence that a fieldbus master runs (packet sockets by ethertype, sockets on fieldbus interfaces, `ec_master`/`ec_generic`, kernel-bypass binding) | aidxdiag `fieldbus_evidence` |
-| `sys` | writers: thread affinity, scheduler policy and priority, nice, IRQ affinity, `mlockall`, `gettid`; behind `trait Knobs` with a fake for tests | p-usher `sys`, clockwork `writers` |
+| `sys` | writers: thread affinity, scheduler policy and priority, nice, IRQ affinity, `mlockall`, `gettid`, and an interface's ring, rx coalescing and admin state; behind `trait Knobs` with a fake for tests |
+| `ifctl` | the interface knobs through the ioctls `SIOCETHTOOL` (`ETHTOOL_GRINGPARAM`/`SRINGPARAM`, `GCOALESCE`/`SCOALESCE`), `SIOCGIFFLAGS`/`SIOCSIFFLAGS` (`IFF_UP`) and `SIOCGIFINDEX`, over `libc`; the two ethtool structs are defined by hand (`repr(C)`), the unsafe code of the crate for them lives in this one module, each block with its safety comment; no package beyond `libc`, no netlink | the nic-sweep probe of p-rover | p-usher `sys`, clockwork `writers` |
 | `change` | `Change` (below), apply with a check of `from` against the live value, revert; `Ledger`: the on-disk record of entries, each a value (a `Change`, the value read back after it was applied, the start time of a thread it names) or a child (pid, start time), with a state per entry, fsynced before each change; restored children first, then values last to first | p-rover spec, aidxdiag `Probe` |
 | `describe` | one-line explanations and documentation links for thread comms, IRQ names and kernel parameters, so a report and a web page say the same | clockwork `descriptions` |
 | `stats` | percentiles, log2 histograms | p-rover, clockwork |
@@ -66,6 +67,9 @@ enum Change {                  // each carries the value it replaces
     SetNice { tid, from: i8, to: i8 },
     SetIrqAffinity { irq, from: CpuSet, to: CpuSet },
     SetIrqThreadPriority { irq, tid, from: u8, to: u8 },
+    SetRing { ifname, ifindex, from: (u32, u32), to: (u32, u32) },   // rx and tx ring size
+    SetCoalesce { ifname, ifindex, from: u32, to: u32 },             // rx-usecs
+    SetLinkUp { ifname, ifindex, from: bool, to: bool },             // IFF_UP, not the carrier
 }
 
 enum Applied {
@@ -92,6 +96,27 @@ it differs from `to`, and a later check compares against it.
 `live` against the read-back and then uses `revert().apply_unchecked(k)`.
 
 A `SetPolicy` keeps the `SCHED_RESET_ON_FORK` flag the thread carries.
+
+The three interface variants carry the interface's index as well as its name. Every read and write
+first compares the live index of the name with the recorded one: an interface that was replaced
+since (another index) or removed is `Gone`, never another device. Their text forms are `rx 512 tx 512`,
+a number of microseconds, and `up` or `down`. A write is a read-modify-write of the whole ioctl
+struct: the fields the change does not name keep the value the read returned, so a field another
+writer changes between the read and the write is overwritten. The kernel's errno is kept as it came
+(`EPERM` without `CAP_NET_ADMIN`, `EINVAL` beyond the driver's maximum, `ENOMEM` for a ring that
+does not fit, `EOPNOTSUPP` for a driver without the setting); a missing interface is `Gone`. A
+`SetRing` has the side effect that the device may have reset (the link went down and up, counters
+restarted, IRQ vectors allocated again with another affinity or number), a `SetLinkUp` that the peer
+saw the carrier go; a `SetCoalesce` has none beyond the value. A ring is not put back by writing the
+old value: the device may refuse it (`ENOMEM`), which is a failed entry.
+
+Built: these three variants, `Knobs` methods for them (default `Unsupported`, so a `Knobs` of
+another crate still builds), `SystemKnobs` over `ifctl`, `FakeKnobs` with `FakeIface`. Not built:
+channels (`ETHTOOL_SCHANNELS`) and EEE (`ETHTOOL_SEEE`), which the `multi-queue` and `eee-on` rules
+name; the same transport serves them when they get variants. The write ioctls are checked only
+against the fake: the guest has no `CAP_NET_ADMIN`; the read ioctls ran for real on the guest's
+interfaces (index and admin state of `lo`, `EOPNOTSUPP` for the ring of `lo` and of the guest's
+veth). A write on a host with a driver is the operator's check at the release candidate.
 
 ### Isolation
 
@@ -150,6 +175,7 @@ exact minor version and are released from the same workspace.
 - Every reader against fixture trees, including kernels without
   `CONFIG_SCHED_DEBUG` (no `sched` file) and without BTF.
 - `CpuSet`: list and mask round trips, malformed input, bounds.
+- The ethtool structs against the kernel's header (size and member offsets, command numbers), and the read ioctls on the loopback interface.
 - `Change::apply` against the fake `Knobs`: done, skipped on a moved value,
   gone, failed; revert restores; the ledger survives a simulated crash
   between record and change.

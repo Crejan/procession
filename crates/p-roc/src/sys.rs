@@ -1,4 +1,5 @@
-//! The writers: affinity, scheduler policy, nice, IRQ affinity, memory locking. The syscalls are
+//! The writers: affinity, scheduler policy, nice, IRQ affinity, memory locking, and the interface
+//! knobs of [`crate::ifctl`] (ring, rx coalescing, admin state). The syscalls are
 //! Linux only; elsewhere they return `Unsupported` so the crate still builds and its pure parts can
 //! be tested. The IRQ affinity is a file under the [`Root`], so it is written on any OS.
 //!
@@ -264,6 +265,34 @@ pub trait Knobs {
     fn start_time(&mut self, pid: i32) -> io::Result<u64>;
     /// Sends `signal` to a process.
     fn signal(&mut self, pid: i32, signal: i32) -> io::Result<()>;
+    /// The index of an interface; `NotFound` when it does not exist.
+    fn if_index(&mut self, _ifname: &str) -> io::Result<u32> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The rx and tx ring sizes of an interface.
+    fn ring(&mut self, _ifname: &str) -> io::Result<(u32, u32)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Sets the rx and tx ring sizes of an interface.
+    fn set_ring(&mut self, _ifname: &str, _rx: u32, _tx: u32) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The rx coalescing of an interface in microseconds.
+    fn rx_usecs(&mut self, _ifname: &str) -> io::Result<u32> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Sets the rx coalescing of an interface in microseconds.
+    fn set_rx_usecs(&mut self, _ifname: &str, _usecs: u32) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Whether an interface is administratively up (`IFF_UP`).
+    fn link_up(&mut self, _ifname: &str) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Sets or clears `IFF_UP` of an interface.
+    fn set_link_up(&mut self, _ifname: &str, _up: bool) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// [`Knobs`] of the live host: the syscalls above, and `/proc` under a [`Root`].
@@ -332,6 +361,34 @@ impl Knobs for SystemKnobs {
     fn signal(&mut self, pid: i32, sig: i32) -> io::Result<()> {
         signal(pid, sig)
     }
+
+    fn if_index(&mut self, ifname: &str) -> io::Result<u32> {
+        crate::ifctl::if_index(ifname)
+    }
+
+    fn ring(&mut self, ifname: &str) -> io::Result<(u32, u32)> {
+        crate::ifctl::ring(ifname)
+    }
+
+    fn set_ring(&mut self, ifname: &str, rx: u32, tx: u32) -> io::Result<()> {
+        crate::ifctl::set_ring(ifname, rx, tx)
+    }
+
+    fn rx_usecs(&mut self, ifname: &str) -> io::Result<u32> {
+        crate::ifctl::rx_usecs(ifname)
+    }
+
+    fn set_rx_usecs(&mut self, ifname: &str, usecs: u32) -> io::Result<()> {
+        crate::ifctl::set_rx_usecs(ifname, usecs)
+    }
+
+    fn link_up(&mut self, ifname: &str) -> io::Result<bool> {
+        crate::ifctl::link_up(ifname)
+    }
+
+    fn set_link_up(&mut self, ifname: &str, up: bool) -> io::Result<()> {
+        crate::ifctl::set_link_up(ifname, up)
+    }
 }
 
 /// A task of [`FakeKnobs`]: a thread with its values, and a process a signal can end.
@@ -368,6 +425,31 @@ pub struct FakeIrq {
     pub managed: bool,
 }
 
+/// An interface of [`FakeKnobs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeIface {
+    /// Its index; a replaced interface has another.
+    pub index: u32,
+    /// Current rx and tx ring.
+    pub ring: (u32, u32),
+    /// Largest rx and tx ring; a write beyond it is `EINVAL`.
+    pub ring_max: (u32, u32),
+    /// Rx coalescing in microseconds.
+    pub rx_usecs: u32,
+    /// `IFF_UP`.
+    pub up: bool,
+    /// Every write to this interface fails with this errno (`EPERM`, `ENOMEM`), and changes nothing.
+    pub write_fails: Option<i32>,
+}
+
+impl FakeIface {
+    /// An interface that is up, with rings of 512 (largest 4096) and no coalescing.
+    #[must_use]
+    pub fn new(index: u32) -> Self {
+        Self { index, ring: (512, 512), ring_max: (4096, 4096), rx_usecs: 0, up: true, write_fails: None }
+    }
+}
+
 /// [`Knobs`] over tables a test fills and changes between calls, which is how a third party's
 /// write, an exited thread or a reused pid is played. Every write and signal is logged in order,
 /// refused ones included.
@@ -379,8 +461,10 @@ pub struct FakeKnobs {
     pub irqs: BTreeMap<u32, FakeIrq>,
     /// The writes and signals asked for, as text: `set_affinity 7 2-3`, `signal 40 15`.
     pub log: Vec<String>,
-    /// Every read of a value (affinity, policy, nice, IRQ affinity) fails with this errno.
+    /// Every read of a value (affinity, policy, nice, IRQ affinity, interface knobs) fails with this errno.
     pub reads_fail: Option<i32>,
+    /// Interfaces by name.
+    pub ifaces: BTreeMap<String, FakeIface>,
 }
 
 impl FakeKnobs {
@@ -394,6 +478,20 @@ impl FakeKnobs {
 
     fn irq(&mut self, irq: u32) -> io::Result<&mut FakeIrq> {
         self.irqs.get_mut(&irq).ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    fn iface(&mut self, name: &str) -> io::Result<&mut FakeIface> {
+        self.ifaces.get_mut(name).ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    /// A write to an interface: logged, then refused when the interface is set to refuse.
+    fn iface_write(&mut self, name: &str, verb: &str, value: String) -> io::Result<&mut FakeIface> {
+        self.log.push(format!("{verb} {name} {value}"));
+        let i = self.iface(name)?;
+        match i.write_fails {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => Ok(i),
+        }
     }
 }
 
@@ -472,6 +570,45 @@ impl Knobs for FakeKnobs {
         if signal == libc::SIGKILL || (signal != 0 && !ignores) {
             self.tasks.remove(&pid);
         }
+        Ok(())
+    }
+
+    fn if_index(&mut self, ifname: &str) -> io::Result<u32> {
+        self.readable()?;
+        Ok(self.iface(ifname)?.index)
+    }
+
+    fn ring(&mut self, ifname: &str) -> io::Result<(u32, u32)> {
+        self.readable()?;
+        Ok(self.iface(ifname)?.ring)
+    }
+
+    fn set_ring(&mut self, ifname: &str, rx: u32, tx: u32) -> io::Result<()> {
+        let i = self.iface_write(ifname, "set_ring", format!("{rx} {tx}"))?;
+        if rx == 0 || tx == 0 || rx > i.ring_max.0 || tx > i.ring_max.1 {
+            return Err(einval());
+        }
+        i.ring = (rx, tx);
+        Ok(())
+    }
+
+    fn rx_usecs(&mut self, ifname: &str) -> io::Result<u32> {
+        self.readable()?;
+        Ok(self.iface(ifname)?.rx_usecs)
+    }
+
+    fn set_rx_usecs(&mut self, ifname: &str, usecs: u32) -> io::Result<()> {
+        self.iface_write(ifname, "set_rx_usecs", usecs.to_string())?.rx_usecs = usecs;
+        Ok(())
+    }
+
+    fn link_up(&mut self, ifname: &str) -> io::Result<bool> {
+        self.readable()?;
+        Ok(self.iface(ifname)?.up)
+    }
+
+    fn set_link_up(&mut self, ifname: &str, up: bool) -> io::Result<()> {
+        self.iface_write(ifname, "set_link_up", up.to_string())?.up = up;
         Ok(())
     }
 }

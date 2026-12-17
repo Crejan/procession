@@ -580,7 +580,7 @@ fn restore_value(
 mod tests {
     use super::*;
     use crate::cpuset::CpuSet;
-    use crate::sys::{FakeIrq, FakeKnobs, FakeTask};
+    use crate::sys::{FakeIface, FakeIrq, FakeKnobs, FakeTask};
 
     fn set(s: &str) -> CpuSet {
         s.parse().unwrap()
@@ -650,6 +650,45 @@ mod tests {
         assert_eq!(k.tasks[&7].affinity, set("0-3"));
         assert_eq!(k.irqs[&30].affinity, set("0-3"));
         assert_eq!(states(&read(&dir).unwrap()), [State::Restored, State::Restored]);
+    }
+
+    #[test]
+    fn an_interface_change_is_on_disk_before_the_write_and_a_replaced_interface_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a");
+        let lock = Lock::take(tmp.path()).unwrap();
+        let mut k = FakeKnobs::default();
+        k.ifaces.insert("lan0".into(), FakeIface { up: false, ..FakeIface::new(5) });
+        let mut ledger = Ledger::create(&dir, &lock, "a", "test", &mut k).unwrap();
+        let (ifname, ifindex) = ("lan0".to_string(), 5);
+        let changes = [
+            Change::SetLinkUp { ifname: ifname.clone(), ifindex, from: false, to: true },
+            Change::SetRing { ifname: ifname.clone(), ifindex, from: (512, 512), to: (256, 256) },
+            Change::SetCoalesce { ifname: ifname.clone(), ifindex, from: 0, to: 50 },
+        ];
+        for c in &changes {
+            assert!(matches!(ledger.apply(c, &mut k).unwrap(), Applied::Done { .. }));
+        }
+        // Every knob was written after its entry was saved: a writer that died here leaves them all.
+        assert_eq!(states(&read(&dir).unwrap()), [State::Applied, State::Applied, State::Applied]);
+        assert_eq!(k.log, ["set_link_up lan0 true", "set_ring lan0 256 256", "set_rx_usecs lan0 50"]);
+        assert!(ledger.restore(&mut k, false).unwrap().clean());
+        assert_eq!(k.ifaces["lan0"], FakeIface { up: false, ..FakeIface::new(5) });
+
+        // A replaced interface (another index) is not written: its entry is Gone.
+        let dir = tmp.path().join("b");
+        let mut ledger = Ledger::create(&dir, &lock, "b", "test", &mut k).unwrap();
+        ledger.apply(&changes[1], &mut k).unwrap();
+        k.ifaces.get_mut("lan0").unwrap().index = 9;
+        let writes = k.log.len();
+        assert_eq!(
+            states(&{
+                ledger.restore(&mut k, false).unwrap();
+                read(&dir).unwrap()
+            }),
+            [State::Gone]
+        );
+        assert_eq!(k.log.len(), writes);
     }
 
     #[test]

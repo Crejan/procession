@@ -4,9 +4,11 @@
 //! writes ([`session`]), and the verbs that read and restore it ([`store`]).
 
 pub mod jitter;
+pub mod nic_sweep;
 pub mod session;
 pub mod signals;
 pub mod store;
+pub mod sweep_load;
 
 use std::path::Path;
 

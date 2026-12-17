@@ -9,6 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use p_roc::{CpuSet, Root};
 use p_rover::observe::{clock, cmdline, hung, irq, lastboot, nic, procs, sched, serial};
 use p_rover::probe::jitter;
+use p_rover::probe::nic_sweep;
 use p_rover::probe::session;
 use p_rover::probe::store::{self, Which};
 use p_rover::{Config, Env, Error, Report, render};
@@ -190,11 +191,19 @@ enum ProbeCmd {
         /// The ledger's id, as `probe status` lists it.
         id: Option<String>,
     },
-    /// Loopback NIC sweep; refused: this version does not have it.
+    /// Loopback harness on the configured cabled pair: frames from the sender to the measured receiver under a matrix of ring size, rx coalescing, IRQ core and an RT hog (cost: heavy).
     NicSweep {
-        /// Ignored.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
-        rest: Vec<String>,
+        /// The measured receiver: the second interface of `[probe.nic_sweep] pair`.
+        iface: String,
+        /// Run it; without this the probe only reports its guards and refuses.
+        #[arg(long)]
+        arm: bool,
+        /// `quick`: the fault cell and one knob flipped at a time; `full`: all 16 cells. Default: the configured one.
+        #[arg(long)]
+        matrix: Option<nic_sweep::Matrix>,
+        /// The load of one cell, at most `[probe.nic_sweep] cell_max_duration`. Default: the configured one.
+        #[arg(long, value_parser = humantime::parse_duration)]
+        cell: Option<Duration>,
     },
 }
 
@@ -262,8 +271,11 @@ fn run(cli: &Cli) -> Result<Report, Error> {
             live_only(&env, "revert")?;
             apply::revert(&env, file, *force, None)
         }
-        Cmd::Probe { probe: ProbeCmd::NicSweep { .. } } => {
-            Err(Error::Refused("probe nic-sweep is not built in this version".into()))
+        Cmd::Probe { probe: ProbeCmd::NicSweep { iface, arm, matrix, cell } } => {
+            if *arm {
+                live_only(&env, "probe nic-sweep --arm")?;
+            }
+            nic_sweep::run(&env, &nic_sweep::Args { arm: *arm, iface: iface.clone(), matrix: *matrix, cell: *cell })
         }
     }
 }
