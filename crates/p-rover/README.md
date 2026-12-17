@@ -40,7 +40,7 @@ Probe (loads the host):
 | `revert <revert-file> [--force]` | puts back what `apply` changed |
 
 `probe jitter --arm`, `probe nic-sweep --arm`, `probe restore`, `apply` (not `--dry-run`) and `revert`
-change the live host and refuse `--proc-root`, `--sys-root` and `--dev-root`.
+change the live host and refuse `--proc-root`, `--sys-root`, `--dev-root`, `--etc-root` and `--boot-root`.
 
 ## Conventions
 
@@ -88,7 +88,7 @@ guard_paths = []           # paths whose existence refuses
 ledger_dir = "/run/p-rover/probe"
 
 [probe.jitter]
-max_duration = "5m"        # --duration above this refuses
+max_duration = "5m"        # --duration above this refuses; at most 24h
 priority = 80              # SCHED_FIFO priority, 1 to 99
 interval_us = 1000
 threshold_us = 100         # cyclictest's histogram width; its overflows are the count at or over it
@@ -111,8 +111,12 @@ exits, fails, on SIGINT, SIGTERM and SIGHUP, and at the wall-clock cap
 (`--duration` plus 10 s); it is idempotent. Each handled entry is a
 `restored` record with what the knob reads now against what was recorded.
 
-`apply` skips a change whose `from` is not the live value (it moved since the
-report) and a change that would leave a thread in what p-usher counts as a
+`apply` refuses a report of another host, of another schema or started before
+this boot, whole. It skips a change whose `from` is not the live value (it moved
+since the report), whose thread is not the one the report saw (another start
+time), that is not about the subject of its finding, whose `from` cannot be
+written back (a policy `revert` cannot set, a priority or nice value outside its
+range), and a change that would leave a thread in what p-usher counts as a
 violation (a FIFO or RR thread whose affinity meets housekeeping, judged after
 the change: a SCHED_OTHER thread may be moved onto housekeeping; with an empty
 allowed set the rule is off); it warns when a change of an IRQ's affinity will be undone at

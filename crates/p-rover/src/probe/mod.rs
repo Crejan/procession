@@ -11,6 +11,7 @@ pub mod store;
 pub mod sweep_load;
 
 use std::path::Path;
+use std::time::Duration;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use p_roc::fieldbus::{self, Evidence};
@@ -21,6 +22,10 @@ use crate::env::Env;
 use crate::error::Error;
 use crate::observe::{self, cmdline};
 use crate::report::Report;
+
+/// The longest `max_duration` a probe's configuration may name: a value above it is refused with the
+/// reason, so a run's deadline (`max_duration` plus the cap grace) is a time that exists.
+pub const LONGEST_MAX_DURATION: Duration = Duration::from_secs(24 * 3600);
 
 /// What one guard checked and what it found. A guard refuses when it matched
 /// something or could not read a source it needs.

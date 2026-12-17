@@ -1,7 +1,7 @@
 //! `prover`: one command per question about a realtime host.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -283,9 +283,14 @@ fn run(cli: &Cli) -> Result<Report, Error> {
 /// What writes knobs reads the host's own files: not a copy under `--proc-root` and the others.
 fn live_only(env: &Env, what: &str) -> Result<(), Error> {
     let sys = Root::system();
-    if env.root.proc != sys.proc || env.root.sys != sys.sys || env.root.dev != sys.dev {
+    if env.root.proc != sys.proc
+        || env.root.sys != sys.sys
+        || env.root.dev != sys.dev
+        || env.etc != Path::new("/etc")
+        || env.boot != Path::new("/boot")
+    {
         return Err(Error::Refused(format!(
-            "{what} works on the live host: --proc-root, --sys-root and --dev-root are for reading"
+            "{what} works on the live host: --proc-root, --sys-root, --dev-root, --etc-root and --boot-root are for reading"
         )));
     }
     Ok(())

@@ -67,6 +67,13 @@ pub fn limits(cfg: &JitterConfig, duration: Duration) -> Result<Limits, Vec<Stri
             None
         }
     });
+    if let Some(max) = max_duration.filter(|m| *m > super::LONGEST_MAX_DURATION) {
+        why.push(format!(
+            "[probe.jitter] max_duration {} is above the longest allowed, {}",
+            humantime::format_duration(max),
+            humantime::format_duration(super::LONGEST_MAX_DURATION)
+        ));
+    }
     if cfg.priority.is_some_and(|p| !(1..=99).contains(&p)) {
         why.push("[probe.jitter] priority must be 1 to 99".into());
     }

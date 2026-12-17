@@ -28,7 +28,7 @@ fn procs_json_on_stdout_with_exit_code_for_warnings() {
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["subcommand"], "procs");
-    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["schema_version"], 2);
     assert_eq!(v["mode"], "observe");
     assert_eq!(v["findings"][0]["id"], "rt-on-housekeeping");
 }

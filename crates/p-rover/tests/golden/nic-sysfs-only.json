@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "subcommand": "nic",
   "host": "testhost",
   "started_at": "2026-11-06T21:20:00Z",

@@ -11,8 +11,9 @@ use serde_json::value::RawValue;
 use crate::env::Env;
 use crate::sanitize;
 
-/// Version of the JSON layout; bumped on an incompatible change.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Version of the JSON layout; bumped on an incompatible change. 2: a thread subject carries
+/// the thread's start time and an IRQ subject its thread, which `apply` compares.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// How heavy a subcommand is on the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -56,6 +57,11 @@ pub enum Subject {
         tid: i32,
         /// Its comm.
         comm: String,
+        /// Its start time as the observer read it (`stat` field 22, ticks since boot): the tid
+        /// alone names a thread only until it ends. Absent where the finding came from a record
+        /// that does not carry one; `apply` changes no thread without it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start_time: Option<u64>,
     },
     /// An IRQ.
     Irq {
@@ -63,6 +69,9 @@ pub enum Subject {
         irq: u32,
         /// Its name.
         name: String,
+        /// Its IRQ thread, where a change names it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread: Option<IrqThreadRef>,
     },
     /// A network interface.
     Interface {
@@ -71,6 +80,15 @@ pub enum Subject {
     },
     /// The host as a whole.
     Host,
+}
+
+/// The IRQ thread a finding is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct IrqThreadRef {
+    /// Thread id.
+    pub tid: i32,
+    /// Its start time as the observer read it.
+    pub start_time: u64,
 }
 
 /// One number a finding rests on.
@@ -283,10 +301,14 @@ fn odd_subject(record: &Value, key: &str, raw: &str) -> Option<Subject> {
         return None;
     }
     if let Some(tid) = record.get("tid").and_then(Value::as_i64) {
-        return Some(Subject::Thread { tid: i32::try_from(tid).ok()?, comm: raw.to_string() });
+        return Some(Subject::Thread {
+            tid: i32::try_from(tid).ok()?,
+            comm: raw.to_string(),
+            start_time: record.get("start_time").and_then(Value::as_u64),
+        });
     }
     if let Some(irq) = record.get("irq").and_then(Value::as_u64) {
-        return Some(Subject::Irq { irq: u32::try_from(irq).ok()?, name: raw.to_string() });
+        return Some(Subject::Irq { irq: u32::try_from(irq).ok()?, name: raw.to_string(), thread: None });
     }
     Some(Subject::Interface { name: raw.to_string() })
 }

@@ -208,14 +208,16 @@ pub fn restore(env: &Env, k: &mut dyn Knobs, which: &Which, force: bool) -> Resu
         }
         _ => ledger_dirs(&env.config.probe.ledger_dir),
     };
-    // One lock for the ledger directory the targets live in.
-    let lock_dir = match &path_dir {
-        Some(dir) => dir
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| refuse(format!("{}: no ledger directory", dir.display())))?,
-        None => env.config.probe.ledger_dir.clone(),
-    };
+    // The lock is the configured ledger directory's, whatever the target is; a ledger outside it is
+    // not one this program wrote and is refused.
+    let lock_dir = env.config.probe.ledger_dir.clone();
+    if let Some(dir) = &path_dir {
+        let configured = std::fs::canonicalize(&lock_dir)
+            .map_err(|e| refuse(format!("ledger directory {}: {e}", lock_dir.display())))?;
+        if dir.parent() != Some(configured.as_path()) {
+            return Err(refuse(format!("{} is not in the ledger directory {}", dir.display(), lock_dir.display())));
+        }
+    }
     let lock = Lock::take(&lock_dir).map_err(|e| refuse(e.to_string()))?;
     for (id, path) in targets {
         let plan = ledger::read(&path).map_err(|e| refuse(format!("ledger {id}: {e}")))?;

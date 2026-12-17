@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::env::Env;
 use crate::error::Error;
 use crate::observe::{self, finish, nic};
-use crate::report::{Cost, Finding, Metric, Report, Severity, Subject};
+use crate::report::{Cost, Finding, IrqThreadRef, Metric, Report, Severity, Subject};
 
 /// Highest priority p-rover proposes for an IRQ thread: 99 is the kernel's own.
 const MAX_PROPOSED_PRIO: u8 = 98;
@@ -47,6 +47,7 @@ struct Queue {
 #[derive(Clone, Serialize)]
 struct IrqThread {
     tid: i32,
+    start_time: u64,
     policy: String,
     prio: u32,
 }
@@ -179,7 +180,12 @@ impl Ctx {
                         .irq_threads
                         .iter()
                         .find(|t| task::irq_thread(&t.stat.comm).is_some_and(|(i, _)| i == *n))
-                        .map(|t| IrqThread { tid: t.tid, policy: t.stat.policy.short(), prio: t.stat.rt_priority }),
+                        .map(|t| IrqThread {
+                            tid: t.tid,
+                            start_time: t.stat.start_time,
+                            policy: t.stat.policy.short(),
+                            prio: t.stat.rt_priority,
+                        }),
                     name,
                 }
             })
@@ -323,7 +329,11 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
                 report.findings.push(Finding {
                     id: "relative-sleep",
                     severity: Severity::Warn,
-                    subject: Subject::Thread { tid: t.tid, comm: t.stat.comm.clone() },
+                    subject: Subject::Thread {
+                        tid: t.tid,
+                        comm: t.stat.comm.clone(),
+                        start_time: Some(t.stat.start_time),
+                    },
                     evidence: vec![Metric::new("syscall_nr", s.nr), Metric::new("seen", "once, in a snapshot")],
                     recommendation: "the thread sleeps for a relative time, so every activation drifts by its own runtime; sleep until an absolute time (clock_nanosleep with TIMER_ABSTIME)".into(),
                     changes: Vec::new(),
@@ -348,7 +358,11 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
                 report.findings.push(Finding {
                     id: "rt-on-housekeeping",
                     severity: Severity::Warn,
-                    subject: Subject::Thread { tid: t.tid, comm: t.stat.comm.clone() },
+                    subject: Subject::Thread {
+                        tid: t.tid,
+                        comm: t.stat.comm.clone(),
+                        start_time: Some(t.stat.start_time),
+                    },
                     evidence: vec![
                         Metric::new("cpus_allowed", &t.status.cpus_allowed),
                         Metric::new("housekeeping_allowed", &outside),
@@ -379,7 +393,11 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
             report.findings.push(Finding {
                 id: "shared-rt-core",
                 severity: Severity::Warn,
-                subject: Subject::Thread { tid: t.tid, comm: t.stat.comm.clone() },
+                subject: Subject::Thread {
+                        tid: t.tid,
+                        comm: t.stat.comm.clone(),
+                        start_time: Some(t.stat.start_time),
+                    },
                 evidence: vec![
                     Metric::new("cpu", cpu),
                     Metric::new("threads_on_cpu", group.iter().map(|g| g.tid).collect::<Vec<_>>()),
@@ -526,7 +544,7 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
                 report.findings.push(Finding {
                     id: "irq-off-core",
                         severity: Severity::Warn,
-                        subject: Subject::Irq { irq: q.irq, name: q.name.clone() },
+                        subject: Subject::Irq { irq: q.irq, name: q.name.clone(), thread: None },
                         evidence: vec![Metric::new("interface", name), Metric::new("irq_effective", eff), Metric::new("thread_cpus", &pinned)],
                         recommendation: "the receive IRQ of the process's interface is delivered to a CPU the application thread does not run on; pin it to the thread's CPU".into(),
                         changes: pinned
@@ -543,7 +561,11 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
                 report.findings.push(Finding {
                     id: "irq-below-app",
                         severity: Severity::Warn,
-                        subject: Subject::Irq { irq: q.irq, name: q.name.clone() },
+                        subject: Subject::Irq {
+                            irq: q.irq,
+                            name: q.name.clone(),
+                            thread: Some(IrqThreadRef { tid: t.tid, start_time: t.start_time }),
+                        },
                         evidence: vec![Metric::new("interface", name), Metric::new("irq_thread_prio", t.prio), Metric::new("app_prio", app)],
                         recommendation: "the IRQ thread runs at a lower priority than the application thread it feeds and is preempted by it; raise it above".into(),
                         changes: vec![Change::SetIrqThreadPriority {

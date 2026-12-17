@@ -50,7 +50,9 @@ pub enum Change {
         /// The wanted value.
         to: CpuSet,
     },
-    /// RT priority of an IRQ thread.
+    /// RT priority of an IRQ thread. It is `SCHED_FIFO` on both sides: the live value and `from`
+    /// are compared as policy and priority (`fifo 50`), so a thread of another policy is not this
+    /// change's thread, and `from` is a FIFO priority (1 to 99) that can be written back.
     SetIrqThreadPriority {
         /// The IRQ.
         irq: u32,
@@ -137,15 +139,15 @@ impl Change {
             Self::SetAffinity { from, .. } | Self::SetIrqAffinity { from, .. } => from.to_string(),
             Self::SetPolicy { from, .. } => policy_text(*from),
             Self::SetNice { from, .. } => from.to_string(),
-            Self::SetIrqThreadPriority { from, .. } => from.to_string(),
+            Self::SetIrqThreadPriority { from, .. } => policy_text((Policy::Fifo, *from)),
             Self::SetRing { from, .. } => ring_text(*from),
             Self::SetCoalesce { from, .. } => from.to_string(),
             Self::SetLinkUp { from, .. } => link_text(*from),
         }
     }
 
-    /// The live value as text: a CPU list, `fifo 50`, a nice value, a priority, `rx 512 tx 512`, a
-    /// number of microseconds, `up` or `down`.
+    /// The live value as text: a CPU list, `fifo 50`, a nice value, `rx 512 tx 512`, a number of
+    /// microseconds, `up` or `down`.
     ///
     /// # Errors
     /// What the read returned; [`sys::is_gone`] holds when the thread or IRQ does not exist.
@@ -155,7 +157,7 @@ impl Change {
             Self::SetPolicy { tid, .. } => policy_text(k.policy(*tid)?),
             Self::SetNice { tid, .. } => k.nice(*tid)?.to_string(),
             Self::SetIrqAffinity { irq, .. } => k.irq_affinity(*irq)?.to_string(),
-            Self::SetIrqThreadPriority { tid, .. } => k.policy(*tid)?.1.to_string(),
+            Self::SetIrqThreadPriority { tid, .. } => policy_text(k.policy(*tid)?),
             Self::SetRing { ifname, ifindex, .. } => {
                 same_interface(k, ifname, *ifindex)?;
                 ring_text(k.ring(ifname)?)

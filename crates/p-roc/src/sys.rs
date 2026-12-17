@@ -263,6 +263,10 @@ pub trait Knobs {
     fn set_irq_affinity(&mut self, irq: u32, cpus: &CpuSet) -> io::Result<()>;
     /// The start time of a task ([`task::parse_start_time`]); a zombie is gone.
     fn start_time(&mut self, pid: i32) -> io::Result<u64>;
+    /// The name of a thread (`comm`).
+    fn comm(&mut self, _tid: i32) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// Sends `signal` to a process.
     fn signal(&mut self, pid: i32, signal: i32) -> io::Result<()>;
     /// The index of an interface; `NotFound` when it does not exist.
@@ -358,6 +362,10 @@ impl Knobs for SystemKnobs {
         Ok(stat.start_time)
     }
 
+    fn comm(&mut self, tid: i32) -> io::Result<String> {
+        Ok(self.parsed(tid)?.comm)
+    }
+
     fn signal(&mut self, pid: i32, sig: i32) -> io::Result<()> {
         signal(pid, sig)
     }
@@ -402,6 +410,8 @@ pub struct FakeTask {
     pub policy: (Policy, u8),
     /// Nice value.
     pub nice: i8,
+    /// Its name.
+    pub comm: String,
     /// The CPUs its cgroup allows: an affinity is cut down to them, as `sched_setaffinity` does.
     pub cgroup: Option<CpuSet>,
     /// It ignores every signal but `SIGKILL`.
@@ -412,7 +422,15 @@ impl FakeTask {
     /// A `SCHED_OTHER` task with nice 0.
     #[must_use]
     pub fn new(start: u64, affinity: CpuSet) -> Self {
-        Self { start, affinity, policy: (Policy::Other, 0), nice: 0, cgroup: None, ignores_signals: false }
+        Self {
+            start,
+            affinity,
+            policy: (Policy::Other, 0),
+            nice: 0,
+            comm: String::new(),
+            cgroup: None,
+            ignores_signals: false,
+        }
     }
 }
 
@@ -562,6 +580,11 @@ impl Knobs for FakeKnobs {
 
     fn start_time(&mut self, pid: i32) -> io::Result<u64> {
         Ok(self.task(pid)?.start)
+    }
+
+    fn comm(&mut self, tid: i32) -> io::Result<String> {
+        self.readable()?;
+        Ok(self.task(tid)?.comm.clone())
     }
 
     fn signal(&mut self, pid: i32, signal: i32) -> io::Result<()> {

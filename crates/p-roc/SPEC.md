@@ -66,7 +66,7 @@ enum Change {                  // each carries the value it replaces
     SetPolicy { tid, from: (Policy, u8), to: (Policy, u8) },
     SetNice { tid, from: i8, to: i8 },
     SetIrqAffinity { irq, from: CpuSet, to: CpuSet },
-    SetIrqThreadPriority { irq, tid, from: u8, to: u8 },
+    SetIrqThreadPriority { irq, tid, from: u8, to: u8 },   // SCHED_FIFO; live and from read as `fifo 50`
     SetRing { ifname, ifindex, from: (u32, u32), to: (u32, u32) },   // rx and tx ring size
     SetCoalesce { ifname, ifindex, from: u32, to: u32 },             // rx-usecs
     SetLinkUp { ifname, ifindex, from: bool, to: bool },             // IFF_UP, not the carrier
@@ -109,6 +109,11 @@ does not fit, `EOPNOTSUPP` for a driver without the setting); a missing interfac
 restarted, IRQ vectors allocated again with another affinity or number), a `SetLinkUp` that the peer
 saw the carrier go; a `SetCoalesce` has none beyond the value. A ring is not put back by writing the
 old value: the device may refuse it (`ENOMEM`), which is a failed entry.
+
+`SetIrqThreadPriority` is compared as policy and priority, not as the priority alone: a thread that is
+not `SCHED_FIFO` is not the one it changes, and `from` is a FIFO priority (1 to 99), the only value the
+revert can write. `Knobs::comm` (default `Unsupported`) reads a thread's name for the caller that
+checks it is the thread of its IRQ; `host::boot_time` reads `btime` of `/proc/stat`.
 
 Built: these three variants, `Knobs` methods for them (default `Unsupported`, so a `Knobs` of
 another crate still builds), `SystemKnobs` over `ifctl`, `FakeKnobs` with `FakeIface`. Not built:

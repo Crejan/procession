@@ -208,7 +208,7 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
         let expected = expectations.iter().find(|e| all_names.iter().any(|n| e.matches(n))).map(|e| e.cpus.clone());
         let deviates = matches!((&expected, &i.affinity), (Some(e), Some(a)) if e != a);
         let off_core = touches && delta_on_isolated > 0;
-        let subject = Subject::Irq { irq: i.irq, name: name.clone() };
+        let subject = Subject::Irq { irq: i.irq, name: name.clone(), thread: None };
 
         if off_core {
             let to = i.affinity.as_ref().map(|a| a.difference(&cpus.isolated)).filter(|t| !t.is_empty());

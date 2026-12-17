@@ -100,7 +100,11 @@ pub fn run(env: &Env, args: &Args) -> Result<Report, Error> {
                 report.findings.push(Finding {
                     id: "rt-on-housekeeping",
                     severity: Severity::Warn,
-                    subject: Subject::Thread { tid: t.tid, comm: t.stat.comm.clone() },
+                    subject: Subject::Thread {
+                        tid: t.tid,
+                        comm: t.stat.comm.clone(),
+                        start_time: Some(t.stat.start_time),
+                    },
                     evidence: vec![
                         Metric::new("policy", t.stat.policy.short()),
                         Metric::new("rtprio", t.stat.rt_priority),

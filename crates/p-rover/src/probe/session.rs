@@ -128,6 +128,8 @@ pub fn run(
     if !spec.program.is_file() {
         return Err(format!("{}: not found", spec.program.display()));
     }
+    // Computed before the child exists: an overflow after the spawn would strand a started child.
+    let cap = spec.duration.saturating_add(hands.cap_grace);
     let dir = &env.config.probe.ledger_dir;
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -157,7 +159,7 @@ pub fn run(
     let pid = i32::try_from(child.id()).unwrap_or(0);
     let stop = Stop { signal: libc::SIGTERM, grace_ms: GRACE_MS };
     let mut ended = match ledger.child(pid, spec.comm, stop, hands.knobs) {
-        Ok(_) => wait(&mut child, hands, spec.duration + hands.cap_grace),
+        Ok(_) => wait(&mut child, hands, cap),
         Err(e) => Ended::Error(format!("the child could not be recorded: {e}")),
     };
     let clean = match ledger.restore(hands.knobs, false) {

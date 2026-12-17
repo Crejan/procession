@@ -93,6 +93,24 @@ pub fn busy_percent(before: &CpuTimes, after: &CpuTimes) -> Option<f64> {
     (all > 0).then(|| busy as f64 * 100.0 / all as f64)
 }
 
+/// Parses the `btime` line of `/proc/stat`: the boot, in seconds since the epoch.
+///
+/// # Errors
+/// When there is no `btime` line or it is not a number.
+pub fn parse_boot_time(s: &str) -> Result<u64, Error> {
+    let value =
+        s.lines().find_map(|l| l.strip_prefix("btime ")).ok_or_else(|| Error::parse("stat: btime", "no btime line"))?;
+    value.trim().parse().map_err(|e| Error::parse("stat: btime", e))
+}
+
+/// Reads when the host booted, in seconds since the epoch.
+///
+/// # Errors
+/// When `/proc/stat` cannot be read or has no `btime`.
+pub fn boot_time(root: &Root) -> Result<u64, Error> {
+    parse_boot_time(&read(&root.proc.join("stat"))?)
+}
+
 /// RT throttling: `kernel.sched_rt_runtime_us` out of `kernel.sched_rt_period_us`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct RtThrottle {

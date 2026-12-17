@@ -179,7 +179,11 @@ the call, which is all the Python original's timer did.
 
 - `--format text|json`, `--output <file>`. JSON: `{schema_version,
   subcommand, host, started_at, mode, cost, unreadable: [...],
-  records: [...], restored: [...], findings: [...]}`.
+  records: [...], restored: [...], findings: [...]}`. `schema_version` is 2: the
+  `subject` of a thread finding carries the thread's `start_time` (`stat` field
+  22) and that of an IRQ finding the `thread` (`tid`, `start_time`) where a
+  change names it; `apply` reads them, and a report of schema 1 is refused with
+  the reason.
   Records are flat, typed, one per observed object, so a wrapper can map
   them onto its own record format. `unreadable` names every source the run
   could not read (a path, a netlink query, a tracepoint) with the reason,
@@ -240,7 +244,7 @@ guard_paths = []                         # paths whose existence makes every pro
 ledger_dir = "/run/p-rover/probe"
 
 [probe.jitter]
-max_duration = "5m"
+max_duration = "5m"                      # at most 24h (the same for the nic_sweep durations)
 priority = 80                            # above threaded IRQ handlers (50), below the kernel's own (99)
 interval_us = 1000
 threshold_us = 100
@@ -475,7 +479,8 @@ can judge how much the measurement disturbed what it measured.
   re-measures for the same window, prints before / after per finding,
   saves a revert file. The revert file is a probe ledger, so `probe status`
   and `probe restore` see it too.
-- `p-rover revert <revert-file>`.
+- `p-rover revert <revert-file>`: the lock is the configured `ledger_dir`'s; a
+  path whose parent is another directory is refused.
 - Respects p-usher's allowed set: it never leaves a thread in a state p-usher
   counts as a violation (a FIFO or RR thread whose affinity meets housekeeping,
   the online CPUs minus the allowed set), judged on the thread's state after
@@ -487,7 +492,20 @@ can judge how much the measurement disturbed what it measured.
 
 **Built.** `apply` reads the report as a settings file (a regular file owned
 by root or the running user, not writable by group or others; JSON without a
-repeated key). A change is skipped when the live value is not its `from`, or
+repeated key). A report of another host than the running one, or started
+before this boot (`btime` of `/proc/stat`), or of another schema, is refused
+whole, with the reason, and nothing is written. A change is skipped, with the
+reason in its record, when it is not about the subject of its finding (a thread
+change needs a thread subject of that tid, an IRQ change an IRQ subject, an
+interface change that interface); when its thread is not the one the report saw
+(the start time read now is another, or none was recorded, or the thread is
+gone); when its `from` could not be written back (a deadline or unknown policy;
+a FIFO or RR priority outside 1 to 99; a non-zero priority for other, batch or
+idle; a nice value outside -20 to 19; an empty set of CPUs; a ring with a
+size of 0; what the driver takes beyond that is not read); when it is an IRQ
+thread priority and the thread is not named `irq/<irq>-` or is not `SCHED_FIFO`
+(the live value and `from` are compared as policy and priority, `fifo 50`);
+when the live value is not its `from`, or
 when its result would be a violation by that rule: a `SetAffinity` of a FIFO or
 RR thread onto housekeeping, or a `SetPolicy` to FIFO or RR of a thread whose
 affinity meets housekeeping (the allowed set is p-usher's status file, else
@@ -498,7 +516,12 @@ the earlier changes of the same run would leave. The warning at boot is given fo
 `SetIrqAffinity` while the command line holds `irqaffinity=` other than the
 new mask, or an `[irq] expected` entry matching the IRQ's name says another.
 The writes go through the ledger (fsynced before each knob changes); `--dry-run`
-reads only and takes no lock. The ledger's tool is `apply`: it is a revert
+reads only and takes no lock. When the ledger cannot be written in the middle of a run,
+`apply` stops, returns the report with the record of the revert file and the Crit finding
+`apply-ledger-error` (exit code 3) instead of refusing: the changes before it are written
+and the one it stopped at may be (its record says `unsure`), and `revert` puts back what the
+ledger holds. A thread whose affinity cannot be read counts as a candidate of the
+housekeeping rule for a `SetPolicy` too. The ledger's tool is `apply`: it is a revert
 file kept until `revert <ledger directory or its plan.json> [--force]` or
 `probe restore <id>` asks for it, so `stale-probe` and the next probe leave it
 alone and `probe restore --all` does not take it. While it is not reverted,

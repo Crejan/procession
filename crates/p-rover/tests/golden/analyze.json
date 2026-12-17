@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "subcommand": "analyze",
   "host": "testhost",
   "started_at": "2026-11-06T21:20:00Z",
@@ -24,7 +24,7 @@
     {"type":"endpoint","fd":4,"endpoint":"udp","ifindex":null,"interface":null,"proto":null,"port":8080,"path":null,"pci":null},
     {"type":"endpoint","fd":5,"endpoint":"vfio","ifindex":null,"interface":null,"proto":null,"port":null,"path":"/dev/vfio/12","pci":"0000:05:00.0"},
     {"type":"endpoint","fd":6,"endpoint":"device","ifindex":null,"interface":null,"proto":null,"port":null,"path":"/dev/EtherCAT0","pci":null},
-    {"type":"interface","name":"lan0","ifindex":3,"operstate":"up","carrier":true,"speed_mbps":1000,"duplex":"full","mtu":1500,"address":"aa:bb:cc:00:11:22","carrier_changes":2,"admin_up":true,"driver":"igb","pci":"0000:04:00.0","rx_queues":2,"tx_queues":2,"irqs":[125,126],"attached":"kernel","reason":"packet socket","queues":[{"index":0,"irq":125,"name":"lan0-TxRx-0","irq_affinity":"2-3","irq_effective_affinity":"2","irq_thread":null},{"index":1,"irq":126,"name":"lan0-TxRx-1","irq_affinity":"0-1","irq_effective_affinity":"1","irq_thread":{"tid":12,"policy":"fifo","prio":50}}],"coalesce_rx_usecs":null,"eee_enabled":null},
+    {"type":"interface","name":"lan0","ifindex":3,"operstate":"up","carrier":true,"speed_mbps":1000,"duplex":"full","mtu":1500,"address":"aa:bb:cc:00:11:22","carrier_changes":2,"admin_up":true,"driver":"igb","pci":"0000:04:00.0","rx_queues":2,"tx_queues":2,"irqs":[125,126],"attached":"kernel","reason":"packet socket","queues":[{"index":0,"irq":125,"name":"lan0-TxRx-0","irq_affinity":"2-3","irq_effective_affinity":"2","irq_thread":null},{"index":1,"irq":126,"name":"lan0-TxRx-1","irq_affinity":"0-1","irq_effective_affinity":"1","irq_thread":{"tid":12,"start_time":0,"policy":"fifo","prio":50}}],"coalesce_rx_usecs":null,"eee_enabled":null},
     {"type":"kernel_bypass","pci":"0000:05:00.0","driver":"vfio-pci","attached":"vfio-pci","via":"vfio","tied_to_process":true,"irqs":[{"index":null,"irq":200,"name":"vfio-msix[0](0000:05:00.0)","irq_affinity":"0-3","irq_effective_affinity":"1","irq_thread":null}],"limits":"no netdev, no net tracepoints, no AF_PACKET: thread classes, memory, the device's IRQ placement and host settings are reported; per-interface flow analysis is not possible"},
     {"type":"kernel_bypass","pci":null,"driver":null,"attached":"kernel","via":"igh_device","tied_to_process":true,"irqs":[],"limits":"the IgH master drives the NIC through its own kernel driver: no netdev, no net tracepoints, no AF_PACKET for that NIC"},
     {"type":"summary","backend":"static","tracing":false,"threads_listed":4,"unresolved_packet_sockets":0,"not_available":"thread classes, sleep arguments over time, cycle chain, protocol decoding, faults per activation and deadline-miss need tracing (a later phase)"}
@@ -47,7 +47,8 @@
       "subject": {
         "kind": "thread",
         "tid": 100,
-        "comm": "master"
+        "comm": "master",
+        "start_time": 0
       },
       "evidence": [
         {
@@ -68,7 +69,8 @@
       "subject": {
         "kind": "thread",
         "tid": 102,
-        "comm": "master-aux"
+        "comm": "master-aux",
+        "start_time": 0
       },
       "evidence": [
         {
@@ -96,7 +98,8 @@
       "subject": {
         "kind": "thread",
         "tid": 101,
-        "comm": "master-io"
+        "comm": "master-io",
+        "start_time": 0
       },
       "evidence": [
         {
@@ -178,7 +181,11 @@
       "subject": {
         "kind": "irq",
         "irq": 126,
-        "name": "lan0-TxRx-1"
+        "name": "lan0-TxRx-1",
+        "thread": {
+          "tid": 12,
+          "start_time": 0
+        }
       },
       "evidence": [
         {

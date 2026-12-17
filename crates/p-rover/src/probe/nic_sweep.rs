@@ -168,6 +168,15 @@ pub fn limits(cfg: &NicSweepConfig, args: &Args) -> Result<Limits, Vec<String>> 
     let max_duration = dur("max_duration", &cfg.max_duration);
     let cell_max = dur("cell_max_duration", &cfg.cell_max_duration);
     let cell_cfg = dur("cell_duration", &cfg.cell_duration);
+    for (what, d) in [("max_duration", max_duration), ("cell_max_duration", cell_max)] {
+        if let Some(d) = d.filter(|d| *d > super::LONGEST_MAX_DURATION) {
+            why.push(format!(
+                "[probe.nic_sweep] {what} {} is above the longest allowed, {}",
+                humantime::format_duration(d),
+                humantime::format_duration(super::LONGEST_MAX_DURATION)
+            ));
+        }
+    }
     let matrix = match args.matrix {
         Some(m) => Some(m),
         None => cfg.matrix.parse().map_err(|e| why.push(format!("[probe.nic_sweep] matrix: {e}"))).ok(),
@@ -745,7 +754,7 @@ fn armed(
     rig: &mut dyn Rig,
     report: &mut Report,
 ) -> Result<(Option<Halt>, usize, session::Held), String> {
-    let deadline = Instant::now() + p.limits.max_duration + hands.cap_grace;
+    let deadline = Instant::now() + p.limits.max_duration.saturating_add(hands.cap_grace);
     let mut sweep = Sweep { env, p, rig, deadline };
     let ((halt, done), held) =
         session::under_ledger(env, hands, "probe nic-sweep", report, |ledger, hands, report| {
