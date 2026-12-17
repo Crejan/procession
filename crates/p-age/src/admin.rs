@@ -766,9 +766,13 @@ pub async fn serve_one(stream: UnixStream, broker: Arc<Broker>, uid: u32) {
 /// Why a command could not be put to the broker.
 #[derive(Debug, Error)]
 pub enum ClientError {
-    #[error("no broker answers at {0}")]
+    #[error(
+        "no broker answers at {0}: none is running, or this account may not connect to the socket (root and the broker's own account may; with administrators_group set, root and the members of that group)"
+    )]
     NoBroker(String),
-    #[error("the broker's answer was not understood")]
+    #[error(
+        "the broker's answer was not understood: it sent none or something else (a broker with administrators_group set drops the connection of its own account without an answer)"
+    )]
     BadAnswer,
 }
 
@@ -793,7 +797,7 @@ pub fn socket_path(state_dir: &Path) -> PathBuf {
 }
 
 /// The exit codes of the verbs, one meaning each (`SPEC.md`).
-pub const EXIT_TABLE: &str = "exit codes:\n  0  done (and stored, where something is stored)\n  1  refused\n  2  usage\n  3  no broker answers\n  4  in force but NOT stored (block, withdraw)\n  5  the broker is degraded: the register cannot be stored, or there is no valid directory.json, or it is too old (`status` only)\n  6  an enabled person has no valid certificate for a purpose (`status` only)\n  7  the broker has no valid certificate of its own: it issues no clearances (`status` only)\nThe exit code of `status` is the gravest condition that holds, in the order 7, 5, 6; its lines are the complete list\nof the conditions that hold (`status --format json` gives the same list as an array).";
+pub const EXIT_TABLE: &str = "exit codes:\n  0  done (and stored, where something is stored)\n  1  refused\n  2  usage\n  3  no broker answers, or the account may not connect, or the connection was dropped\n  4  in force but NOT stored (block, withdraw)\n  5  the broker is degraded: the register cannot be stored, or there is no valid directory.json, or it is too old (`status` only)\n  6  an enabled person has no valid certificate for a purpose (`status` only)\n  7  the broker has no valid certificate of its own: it issues no clearances (`status` only)\nThe exit code of `status` is the gravest condition that holds, in the order 7, 5, 6; its lines are the complete list\nof the conditions that hold (`status --format json` gives the same list as an array).";
 
 /// Done.
 pub const EXIT_DONE: u8 = 0;

@@ -18,7 +18,7 @@ sequenceDiagram
    S->>S: rate(Mode::Name): resolve the name, look at it
    S->>P: request signed with that rating
    P-->>S: approval
-   S->>D: sudo -n probe --within <approved> --call <uuid> ...
+   S->>D: sudo -n probe --within <approved> --call <uuid> --until <seconds> ...
    D->>D: rate(Mode::Open): open, rate the open file
    alt rating above --within
        D-->>S: refused (above-approved), nothing runs

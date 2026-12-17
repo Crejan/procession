@@ -63,7 +63,7 @@ the pledge and the services can verify, from the site's TLS root (the approvals 
 key is the anchor for signatures only, never for TLS). A pledge or a service
 that cannot verify both treats it as absent.
 
-**Two kinds of connection**, both inbound, both TLS:
+**Two kinds of connection**, both inbound, both TLS (version 1.3 only, no client authentication: who the peer is, is what it signs):
 
 - from a person's pledge, signed in with that person's connection key. It
   stays open while the machine is awake.
@@ -75,7 +75,9 @@ that cannot verify both treats it as absent.
 answer, a refusal with its reason:
 
 0. The call's deadline has not passed and is not more than 10 minutes
-   ahead. This bounds what the broker holds; it is a limit, not a trust.
+   ahead of the broker's clock, plus the 60 seconds of clock tolerance
+   (`p_act::limits`; the tolerance applies to the bound ahead only). This
+   bounds what the broker holds; it is a limit, not a trust.
 1. The request is signed by a service key that a host of the site project
    certified, and host and service are the ones the call names.
 2. The call is signed under a delegation that is registered, not ended, not
@@ -87,7 +89,10 @@ answer, a refusal with its reason:
    held to its deadline, and an approval that comes back during the state is
    refused with the same code and logged `approval-lost:<code>`.
 3. The delegation's person is enabled for the broker (in the site file and
-   active in `directory.json`) and not blocked.
+   active in `directory.json`) and not blocked. **The order of 2a and 3 is not
+   quite this:** a person who is *blocked* is refused `person` together with
+   the delegation lookup of check 2 (stronger reasons first), so before 2a,
+   whether the broker is ready or not; only "not enabled" comes after 2a.
 4. That person may have this action carried out on this host
    (`doc/approvals.md`, R10): every group the delegation names (read from
    the extension `groups@procession` of the agent's certificate,
@@ -110,7 +115,8 @@ connects; per agent it keeps as many as the site's setting allows (five by
 default) and refuses further ones. Either way it
 waits until the request's deadline, and no longer. An approval that comes back gets the broker's clearance (a
 signature over the same request, with the time) and both go to the service.
-A refusal or a decline goes back as it is. At the deadline the broker
+A decline goes back as it is; a refusal goes back with the pledge's own reason, and any other reason (a broker's, or one the
+broker does not know) is passed on as `unknown`, logged `refused:unknown`. At the deadline the broker
 forgets the request. **No clearance is given for a person who is not enabled
 at that moment** (`directory.json` can change while a request waits): the answer
 is `refused` `person`, logged `refused:person`. The checks of a held answer given
@@ -161,7 +167,9 @@ first failure is the answer:
    the file has for it.
 3. It is good, with that key as the trust in the host's key.
 4. It is later than the entry of the same host and name in the list, which was
-   taken at least 60 seconds ago; or it is a new service and there is room for
+   taken at least 60 seconds ago (an entry read from `services.json` at start
+   has no time of being taken: the first renewal after a restart is taken at
+   once); or it is a new service and there is room for
    it (8 entries of a host, 512 in all).
 5. It can be stored. What cannot be stored is not kept: what a pledge was told
    must survive a restart.
@@ -169,7 +177,8 @@ first failure is the answer:
 Then it takes the place of the older one, is stored, and is sent to every
 pledge that has its standing; the service is answered `kept`. Until a signature
 by a host of the site verified, the service is told `bad-entry` and nothing
-more. The log has one line for every entry that was looked at, with the host,
+more, with two exceptions: `at-ahead` (the entry's own time is more than 60 seconds ahead of the broker's clock, which is checked
+before any signature) and `unavailable` (the broker's `ssh-keygen` cannot be used). The log has one line for every entry that was looked at, with the host,
 the name, the hash of the document and the code: `entry-kept`,
 `entry-refused:<code>`, and at the start `entry-dropped:<code>`. Nothing else
 of an entry is logged, and no key.
@@ -181,12 +190,15 @@ verifies each entry itself, against an anchor the broker does not have.
 **For a pledge:**
 
 - it registers a delegation the pledge sends: the certificate, verified
-  against that person's delegation key from the site project;
+  against that person's delegation key from the site project; the groups it
+  records for the delegation are the certificate's, **without** any that fails the
+  account rule (dropped from the record without a refusal), while check 4 judges the
+  certificate's full set;
 - it takes withdrawals from the delegation's own person;
 - it sends what the pledge needs: an administrator's withdrawals and blocks
   concerning this person, renewed certificates, the names of the person's
   groups, the release of pledge the site has pinned (the optional setting
-  `client_release`, `{"tag", "sha256"}`, which decides nothing);
+  `client_release`, `{"tag", "sha256"}`, `sha256` being `sha256:` and 64 hex digits; it decides nothing);
 - after the standing it sends the entry of every service in its list, and each
   new one as it comes. A pledge that was told `not-ready` gets them with its
   standing.
@@ -200,33 +212,43 @@ decision `admin-verbs-speak-to-the-running-broker`), never to
 holds for them: a restricting verb prints "blocked and stored" or "blocked,
 NOT stored: <why>" and exits non-zero in the second case; unblocking is
 refused while the register cannot be written. `page delegations` lists the
-registered delegations; it is not built.
+registered delegations; it is not built. `page load`, `page delegations` and `page log` are in the usage and end with
+`not implemented yet` and exit 2.
+
+**Who may block a key.** `page block --key` takes the fingerprint of a key of a person of the site file (any of the
+four) or of a registered delegation; the key of a host or of a service is `unknown-key`, refused (exit 1).
 
 **`page check [--config FILE]`** reads and builds everything `page serve`
 would, in the same order and with the same refusals, and looks at the state
 directory as the first step of binding `admin.sock` does, but binds nothing,
 makes no file or directory, writes nothing to the log and leaves the register
 and the state directory's mode as they are. It exits 0 when `serve` would
-start, otherwise with `serve`'s exit code and message for the first fault. A
+start, otherwise with `serve`'s exit code and, after the prefix `page check:`, `serve`'s message for the first fault. A
 missing register is a fault (`page init` makes it), and a missing state
-directory is reported as the missing register. A successful check says in one
-line what only binding shows.
+directory is reported as the missing register. A successful check says in two
+lines that `serve` would start and what only binding shows (what it did not check). By contrast **`page serve` makes** a missing state directory
+(mode 0700, with its parents) and then refuses for the missing register.
+
+**`page serve` stops in order on SIGINT only.** SIGTERM ends the process at once with no clean end: `admin.sock` stays, and the next
+start removes it only if nothing answers on it. The shipped unit (`contrib/page.service`) sets `KillSignal=SIGINT` for this; a person
+who stops the broker from another unit or with `kill` sends SIGINT.
 
 **`page --version`** prints the crate's version and the commit the binary was
 built from: `page 0.0.0 (built from <commit>)`.
 
 The verbs' exit codes have one meaning each; each verb's `--help` and usage
-print this table:
+print this table in a shorter wording (the codes and what they stand for; the
+help of the verbs does not repeat every clause):
 
 | Code | Meaning |
 |---|---|
 | 0 | done (and stored, where something is stored) |
 | 1 | refused (an unknown person, key or delegation; unblocking while the register cannot be written) |
 | 2 | usage |
-| 3 | no broker answers |
+| 3 | no usable answer on `admin.sock`: no broker answers, or this account may not connect (it is not root, not the broker's own account, or, with `administrators_group` set, not in the group; the directory is 0710 and the socket 0660 then), or the broker dropped the connection (with `administrators_group` set, the broker's own account is accepted and dropped unread), or the answer does not parse. The message of the client says which of these can be meant; the exit code is one |
 | 4 | in force but NOT stored (block, withdraw) |
 | 5 | the broker is degraded: the register cannot be stored, or there is no valid `directory.json`, or it is past `directory_max_age_seconds` (`status` only; nothing else returns it) |
-| 6 | an enabled person has no valid certificate for a purpose (`status` only) |
+| 6 | an enabled person has no valid certificate for a purpose, or the `certificates` directory is refused whole (`status` only; the second condition shows instead of the person list) |
 | 7 | the broker has no valid certificate of its own and issues no clearances (`status` only) |
 
 `page status` also says how many services are in the list, and the host, the
@@ -250,8 +272,16 @@ seconds of connecting, a pledge answers the challenge within 10 seconds.
   settings. A source address is not a machine: an office behind one NAT address
   has every person's pledge on it, and one host's services hold one connection per
   waiting request.
-- **Signature work:** at most 8 `ssh-keygen` runs at once, hard-coded (a property of
-  the program, not of a site); a check that finds none free is refused `busy`.
+- **Signature work:** at most 8 verifications of a stranger's signature at once,
+  hard-coded (a property of the program, not of a site). Three paths use the places, and
+  each says something different when none is free: vetting a request is refused `busy`;
+  a service's entry is answered `not-kept` `busy`; a pledge's sign-in is answered `error`
+  `signin` (the same as a wrong key). The broker's own signing (a standing, a clearance)
+  and the checks of a registered agent's certificate and of its own certificate run one
+  at a time under the core's lock, outside these places.
+- **Beyond the limits:** a connection past `max_connections` or past
+  `max_connections_per_address` is closed at once, before TLS, with nothing sent to
+  the peer and nothing logged. The TLS handshake has its own limit of 10 seconds.
 - **Requests held:** `waiting_per_agent` (5) per delegation, a setting. There is
   no limit per person and none in total, because a request is held only after
   checks 0 to 2, so only under a registered delegation, which exists only by the
@@ -312,9 +342,10 @@ broker's certificate valid it shows the days left.
 
 **Certificates.** The certificates of persons' approval keys that the broker
 carries to pledge are a separate input, not part of the site file (which has no
-`certificates` member). The configuration has two members, given together or
-not at all: `site_ca`, the path to the approvals CA's public key (one line, read
-with the settings rule), and `certificates`, a directory. The broker reads the
+`certificates` member). The configuration has two members for them: `site_ca`, the path to the approvals CA's public key (one line, read
+with the settings rule), which is **required** (the broker's own certificate is always checked against it), and `certificates`, a directory,
+which is **optional**. Without `certificates` the broker carries no certificates, `page status` has no certificate lines and
+exit 6 does not arise from a person's missing certificate. The broker reads the
 files named `*-cert.pub` in it (OpenSSH's own convention; the writer's is
 `<login>-<purpose>-cert.pub`) and nothing else there: a plain `*.pub` beside
 them is not opened. The person, the purpose and the key are read from the
@@ -342,8 +373,8 @@ another file than it read (modification time, length or inode), as it does the c
 root or the broker's user, no write bit for group or others). It judges **only the form** (one PEM block `X509 CRL`, at most 16 KiB
 of DER, version 2, a `CRLNumber`) and never verifies the signature or says that a host is revoked: pledge does that under the TLS
 root. What it holds it sends to every pledge it vouches for in the message `tls-crl` (`doc/approval-connections.md`, section 5),
-after the standing and the entries at every sign-in and once to each when the list it holds is another one. A file that is missing
-or fails the form is not taken: the list held stays, nothing is sent, and one line goes to standard error. Nothing stops because the
+after the standing and the entries at every sign-in and once to each when the list it holds is another one. A file that is missing at start, or that is there and fails the form, is not taken: the list held stays, nothing is sent, and one
+line goes to standard error; a file that disappears later is silent and the list held stays. Nothing stops because the
 list is old, missing or wrong. `page status` shows `tls crl: number N, next update T` (read from the file, not verified), or
 `tls crl: none held`; it is no condition and changes no exit code, so that the site's monitoring can alert on a list near its time.
 
@@ -430,6 +461,14 @@ is converged; the second from the same converge on a local site, from the job
 `page-sync` on a directory site (stage 3). The broker does not know what a
 directory is. It holds a copy and nothing else: no rule is made here.
 
+## The configuration file
+
+`/etc/page.json` is the default path; `--config FILE` (for `serve`, `check`, `init` and the administrator's verbs) names another. It
+is one JSON object, an unknown member refused, a file that anyone but its owner or root can write refused. **Required** members: `site`,
+`listen` (a list), `tls_cert`, `tls_key`, `broker_key`, `state_dir`, `log` and `site_ca`; optional: `certificates`, `tls_crl`, `administrators_group`,
+`client_release`, `waiting_per_agent`, `directory_max_age_seconds`, `max_connections` and `max_connections_per_address`. The administrator's verbs read this file too, so every member
+of `administrators_group` needs read access to it, and a `directory_max_age_seconds` out of its range makes every verb exit 2.
+
 ## What it keeps
 
 - The register of delegations, until each one's end. On disk it is
@@ -500,7 +539,11 @@ directory is. It holds a copy and nothing else: no rule is made here.
   appended to, or is `stderr`: the same JSON lines on standard error, and no
   file made (a file of that name is written `./stderr`). There an entry is a
   line that starts with `{`; what the broker says to the operator starts
-  with `page`.
+  with `page`. The `result` of a line is one of: `approval-returned` (the broker never writes `approved`: that is the service's to say),
+  `declined`, `expired`, `cancelled`, `refused:<code>` (also `refused:person` and `refused:bad-request`), `approval-lost:<code>`,
+  `ignored:answer`, `ignored:cancel` or `ignored:ack` (an answer, a cancel or an acknowledgement for no held request),
+  `foreign-withdrawal` (a pledge withdrawing another person's delegation), `directory-loaded:as_of=T`,
+  `directory-sets:names=N,groups=N,empty=N`, and for a service's entry `entry-kept`, `entry-refused:<code>`, `entry-dropped:<code>`.
 
 - Requests waiting for a pledge to connect, each until its deadline.
 

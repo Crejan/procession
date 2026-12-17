@@ -1,8 +1,8 @@
 # Golden files
 
 Expected bytes of everything that another program, a script or a person depends on, on fixed inputs. They exist so that the
-service core can move (into `p_act`, behind the features `service` and `service-http`) with **no change to any stage-1 form**:
-after the move these tests pass unchanged, with only their imports edited. A difference is either a bug or a change of a
+service core, which has moved into `p_act` (behind the features `service` and `service-http`), changes **no stage-1 form**:
+a change of a form shows as a difference here. A difference is either a bug or a change of a
 form; if it is the second, `GOLDEN_UPDATE=1 cargo test -p p-robe ... golden` rewrites the files and **the diff is the review**.
 
 Two builds: files with `.test-verbs` in the name are for `--features test-verbs` (they include the test verbs); the others are

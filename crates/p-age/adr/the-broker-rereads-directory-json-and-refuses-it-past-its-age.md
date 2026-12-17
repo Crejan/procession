@@ -196,3 +196,14 @@ blocked.
 - `SPEC.md` gets, with the build: the reread, the clearance rule at the
   moment of the approval, the closed link, the setting and its bounds, the
   status line; "Not built" keeps extend, resume and `directory_hold`.
+
+## Corrections
+
+- 2026-12-17: Decision 3 says that the state of no usable directory data ends
+  "when a valid file with a newer `as_of` is taken". The next bullet, the
+  code and `SPEC.md` ("While the broker runs") say that a valid file is taken
+  even if its `as_of` is earlier than the held one's, and that the state ends
+  when a valid file young enough (inside `directory_max_age_seconds` from its
+  own `as_of`) is taken: read "newer" as "valid and young enough". The Context
+  says the broker "reads the file once, at start": that is the stage-2 build
+  this decision replaces, not the build that has it.

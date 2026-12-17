@@ -17,7 +17,8 @@ calls an action: one row of p-robe's table.
 License: MIT OR Apache-2.0.
 
 Status: the dispatcher exists with the table below; of its verbs `sys kit`,
-`rt irq` and `rt procs` run, `rt jitter` is not built. The service
+`rt irq` and `rt procs` run, `rt jitter` and `run command` (stage 4) are not
+built, and of the other tools only `prover` has verbs so far. The service
 (`probe serve`) exists in the local form and in the broker form (TLS
 listener, MCP over HTTP), with `probe setup` and `probe catalog`. The name is
 a working name. It is not p-rover's
@@ -70,10 +71,22 @@ by its public half beside it (`<host key>.pub`); a run without that ends
 non-zero, and renews only what is due for another reason. A
 renewal that fails ends non-zero, so the timer's unit shows as failed and
 the next day tries again. Run by hand, `probe setup` renews always. Nothing
-from outside the host is an argument to it, and no converge is needed. `sys kit` reports the days
+from outside the host is an argument to it, and no converge is needed. Its flags are
+`probe setup [--if-due] [--host-key <file>] [--host <name>] [--out <dir>]`; without them it reads
+`/etc/probe.json` if there is one (its `host_key`, `host` and the directory of `service_key`, which must then be named
+`service-key`, so that the key and the certificate lie side by side), else it uses
+`/etc/ssh/ssh_host_ed25519_key`, the system's host name and `/etc/probe`. **Whose the key is.** `probe setup` makes
+`service-key` (mode 0600) and the certificate as the user who runs it, which is root; **whoever installs the service
+gives them to the service's account** (`chown`), because the service cannot sign with a key it cannot read. A renewal
+gives the new certificate the owner of the key, so the timer's runs keep what the installer set (the roll-out script
+`proposals/stage1/b2-service.sh` does the `chown`). `sys kit` reports the days
 left, and fewer than 5 is a warning. **The lock and the deadline.** The dispatcher takes one lock per calling identity, so one call per
 identity runs at a time. A call that comes through the service (`--call <uuid>`) waits for it, up to
-about 10 seconds; by hand, without `--call`, a held lock is "busy" at once. The service passes the
+about 10 seconds; by hand, without `--call`, a held lock is "busy" at once. Locks are files in `/var/lib/probe/locks`; where
+that directory does not exist the call **runs unlocked** and the audit line is `nolock`, and a directory that is not
+root's or not closed is only reported by `sys kit`, never refused by the dispatcher. Through the service the calls
+already go one at a time under the service's own mutex, so the wait meets only a person's call under the same
+identity as the service's. The service passes the
 call's deadline unchanged (`--until <seconds>`: seconds since the epoch, UTC, to the second, never a later
 time), and **the dispatcher enforces it**: it refuses one more than ten minutes ahead of its own clock (660
 seconds, the 60 seconds of tolerated clock difference applied as the service applies it), and it cuts its wait there and,
@@ -83,7 +96,11 @@ while the deadline has not passed. Still held after the wait: exit 75, `refused 
 audit line says that it waited and for how long. The deadline bounds the start of a verb, not its run.
 The service runs under an account of its own, and the dispatcher
 gets the privilege each verb needs through the same sudo rule a person's
-call uses. It holds no rule about who may what. It does hold the ratings: they are facts about its own verbs, and
+call uses. The service starts it as `/usr/bin/sudo -n -- <probe> --within ...` (the fixed path of sudo, an
+empty environment, no standard input), so **the unit of the service must not set `NoNewPrivileges=true`**: sudo then cannot
+become root and every call ends `unavailable` (cause `sudo-refused`). The unit files of stage 1 are in
+`proposals/stage1/` (`probe-serve.service`, `probe-setup.service` and `.timer`, and the optional drop-ins), installed by
+the roll-out script `proposals/stage1/b2-service.sh`. It holds no rule about who may what. It does hold the ratings: they are facts about its own verbs, and
 rating them is its responsibility.
 
 ## Who may call
@@ -127,7 +144,8 @@ table.
   directory that anyone but its owner or root can write to. The service's
   account, through the sudo rule for `probe --within`, can run every verb:
   taking over that account is taking over the service, which the design
-  trusts anyway. Why: `rate-by-parameter-rules-in-the-verb-table`,
+  trusts anyway. No production row has a path rule yet: the only row with a path parameter is `test read`, in a
+  `test-verbs` build; the lines between `open`, `internal` and `secret` for the first real path verbs are still to be set. Why: `rate-by-parameter-rules-in-the-verb-table`,
   `dispatcher-rerates-within-the-approved-rating`; in what order:
   [`doc/rating-a-call.md`](doc/rating-a-call.md).
 - **`run command`**, for agents only: one command, stated in full, run once
@@ -177,7 +195,8 @@ row's). It then writes the output convention, one JSON object per line:
 5. one line per entry of `findings`: `{"type":"finding","id":...,"severity":...,
    "subject":...,"evidence":...,"recommendation":...,"changes":...}`;
 6. the trailer: `{"type":"trailer","rc":N,"result":"info|warnings|critical|failed-diagnostic",
-   "records":n,"findings":n,"unreadable":n,"truncated":false}`.
+   "records":n,"findings":n,"unreadable":n,"truncated":false,"escaped_records":n,"clipped_records":n}` (the last two are the
+   dispatcher's own counts, below), and the tool's own numbers when it gave them.
 
 The types `header`, `unreadable`, `restored`, `finding`, `trailer` and `error` are the
 dispatcher's: a record of the tool with one of them is a disagreement (below). The
@@ -193,13 +212,15 @@ writing after the cut is not stopped, which is how the counts are complete. (`pr
 for `procs` and 150 KB for `irq`, are far below.)
 
 **Exit codes.** The dispatcher's own exit code says only what the dispatcher did: 0 it
-ran, 64 refused, 75 busy, 76 expired, 3 no audit line could be written. **The tool's
+ran, 64 refused, 75 busy, 76 expired, 70 a verb was started and gave no usable result (below), 3 the verb cannot run here
+(`rt jitter` is not built: an `error` record goes to standard output) or no audit line could be written (a message on
+standard error). **The tool's
 code never becomes the dispatcher's**; it travels in the output, as `rc`:
 
 | Tool exit | The call | In the output |
 |---|---|---|
 | 0, 1, 2 (the row's result codes: nothing above info, warnings, critical) | `done` | the lines above, trailer `rc` 0/1/2 and `result` `info`/`warnings`/`critical` |
-| 3 (the diagnostic itself failed) | `done` | the lines the tool gave, trailer `rc` 3 and `result` `failed-diagnostic`: an agent must not read an empty answer as "all fine" |
+| 3 (the diagnostic itself failed) | `done` | the lines the tool gave, trailer `rc` 3 and `result` `failed-diagnostic`: an agent must not read an empty answer as "all fine". If the tool's object is not usable (not an object, a repeated key, over the limit, the wrong subcommand or version, a reserved type), the call is the same, with no lines, no `error` record and none of the tool's header members (`subcommand`, `started_at`, `mode`, `cost`): an agent cannot tell that from a tool that gave nothing |
 | 4, any other code, a signal, a timeout, a tool that cannot be run | **failed** | no tool lines; one `error` record with a `code` (`tool-refused` for 4: the row and the tool disagree about the arguments; `tool-failed`, `tool-killed`, `tool-timeout`, `tool-unusable`), then the trailer with `rc` null and `result` `failed` |
 | not one JSON object, **an object with a repeated key at any depth** (`duplicate-key`: refused, neither the first nor the last taken; read by `p_ermit::json`, which echoes no value), over the limit, the wrong `subcommand` or `schema_version`, a record of a reserved type | **failed** | no tool lines; one `error` record (`not-an-object`, `object-too-large`, `wrong-object`, `reserved-type`), trailer `result` `failed` |
 
@@ -208,7 +229,10 @@ started and did not produce a usable result is **70** (decided; not 2): a tool c
 result codes, a signal, a timeout, a bad or too large object, a reserved record type. The `done` audit
 line carries `rc=70` and `cause=` (`tool-refused`, `tool-failed:N`, `tool-killed:N`, `tool-timeout`,
 `tool-unusable:why`, `not-an-object`, `duplicate-key`, `object-too-large`, `wrong-object`, `reserved-type`; for a verb of this
-program `verb-code:N` and `answer-lost`). The service tells the agent `failed` (not `unavailable`: that is
+program `verb-code:N` and `answer-lost`; from the rule for text, a record it cannot read, `unreadable-record`, or one with a repeated key,
+`duplicate-key`). The cause of a record that the text rule refuses is found while the answer is written, after the verb's own
+trailer was chosen: the trailer then still carries the tool's `rc` and `result`, and the exit code 70 and the `done` line
+carry the failure. The service tells the agent `failed` (not `unavailable`: that is
 only for a verb that certainly did not start) and logs the cause under the call's identifier.
 
 **Built** (`src/prover.rs`): `rt procs` (`max`) and `rt irq` (`duration`, `top`); the limit on the object is
@@ -219,10 +243,14 @@ at build time; never a setting: the dispatcher runs it as root, so nothing an ac
 installed beside `probe` by the roll-out. `sys kit` reports the path and, if it cannot be run, a warning. `rt jitter` stays unbuilt.
 
 **`host_text` through sudo (decided, to build).** A row whose output can carry text that is not the service's (`rt procs`,
-`rt irq`, `test read`, `sys kit`; later `run command`; not `rt jitter`) is marked `host_text: true` in the table, in
+`rt irq`, `sys kit`, and `test read` in a build with the feature `test-verbs`; later `run command`; not `rt jitter`) is marked `host_text: true` in the table, in
 `probe catalog` and in the tool's `_meta` (`procession/host_text`, required, for every tool; `pact` words the warning, not the description). The request carries the mark, signed with the rating, and it goes through sudo as
 the **fourth token of `--within`**: `--within open,none,none,text|plain`. Four tokens are required: a value of three is refused
-(64) so that an old caller fails clearly, and the sudoers line, which has `--within *`, does not change. The dispatcher refuses (64) a call whose row is marked
+(64) so that an old caller fails clearly, and the sudoers line does not change. The line the roll-out installs
+(`proposals/stage1/a1-prepare.sh`; the comma is escaped as sudoers(5) requires) is
+`probe-svc ALL=(root) NOPASSWD: /usr/local/bin/probe --within [a-z]*\,[a-z]*\,[a-z]* --call ????????-????-????-????-???????????? --until [0-9]* [a-z]* [a-z]*`:
+a sudoers `*` matches commas and anything else, so its third pattern also takes the fourth token, and the dispatcher, not sudo, checks
+the words. A site that writes its own rule starts from that line, not from `--within *`. The dispatcher refuses (64) a call whose row is marked
 when the approved value is `plain`, as it refuses one above the approved rating.
 
 **Built (`crates/p-act/src/service/text_rule.rs`, used by `Answer` for every record of every verb and for the closing record):** the record is rewritten
@@ -230,7 +258,7 @@ token by token, so the members keep their order; keys and values, at any depth. 
 for fewer characters until the text fits); `clipped` gives the length of the whole string in bytes and is keyed by the innermost member name. A member of a tool's record named `escaped` or `clipped` is the tool's claim: it
 is kept as `tool_escaped` / `tool_clipped` so that the two names are the dispatcher's alone. The closing record has the dispatcher's own `escaped_records` and `clipped_records` (records before it, counted for every record the verb wrote, also those the cap dropped);
 a `prover` trailer also has the tool's own numbers (`tool_escaped_records`, `tool_clipped_records`) when its object gave them, and `tool_missed: true` when the dispatcher had to escape or cut something the tool did not. A tool's text that the tool already
-escaped is escaped again at its backslashes (`\\u{202e}` shows as `\\\\u{202e}`): the rule does not trust a string to be escaped. `test read`'s `text` has the row's limit of 16384 bytes. An unreadable record is not passed on and fails the call (`unreadable-record`).
+escaped is escaped again at its backslashes (`\\u{202e}` shows as `\\\\u{202e}`): the rule does not trust a string to be escaped. `test read`'s `text` (a row that exists only in a `test-verbs` build) has the row's limit of 16384 bytes. An unreadable record is not passed on and fails the call (`unreadable-record`).
 
 **Every string the dispatcher passes on is escaped** (`p_ermit::text::escape`: a refused character becomes visible literal text,
 a backslash is escaped, never dropped), at any depth, for every verb, whatever the tool did. A record with an escaped string has
@@ -285,8 +313,8 @@ nothing else.
    - the call's deadline has not passed, and nothing was run for this call's
      identifier before;
    - the clearance is a valid signature over this request, by the key the
-     approvals CA certified as `broker`, and not older than 60 seconds (not in
-     stage 1), **and it names the approval this service holds**: the clearance's
+     approvals CA certified as `broker`, and not older than 60 seconds nor dated more than 60 seconds ahead of the
+     service's clock (the tolerated difference of clocks; not in stage 1), **and it names the approval this service holds**: the clearance's
      `approval` is the hash of that approval's bytes (p-act's `verify_clearance`
      takes the approval); a clearance for another approval is no clearance.
 5. It runs the dispatcher and returns its output to the agent.
@@ -308,6 +336,10 @@ them.
 
 ## The two forms of the settings file
 
+The file is `/etc/probe.json` (`probe serve --config <file>` names another; `probe setup` reads only the default one), one JSON
+object, an unknown member refused, a file that anyone but its owner or root can write refused. `probe setup` puts the key and the
+certificate in the directory of `service_key`, so for it that member must be named `service-key`.
+
 A service is set up for exactly one approver, and the file says which by what it has, never by a setting of its own.
 - **The local form** (stage 1, no `broker` member): one person on this machine, `person`, `confirmed_key`, `automatic_key`,
   `pledge_socket` and optionally `pledge_uid`; approvals come from the local pledge over `service.sock`.
@@ -320,11 +352,24 @@ A service is set up for exactly one approver, and the file says which by what it
 - **`broker` together with any local member is refused**, naming `broker` and the first local member found (in the order
   above); nothing is guessed. The members both forms have are `host`, `service_key`, `used_dir`, `listen`, `tls_cert`,
   `tls_key`, `max_waiting`, `probe` and `host_key`. There is no `pledge_uid` in the broker form.
+- **`listen`** is an IP literal and a port (default `127.0.0.1:8765`; no host name, no port 0). **Loopback only unless `tls_cert` and `tls_key`
+  (absolute paths, both or neither) are given**: any other address without them is refused at start (`listen: not a loopback address`). A
+  sandbox on another machine reaches the service only with the pair, in either form. `max_waiting` is 16 by default, `used_dir`
+  `/var/lib/probe/used`, `probe` `/usr/local/bin/probe` and `host_key` `/etc/ssh/ssh_host_ed25519_key`.
 - **`host`** stays optional (the system's host name). **Under the broker form `host` must be the name the site model has for
   this host**, since the call and the broker's binding of the service use that name: a roll-out should write it rather than rely
   on the default.
 - `probe serve` in the broker form says `approvals from the broker at <address>` and tries nothing at start: the first call
   finds out whether the broker is there, by the shared pacing and `not-ready` rules.
+
+## What the tests do not run
+
+The guarantees that need a real root and a real sudo (sudo closing descriptors, the sudoers wildcards, `--within` through the rule, the
+check of the chain above `prover` as root, the audit line in syslog) are covered in the test run only by stand-ins (an in-process
+runner, a caller with uid 0, a fake pledge), and the two tests that use the real rule and real HTTP over TCP
+(`tests/stage1_sudo.rs`, `tests/stage1_http.rs`) are `#[ignore]`d: they need a prepared host or a TCP port and run only by hand.
+The check of the rule is by hand (`proposals/stage1/a2-check-rule.sh`). `tests/stage2_broker.rs` passes with `SKIPPED` printed when
+no TCP port can be bound; a pass without that line ran.
 
 ## Known limits
 
@@ -335,7 +380,7 @@ A service is set up for exactly one approver, and the file says which by what it
   returns or the service is restarted, which an operator sees. The fix, if a host with network mounts ever needs it, is a
   time limit around the lookup that rates the tool's worst case when it expires. Nothing is built for it.
   **Why the number is `max_waiting`, from the code** (`p_act::service::{http, core}`; `service_tests::http_tests::stuck_in_rate`
-  shows it): a call takes its slot before the core runs `rate` (`Service::decide` in `crates/p-act/src/service/core.rs`: the `Slot` is taken before the first `rate`) and holds it for as long as the call
+  shows it, with a blocking stand-in for the lookup): a call takes its slot before the core runs `rate` (`Service::decide` in `crates/p-act/src/service/core.rs`: the `Slot` is taken before the first `rate`) and holds it for as long as the call
   lives, so a thread stuck in `rate` holds its slot even when its client has gone (the `spawn_blocking` thread of `http.rs` is
   not cancelled and a stuck `stat` cannot be interrupted). The connection permit (64, `MAX_CONNECTIONS` in `crates/p-act/src/service/http.rs`) is released when the client
   goes, so it bounds the calls only while clients stay; the slot is what bounds them after. The first `rate` runs for a caller
