@@ -225,7 +225,17 @@ it twice: as it starts (the window preserve, and a second window preserve frozen
 the same PaneWindow drawn from a copy of the first connected state that nothing writes
 into), and against a directory in which no preserve answers. It asks one question per
 window: whether the side bar with the five panes is there. It takes y, yes, n and no in
-any case and asks again for anything else.
+any case and asks again for anything else. After each window run it reads the last text
+dump itself and says per window whether the split view is as high as the content of its
+window; the RESULT line carries that as `layout-fixed=preserve=ok,...` beside the
+answers, and a window that is `higher` or `lower` is named in the record with the sizes of
+its content view, its split view and the split view's platform host.
+
+The window of both apps (`PaneWindow` in `AppFrame`) is as high as it is given, whatever a
+pane or a notice asks for: the detail column is a `GeometryReader`, so that no content sets
+the height of the window, and a notice that is higher than a third of the column scrolls
+there. A pane higher than the column scrolls in its own scroll view, as before. The window
+opens at 900 by 440 points and is at least 760 by 440.
 
 The look build is `swift build` with `-Xswiftc -DPRESERVE_LOOK`, which only that script
 gives. `Sources/PreserveApp/Look.swift` is compiled only then, and the three small hooks

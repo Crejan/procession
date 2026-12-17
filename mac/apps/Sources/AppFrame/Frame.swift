@@ -40,15 +40,46 @@ public struct PaneWindow<Detail: View>: View {
             }
             .navigationSplitViewColumnWidth(min: 150, ideal: 170)
         } detail: {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(notices) { notice in
-                    NoticeBar(notice: notice)
+            // The column is as high as it is given, whatever its content asks for. The look dump of 2026-12-17 had the
+            // whole window laid out about four times as high as it is (2032 points in a window of 500) once a notice
+            // wrapped to two lines; the height fits a Text that is fixed in the vertical and measured for its smallest
+            // size, one line of sixteen points for each of the 125 letters of that notice. A GeometryReader asks for
+            // nothing, so no content sets the height of the window; what is higher than the column scrolls.
+            GeometryReader { column in
+                VStack(alignment: .leading, spacing: 0) {
+                    NoticeStack(notices: notices, limit: column.size.height / 3)
+                    detail(selection?.wrappedValue ?? own ?? panes.first?.id ?? "")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                detail(selection?.wrappedValue ?? own ?? panes.first?.id ?? "")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(width: column.size.width, height: column.size.height, alignment: .topLeading)
             }
         }
-        .frame(minWidth: 760, minHeight: 440)
+        // The size a new window opens with is stated here: the content no longer gives it.
+        .frame(minWidth: 760, idealWidth: 900, minHeight: 440, idealHeight: 440)
+    }
+}
+
+/// The notices above the pane: as high as they are, and where they are higher than `limit` they scroll.
+struct NoticeStack: View {
+    let notices: [Notice]
+    let limit: CGFloat
+
+    private var stack: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(notices) { notice in
+                NoticeBar(notice: notice)
+            }
+        }
+    }
+
+    var body: some View {
+        if !notices.isEmpty {
+            ViewThatFits(in: .vertical) {
+                stack
+                ScrollView { stack }
+            }
+            .frame(maxHeight: limit)
+        }
     }
 }
 

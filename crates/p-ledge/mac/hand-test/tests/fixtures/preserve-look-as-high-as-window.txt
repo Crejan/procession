@@ -1,0 +1,6 @@
+moment 3-two-seconds-later, reduced to the lines the dump reader needs
+
+window class=SwiftUI.AppKitWindow title="preserve" visible=true key=true frame={{-184, 1800}, {900, 492}}
+  _TtGC7SwiftUIP10$1b8dbf7c023AppKitWindowHostingViewGVS_15ModifiedContentV11PreserveApp14PreserveWindowVS_12RootModifier__ at 0x00000075f501d400 frame={{0, 0}, {900, 492}} hidden=false alpha=1.0 subviews=1
+    _TtGC7SwiftUI22AppKitPlatformViewHostGVS_P10$1b8dc21f432PlatformViewRepresentableAdaptorVVS_19NavigationSplitCoreP10$1b8db432428NavigationSplitRepresentable__ at 0x00000075f51da400 frame={{0, 0}, {900, 492}} hidden=false alpha=1.0 subviews=1
+        NSSplitView at 0x00000075f490c000 frame={{0, 0}, {900, 492}} hidden=false alpha=1.0 subviews=5

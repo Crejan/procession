@@ -91,7 +91,8 @@ enum Look {
             out.append("")
             out.append(
                 "window class=\(NSStringFromClass(type(of: window))) title=\"\(window.title)\" visible=\(window.isVisible) "
-                    + "key=\(window.isKeyWindow) frame=\(NSStringFromRect(window.frame))")
+                    + "key=\(window.isKeyWindow) frame=\(NSStringFromRect(window.frame)) "
+                    + "contentMinSize=\(NSStringFromSize(window.contentMinSize))")
             guard window.title.hasPrefix("preserve"), let content = window.contentView else { continue }
             let controller = window.contentViewController
             out.append("  contentViewController: \(controller.map { NSStringFromClass(type(of: $0)) } ?? "none")")
@@ -174,9 +175,13 @@ enum Look {
         for sub in view.subviews { tree(sub, depth: depth + 1, into: &out) }
     }
 
+    /// A hosting view says too what size it asks for (`fitting`): that is what a window or a split view item takes as the
+    /// least it can be, and the dump of 2026-12-17 had no such line to say which view asked for the height.
     private static func describe(_ view: NSView) -> String {
-        "\(NSStringFromClass(type(of: view))) at \(Unmanaged.passUnretained(view).toOpaque()) frame=\(NSStringFromRect(view.frame)) "
-            + "hidden=\(view.isHidden) alpha=\(view.alphaValue) subviews=\(view.subviews.count)"
+        let name = NSStringFromClass(type(of: view))
+        let fitting = name.contains("HostingView") ? " fitting=\(NSStringFromSize(view.fittingSize))" : ""
+        return "\(name) at \(Unmanaged.passUnretained(view).toOpaque()) frame=\(NSStringFromRect(view.frame)) "
+            + "hidden=\(view.isHidden) alpha=\(view.alphaValue) subviews=\(view.subviews.count)" + fitting
     }
 
     private static func slug(_ title: String) -> String {

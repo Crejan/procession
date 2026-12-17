@@ -16,6 +16,11 @@
 #                               for a connected state, or PaneWindow's own handling of it, not a write.
 #   preserve y                  the blank window did not appear this time: the dumps are the baseline of a window that
 #                               draws, and the run is no finding (run it again; the blank window came with the connection).
+# After each window run the script reads the last text dump itself (judge, below) and says per window whether the split view is
+# as high as the content of its window, "ok", or "higher" or "lower" with the view sizes in the record; the RESULT line carries
+# that as layout-fixed=preserve=ok,preserve-frozen-copy=ok and layout-notice-only=preserve=ok, beside the person's answers. The
+# answers are the record of what was seen, the layout words are what the dump says; for a window that is laid out as high as
+# its window the dump says ok, and the answer is y for every window.
 # The notice-only dump is the same tree for a window that draws, to be set beside the others. A frozen copy that is empty
 # while "preserve" draws would only show that its AppKit host differs from the scene's: it opens from AppKit.
 # The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from the root of the checkout:
@@ -190,12 +195,63 @@ ask() {
   done
 }
 
+# judge NAME: reads the last text dump of the window run NAME (the highest of 1-, 2- and 3-: the latest moment) and says,
+# per window of the app, whether the split view is as high as the content view of its window. A window whose split view is
+# higher is laid out larger than it is, and what shows of it is a part: the blank window of 2026-12-17 was 2032 points in 500.
+# Sets LAYOUT for the RESULT line: window=ok, window=higher or window=lower, a window per word, ',' between; no-dump where
+# no dump was written, no-window where the dump holds no window with a split view. The record names the view sizes. It is
+# the script's own reading of the dump: the person's answer stays the record of what was seen.
+judge() {
+  jfile=$(ls "$FILES/$1"/[123]-*.txt 2> /dev/null | sort | tail -n 1)
+  LAYOUT=no-dump
+  if [ -z "$jfile" ]; then say "layout ($1): no dump was written"; return; fi
+  rows=$(awk '
+    function rect(line,    r) {
+      if (!match(line, /frame=[{][{][-0-9.]+, [-0-9.]+[}], [{][0-9.]+, [0-9.]+[}][}]/)) return ""
+      r = substr(line, RSTART + 6, RLENGTH - 6)
+      return r
+    }
+    function wh(r,    s) { s = r; sub(/^[{][{][-0-9.]+, [-0-9.]+[}], [{]/, "", s); sub(/[}][}]$/, "", s); sub(/, /, "x", s); return s }
+    function height(r,    s) { s = wh(r); sub(/^[0-9.]+x/, "", s); return s + 0 }
+    function flush(    slug, verdict, d) {
+      if (title == "" || split_rect == "") return
+      slug = title; gsub(/[^A-Za-z0-9]/, "-", slug)
+      d = height(split_rect) - height(content_rect)
+      verdict = (d > 1) ? "higher" : (d < -1) ? "lower" : "ok"
+      print slug "|" verdict "|" wh(content_rect) "|" wh(split_rect) "|" host_rect
+    }
+    /^window class=/ {
+      flush(); title = ""; content_rect = ""; split_rect = ""; host_rect = ""
+      if (match($0, /title="[^"]*"/)) title = substr($0, RSTART + 7, RLENGTH - 8)
+      next
+    }
+    title == "" { next }
+    /^  [^ ].* at 0x.* frame=/ && content_rect == "" { content_rect = rect($0); next }
+    /NavigationSplitRepresentable/ && host_rect == "" { host_rect = rect($0); next }
+    / NSSplitView at / && split_rect == "" { split_rect = rect($0); next }
+    END { flush() }
+  ' "$jfile")
+  if [ -z "$rows" ]; then LAYOUT=no-window; say "layout ($1): the dump holds no window with a split view"; return; fi
+  LAYOUT=''
+  while IFS='|' read -r slug verdict content splitv host; do
+    LAYOUT="${LAYOUT:+$LAYOUT,}$slug=$verdict"
+    if [ "$verdict" = ok ]; then
+      say "layout ($1): window $slug: the split view is $splitv, as high as the content of the window ($content)"
+    else
+      say "layout ($1): window $slug is $verdict than the window: content of the window $content, split view $splitv, its platform host $host"
+    fi
+  done <<ROWS
+$rows
+ROWS
+}
+
 # look NAME FROZEN WHAT [ARGUMENT...]: opens the app with the arguments and the directory of its dump, says what the window should
 # show, and asks one question per window: about "preserve", and, where FROZEN is 1, about "preserve frozen copy". Sets SEEN (and
 # FROZEN_SEEN) to y or n, or SEEN to ended. Takes a sample and the log lines of the app where "preserve" is not drawn.
 look() {
   name=$1 frozen=$2 what=$3
   shift 3
+  LAYOUT=no-dump
   mkdir -p "$FILES/$name" || stop "cannot make $FILES/$name"
   say ""
   say "== window: $name"
@@ -232,6 +288,7 @@ look() {
   dumps=$(ls "$FILES/$name"/[123]-*.txt 2> /dev/null | wc -l | tr -d ' ')
   pngs=$(ls "$FILES/$name"/*.png 2> /dev/null | wc -l | tr -d ' ')
   say "the app's dump of this window run: $dumps text files and $pngs PNGs in $FILES/$name (the look build writes 3 text files, or 2 where no state arrives)"
+  judge "$name"
 }
 
 say ""
@@ -242,11 +299,12 @@ look fixed 1 "It should show the side bar with Backup, Snapshots, Jobs, Reposito
 (this Mac has no site: a pledge step, a line that nothing is backed up), or a notice, and not an empty window."
 RESULT="$RESULT fixed=$SEEN"
 [ "$SEEN" = ended ] || RESULT="$RESULT frozen=$FROZEN_SEEN"
+RESULT="$RESULT layout-fixed=$LAYOUT"
 # The other candidate, answered before for a window that draws, and kept as the dump of one that does: the notice alone.
 mkdir "$W/none" || stop "cannot make $W/none"
 look notice-only 0 "It should show the side bar with the five panes, a notice that preserve is not running, and on its
 right the words Not connected. Nothing else comes from the connection." --socket-dir "$W/none"
-RESULT="$RESULT notice-only=$SEEN"
+RESULT="$RESULT notice-only=$SEEN layout-notice-only=$LAYOUT"
 say ""
 say "== fixed=n frozen=y: a write empties the window; fixed=n frozen=n: what is handed over or PaneWindow itself; fixed=y: no blank window this time."
 close_run 0

@@ -5,7 +5,10 @@
 # takes y, yes, n and no in any case and asks again for anything else, takes the sample and the log only for a window that is
 # not drawn, ends with a RESULT line that names each window and the record's path, makes the tar of the dump, stops where
 # there is no more input, refuses over an installed app that runs, an agent's session and what an earlier run left, and
-# leaves nothing of its own.
+# leaves nothing of its own. It shows too that the script reads the last text dump of each window run and puts into the RESULT
+# line, per window, whether the split view is as high as the content of its window (preserves_window_content_has_the_windows_size,
+# as far as a guest shows it): the dumps of the stand-in app are the two of the operator's run of 2026-12-17, reduced to the
+# lines the reader needs (fixtures/), the one of a window that draws and the one of the blank window.
 #   sh crates/p-ledge/mac/hand-test/tests/preserve-look-run-test.sh
 set -u
 LC_ALL=C
@@ -74,6 +77,9 @@ echo "$PRESERVE_LOOK_DIR" >> "$STUBS/dumpdirs"
 echo "preserve-app: arguments $*"
 # What the look build writes: three dumps and a picture for the window.
 mkdir -p "$PRESERVE_LOOK_DIR" && for m in 1-window-up 2-first-state 3-two-seconds-later; do echo dump > "$PRESERVE_LOOK_DIR/$m.txt"; echo png > "$PRESERVE_LOOK_DIR/$m-preserve.png"; done
+# The last dump is the one of the operator's run that the test names for this window run (the directory's last part), if any.
+f="$STUBS/dump-$(basename "$PRESERVE_LOOK_DIR")"
+[ ! -f "$f" ] || cp "$f" "$PRESERVE_LOOK_DIR/3-two-seconds-later.txt"
 exec /bin/sleep 600
 S
 stub sample <<'S'
@@ -91,6 +97,11 @@ case "\$*" in *preserve.app/Contents/MacOS/preserve-app*) [ -e "\$STUBS/installe
 exec $(command -v pgrep) "\$@"
 S
 
+# The dumps the stand-in app writes last: both windows of the connected run as the operator's run had them, and the one window
+# of the run against no preserve.
+FIX=$HERE/fixtures
+use_dumps() { cp "$FIX/$1" "$T/stubs/dump-fixed"; cp "$FIX/$2" "$T/stubs/dump-notice-only"; }
+
 RUN=$REPO/crates/p-ledge/mac/hand-test/preserve-look-run.sh
 STATE=$HOME_DIR/procession-archives/hand-checks/preserve-look.state
 # go: one run under limits of the kernel, the answers from $T/answers; RC, its output in $T/out.
@@ -106,20 +117,31 @@ nothing_left() { [ -z "$(ls "$T/b")" ] && [ ! -e "$STATE" ] && ! pgrep -f "$T/b/
 record() { tail -n 1 "$T/out"; }
 result() { grep '^RESULT: ' "$T/out" | tail -n 1; }
 
+# A window that draws: the dump of the run against no preserve stands in for both runs (no frozen copy in it).
+use_dumps preserve-look-as-high-as-window.txt preserve-look-as-high-as-window.txt
 answers '' y y y
 go
-check "all y: one build with the flag of the dump, the app started twice, the second time against an empty socket directory, the RESULT names the three windows, no sample" \
-  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/builds")" = 1 ] && [ "$(wc -l < "$T/stubs/started")" = 2 ] && [ -z "$(sed -n 1p "$T/stubs/started")" ] && sed -n 2p "$T/stubs/started" | grep -q -- "^--socket-dir .*/none$" && [ "$(result)" = "RESULT: fixed=y frozen=y notice-only=y" ] && ! ls "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files/*/sample.txt > /dev/null 2>&1'
+check "all y: one build with the flag of the dump, the app started twice, the second time against an empty socket directory, the RESULT names the three windows and their layout, no sample" \
+  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/builds")" = 1 ] && [ "$(wc -l < "$T/stubs/started")" = 2 ] && [ -z "$(sed -n 1p "$T/stubs/started")" ] && sed -n 2p "$T/stubs/started" | grep -q -- "^--socket-dir .*/none$" && [ "$(result)" = "RESULT: fixed=y frozen=y layout-fixed=preserve=ok notice-only=y layout-notice-only=preserve=ok" ] && ! ls "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files/*/sample.txt > /dev/null 2>&1'
 check "each start names a dump directory of its own inside the run's files, and the tar holds them" \
   'h=$HOME_DIR/procession-archives/hand-checks; f=$(ls -d "$h"/preserve-look-2*-files | tail -n 1); [ "$(sort -u "$T/stubs/dumpdirs" | wc -l)" = 2 ] && [ -z "$(grep -v "^$f/" "$T/stubs/dumpdirs")" ] && tar -tf "$f.tar" | grep -q "fixed/1-window-up.txt" && tar -tf "$f.tar" | grep -q "notice-only/3-two-seconds-later.txt"'
 check "the last lines name the tar and the record, and the record is the last line" \
   '[ "$(record)" = "$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*.log | tail -n 1)" ] && tail -n 2 "$T/out" | sed -n 1p | grep -q "files.tar$"'
 check "it leaves nothing" nothing_left
 
+# The blank window of the operator's run: the split view of each window is far higher than its window.
+use_dumps preserve-look-higher-than-window.txt preserve-look-as-high-as-window.txt
+answers '' n n y
+go
+check "preserves_window_content_has_the_windows_size: a dump whose split view is higher than its window is named in the RESULT and in the record with the view sizes; a dump whose split view is as high as its window is ok" \
+  '[ "$RC" = 0 ] && [ "$(result)" = "RESULT: fixed=n frozen=n layout-fixed=preserve-frozen-copy=higher,preserve=higher notice-only=y layout-notice-only=preserve=ok" ] && grep -q "^layout (fixed): window preserve is higher than the window: content of the window 900x492, split view 900x2085, its platform host {{0, -770}, {900, 2085}}$" "$(record)" && grep -q "^layout (fixed): window preserve-frozen-copy is higher than the window: content of the window 800x500, split view 800x2032" "$(record)" && grep -q "^layout (notice-only): window preserve: the split view is 900x492, as high as the content of the window (900x492)$" "$(record)"'
+check "it leaves nothing" nothing_left
+use_dumps preserve-look-as-high-as-window.txt preserve-look-as-high-as-window.txt
+
 answers '' maybe '' 'No, an empty window' YES 'y, only Setup shows content'
 go
 check "a word that is not yes or no is asked again, in any case and with a note after it, and the answers stand in the record" \
-  '[ "$RC" = 0 ] && [ "$(grep -o "That is not yes or no" "$T/out" | wc -l | tr -d " ")" = 2 ] && [ "$(result)" = "RESULT: fixed=n frozen=y notice-only=y" ] && grep -q "^answered (fixed preserve): No, an empty window" "$(record)" && grep -q "^answered (notice-only preserve): y, only Setup shows content" "$(record)"'
+  '[ "$RC" = 0 ] && [ "$(grep -o "That is not yes or no" "$T/out" | wc -l | tr -d " ")" = 2 ] && [ "$(result)" = "RESULT: fixed=n frozen=y layout-fixed=preserve=ok notice-only=y layout-notice-only=preserve=ok" ] && grep -q "^answered (fixed preserve): No, an empty window" "$(record)" && grep -q "^answered (notice-only preserve): y, only Setup shows content" "$(record)"'
 check "a sample and a log for the window that was not drawn only, and what the app printed for each" \
   'f=$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files | tail -n 1); [ -f "$f/fixed/sample.txt" ] && [ -f "$f/fixed/log.txt" ] && [ ! -e "$f/notice-only/sample.txt" ] && [ -f "$f/notice-only/app-out.txt" ] && grep -q "arguments --socket-dir" "$f/notice-only/app-out.txt"'
 check "it leaves nothing" nothing_left
@@ -127,7 +149,7 @@ check "it leaves nothing" nothing_left
 answers '' nope no no n
 go
 check "all n: the RESULT says so and the notice-only window has its sample too" \
-  '[ "$RC" = 0 ] && [ "$(result)" = "RESULT: fixed=n frozen=n notice-only=n" ] && [ -f "$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files | tail -n 1)/notice-only/sample.txt" ] && nothing_left'
+  '[ "$RC" = 0 ] && [ "$(result)" = "RESULT: fixed=n frozen=n layout-fixed=preserve=ok notice-only=n layout-notice-only=preserve=ok" ] && [ -f "$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files | tail -n 1)/notice-only/sample.txt" ] && nothing_left'
 
 answers '' y
 go

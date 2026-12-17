@@ -1,0 +1,11 @@
+moment 3-two-seconds-later, reduced to the lines the dump reader needs
+
+window class=NSWindow title="preserve frozen copy" visible=true key=true frame={{390, 1557}, {800, 528}}
+  _TtGC7SwiftUI13NSHostingViewV11PreserveApp16LookFrozenWindow_ at 0x0000007b8701d400 frame={{0, 0}, {800, 500}} hidden=false alpha=1.0 subviews=1
+    _TtGC7SwiftUI22AppKitPlatformViewHostGVS_P10$1b8dc21f432PlatformViewRepresentableAdaptorVVS_19NavigationSplitCoreP10$1b8db432428NavigationSplitRepresentable__ at 0x0000007b8756d800 frame={{0, 0}, {800, 500}} hidden=false alpha=1.0 subviews=1
+        NSSplitView at 0x0000000102a419e0 frame={{0, 0}, {800, 2032}} hidden=false alpha=1.0 subviews=5
+
+window class=SwiftUI.AppKitWindow title="preserve" visible=true key=false frame={{-270, 1777}, {900, 492}}
+  _TtGC7SwiftUIP10$1b8dbf7c023AppKitWindowHostingViewGVS_15ModifiedContentV11PreserveApp14PreserveWindowVS_12RootModifier__ at 0x0000007b8701e800 frame={{0, 0}, {900, 492}} hidden=false alpha=1.0 subviews=1
+    _TtGC7SwiftUI22AppKitPlatformViewHostGVS_P10$1b8dc21f432PlatformViewRepresentableAdaptorVVS_19NavigationSplitCoreP10$1b8db432428NavigationSplitRepresentable__ at 0x0000007b87f9c300 frame={{0, -770}, {900, 2085}} hidden=false alpha=1.0 subviews=1
+        NSSplitView at 0x0000007b86bc5500 frame={{0, 0}, {900, 2085}} hidden=false alpha=1.0 subviews=5
