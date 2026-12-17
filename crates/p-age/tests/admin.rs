@@ -429,6 +429,10 @@ fn commands_and_answers_are_read_as_strictly_as_everything_else() {
             directory_refused: false,
             uncovered: vec!["eva:automatic".into()],
         }),
+        tls_crl: Some(p_age::core::TlsCrlStatus {
+            number: Some(1_700_000_000),
+            next_update: Some("2026-12-31T00:00:00Z".into()),
+        }),
     };
     for r in [
         Reply::Done(Ok(())),

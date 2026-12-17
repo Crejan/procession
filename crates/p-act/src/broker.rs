@@ -535,6 +535,13 @@ pub enum ToPledge {
         /// The host's certificate: there exactly when `namespace` is `service-v1@procession`.
         host_cert: Option<String>,
     },
+    /// The site CA's revocation list, as the broker's file has it and **unjudged**: one PEM `X509 CRL` (`p_act::tls_crl`).
+    /// The broker's signature is not on it and adds no trust; pledge checks the form and the signature under the TLS root
+    /// itself. Sent after the standing and the carried entries at sign-in, and once more when the broker's file changed.
+    /// Here only the line is read: that `crl` is a string, within the line's limit.
+    TlsCrl {
+        crl: String,
+    },
     /// `submit`, `cancel`, `error` of the shared exchange.
     Exchange(Box<Message>),
 }
@@ -633,6 +640,8 @@ struct WithText<'a> {
     entry: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crl: Option<&'a str>,
 }
 
 fn head(kind: &str) -> Head<'_> {
@@ -649,6 +658,7 @@ fn text_message(kind: &str) -> WithText<'_> {
         request: None,
         entry: None,
         reason: None,
+        crl: None,
     }
 }
 
@@ -862,6 +872,7 @@ impl ToPledge {
                 "not-registered",
                 "withdrawn",
                 "carried",
+                "tls-crl",
             ],
         )?
         else {
@@ -889,6 +900,7 @@ impl ToPledge {
                     _ => ToPledge::Carried { namespace, signed, host_cert },
                 }
             }
+            "tls-crl" => ToPledge::TlsCrl { crl: o.take_string("crl")? },
             "registered" => ToPledge::Registered(take_fingerprint(&mut o, "delegation")?),
             "withdrawn" => {
                 let delegation = take_fingerprint(&mut o, "delegation")?;
@@ -934,6 +946,7 @@ impl ToPledge {
                     host_cert: host_cert.as_deref(),
                 })
             }
+            ToPledge::TlsCrl { crl } => line(&WithText { crl: Some(crl), ..text_message("tls-crl") }),
             ToPledge::Registered(fp) => {
                 line(&WithText { delegation: Some(fp.to_string()), ..text_message("registered") })
             }

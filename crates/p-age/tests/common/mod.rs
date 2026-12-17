@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -203,6 +204,8 @@ pub struct World {
     pub log: MemoryLog,
     pub broker: Arc<Broker>,
     pub state: PathBuf,
+    /// The place of `tls_crl`'s file, for a world made with [`World::with_tls_crl`].
+    pub tls_crl: PathBuf,
 }
 
 impl World {
@@ -216,7 +219,20 @@ impl World {
 
     /// A world whose broker started without a valid `directory.json`: nobody is active.
     pub fn without_directory() -> World {
-        World::assemble(Settings::default(), patient(), |c| c, false)
+        World::assemble(Settings::default(), patient(), |c| c, false, None)
+    }
+
+    /// A world whose broker has the setting `tls_crl`, its file holding `list` (a file that is not there if `None`).
+    pub fn with_tls_crl(list: Option<&str>) -> World {
+        World::assemble(Settings::default(), patient(), |c| c, true, Some(list))
+    }
+
+    /// Replace the file of `tls_crl` the way a site's writer does: by rename, so that it is another file.
+    pub fn put_tls_crl(&self, text: &str) {
+        let tmp = self.keys.path("tls-crl.new");
+        std::fs::write(&tmp, text).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::rename(&tmp, &self.tls_crl).unwrap();
     }
 
     /// As [`World::with`], the broker's signature work wrapped by `wrap` (a test that makes it slow).
@@ -225,7 +241,7 @@ impl World {
         timeouts: Timeouts,
         wrap: impl FnOnce(Arc<dyn p_age::crypto::Crypto>) -> Arc<dyn p_age::crypto::Crypto>,
     ) -> World {
-        World::assemble(settings, timeouts, wrap, true)
+        World::assemble(settings, timeouts, wrap, true, None)
     }
 
     fn assemble(
@@ -233,6 +249,7 @@ impl World {
         timeouts: Timeouts,
         wrap: impl FnOnce(Arc<dyn p_age::crypto::Crypto>) -> Arc<dyn p_age::crypto::Crypto>,
         directory: bool,
+        tls_crl: Option<Option<&str>>,
     ) -> World {
         let keys = Keys::new();
         let clock = TestClock::new();
@@ -274,7 +291,19 @@ impl World {
         ] {
             write_certificate(&certs_dir, login, purpose, &keys.cert_line(key));
         }
-        let started = BrokerSetup::new(site.clone(), &broker_key, keys.dir.path())
+        let tls_crl_path = keys.path("tls-crl.pem");
+        let setup = BrokerSetup::new(site.clone(), &broker_key, keys.dir.path());
+        let setup = match tls_crl {
+            Some(initial) => {
+                if let Some(text) = initial {
+                    std::fs::write(&tls_crl_path, text).unwrap();
+                    std::fs::set_permissions(&tls_crl_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+                }
+                setup.tls_crl(&tls_crl_path)
+            }
+            None => setup,
+        };
+        let started = setup
             .certificates(keys.public(&site_ca), &certs_dir)
             .settings(settings)
             .timeouts(timeouts)
@@ -303,6 +332,7 @@ impl World {
             log,
             broker,
             state,
+            tls_crl: tls_crl_path,
         }
     }
 

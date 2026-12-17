@@ -558,5 +558,6 @@ fn status_of(view: &p_age::site::Site) -> p_age::core::Status {
             failure: None,
         },
         certificates: None,
+        tls_crl: None,
     }
 }

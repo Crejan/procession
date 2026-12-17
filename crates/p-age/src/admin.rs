@@ -220,6 +220,13 @@ struct ReplyWire {
     certificates_directory_refused: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     uncovered: Option<Vec<String>>,
+    /// The revocation list input, present only if `tls_crl` is set; `tls_crl_number` only if a list is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls_crl_set: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls_crl_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls_crl_next_update: Option<String>,
     /// The broker's own certificate, present only if it is checked.
     /// Why `ssh-keygen` cannot be used, when it cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,6 +309,11 @@ impl Reply {
                     w.certificates_not_carried = Some(c.not_carried);
                     w.certificates_directory_refused = Some(c.directory_refused);
                     w.uncovered = Some(c.uncovered.clone());
+                }
+                if let Some(c) = &s.tls_crl {
+                    w.tls_crl_set = Some(true);
+                    w.tls_crl_number = c.number;
+                    w.tls_crl_next_update = c.next_update.clone();
                 }
             }
         }
@@ -398,6 +410,10 @@ impl Reply {
                             uncovered: w.uncovered?,
                         }),
                     },
+                    tls_crl: w.tls_crl_set.map(|_| crate::core::TlsCrlStatus {
+                        number: w.tls_crl_number,
+                        next_update: w.tls_crl_next_update.clone(),
+                    }),
                 })))
             }
             _ => None,
@@ -887,6 +903,14 @@ pub fn render(command: &Command, reply: &Reply) -> (String, u8) {
                     if c.directory_refused { "; the directory is refused whole" } else { "" },
                     list(&c.uncovered)
                 ));
+            }
+            if let Some(c) = &s.tls_crl {
+                // As read from the file, not verified: the broker does not judge the list. A line to alert on, no condition.
+                out.push_str(&match (c.number, &c.next_update) {
+                    (Some(n), Some(t)) => format!("\ntls crl: number {n}, next update {t}"),
+                    (Some(n), None) => format!("\ntls crl: number {n}, no next update"),
+                    (None, _) => "\ntls crl: none held".to_owned(),
+                });
             }
             (out, conditions.first().map_or(EXIT_DONE, |c| c.code))
         }

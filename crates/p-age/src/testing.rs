@@ -263,6 +263,7 @@ pub struct BrokerSetup {
     clock: Arc<dyn Clock>,
     crypto: Option<Arc<dyn Crypto>>,
     certificates: Option<crate::certs::CertificateInput>,
+    tls_crl: Option<PathBuf>,
     site_ca: Option<p_act::sign::PublicKey>,
     client_release: Option<p_act::broker::ClientRelease>,
 }
@@ -325,6 +326,7 @@ impl BrokerSetup {
             clock: Arc::new(SystemClock),
             crypto: None,
             certificates: None,
+            tls_crl: None,
             site_ca: None,
             client_release: None,
         }
@@ -382,6 +384,13 @@ impl BrokerSetup {
         self
     }
 
+    /// The file of the setting `tls_crl`: the site CA's revocation list the broker carries to pledge.
+    #[must_use]
+    pub fn tls_crl(mut self, path: impl Into<PathBuf>) -> BrokerSetup {
+        self.tls_crl = Some(path.into());
+        self
+    }
+
     /// Start it: the register is made if there is none (the first start is explicit in the real broker too), and
     /// read.
     ///
@@ -419,6 +428,10 @@ impl BrokerSetup {
         let core = core
             .with_services(services, Some(services_path), self.clock.now())
             .with_client_release(self.client_release);
+        let core = match self.tls_crl {
+            Some(path) => core.with_tls_crl(path, self.clock.now()),
+            None => core,
+        };
         let core = match self.certificates {
             Some(input) => core.with_certificates(input, self.clock.now()),
             None => core,

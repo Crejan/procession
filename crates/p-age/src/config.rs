@@ -101,6 +101,11 @@ pub struct Config {
     /// site file has none). Owned by root or the broker's user, not writable by group or others.
     #[serde(default)]
     pub certificates: Option<PathBuf>,
+    /// The site CA's revocation list: a file with one PEM block `X509 CRL`, which the broker hands unjudged to every signed-in
+    /// pledge (the message `tls-crl`) and reads again at most once a minute when it changed. Only its form is looked at. A
+    /// file that is not a list is not taken and the held one stays; nothing stops because of a list that is late or missing.
+    #[serde(default)]
+    pub tls_crl: Option<PathBuf>,
     /// A group whose members may use `admin.sock` as themselves (so that the register says who blocked). Absent: the
     /// broker's own user and root. Resolved to a gid once at start; unknown, group 0 and the broker's own primary
     /// group are refused. Linux only. In stage 3 the name comes from the site file.
@@ -207,6 +212,10 @@ impl Config {
             .with_services(services, effects.then_some(services_path), now)
             .with_client_release(self.release()?)
             .with_directory_watch(watch, now);
+        let core = match &self.tls_crl {
+            Some(path) => core.with_tls_crl(path.clone(), now),
+            None => core,
+        };
         let core = match &self.certificates {
             Some(directory) => {
                 core.with_certificates(crate::certs::CertificateInput { site_ca, directory: directory.clone() }, now)

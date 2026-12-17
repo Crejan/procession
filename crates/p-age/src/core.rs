@@ -56,6 +56,8 @@ pub enum PledgeOut {
     },
     /// A service's entry, carried as the service signed it.
     Entry(Arc<ServiceEntry>),
+    /// The site CA's revocation list, as the broker's file has it and unjudged (`tls_crl`).
+    TlsCrl(Arc<p_act::tls_crl::TlsCrl>),
     Submit(Box<Submit>),
     Cancel(DocumentHash),
     Registered(Fingerprint),
@@ -78,6 +80,7 @@ impl PledgeOut {
             PledgeOut::Ready => ToPledge::Ready,
             PledgeOut::Notice { doc, sig } => ToPledge::Notice(Signed { doc: doc.clone(), sig: sig.clone() }),
             PledgeOut::Entry(entry) => ToPledge::carrying(entry),
+            PledgeOut::TlsCrl(list) => ToPledge::TlsCrl { crl: list.to_pem() },
             PledgeOut::Submit(s) => ToPledge::Exchange(Box::new(Message::Submit((**s).clone()))),
             PledgeOut::Cancel(h) => ToPledge::Exchange(Box::new(Message::Cancel(Cancel { request: *h }))),
             PledgeOut::Registered(fp) => ToPledge::Registered(fp.clone()),
@@ -199,6 +202,8 @@ pub struct Status {
     pub services: Vec<Listed>,
     /// The certificate input, if one is configured.
     pub certificates: Option<CertificateStatus>,
+    /// The revocation list, if `tls_crl` is set: what is held (read, not verified).
+    pub tls_crl: Option<TlsCrlStatus>,
     /// The broker's own certificate, which is always checked.
     pub broker_certificate: BrokerCertificateStatus,
     /// Why `ssh-keygen` cannot be used, if it cannot (`p_act`'s `Keygen::system`): the broker can then verify and sign
@@ -247,6 +252,16 @@ pub struct BrokerCertificateStatus {
     pub days_left: Option<i64>,
     /// `missing`, `not-yet-valid`, `expired` or `refused`, when it is not valid.
     pub failure: Option<&'static str>,
+}
+
+/// What `page status` says of the revocation list: the number and the `nextUpdate` of the list held, as read, not verified.
+/// It is no condition and changes no exit code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsCrlStatus {
+    /// `None`: nothing is held (the file is missing or is not a list).
+    pub number: Option<u64>,
+    /// `nextUpdate` as `2026-12-17T10:00:00Z`; `None` if nothing is held or the list says none.
+    pub next_update: Option<String>,
 }
 
 /// What `page status` says of the certificates.
@@ -431,6 +446,8 @@ pub struct Core {
     client_release: Option<ClientRelease>,
     /// The certificates the broker carries to pledge, if that input is configured.
     certs: Option<CertState>,
+    /// The site CA's revocation list the broker carries to pledge, if `tls_crl` is set.
+    tls_crl: Option<crate::tls_crl::TlsCrlInput>,
     /// `directory.json`, looked at again while the broker runs (`None`: the view stays as it was made).
     directory: Option<DirectoryState>,
     /// The group whose members may use `admin.sock` besides root (`administrators_group`), if one is configured.
@@ -500,6 +517,7 @@ impl Core {
             services_path: None,
             client_release: None,
             certs: None,
+            tls_crl: None,
             directory: None,
             administrators: None,
             broker_cert,
@@ -712,6 +730,28 @@ impl Core {
         report_certificates(&loaded);
         self.certs = Some(CertState { input, loaded, last_check: now });
         self
+    }
+
+    /// The site CA's revocation list comes from a file, read now and again by the sweep (at most once a minute) when the file
+    /// is another one than was read: only its form is looked at, and a connected pledge is sent what is held when it changes.
+    #[must_use]
+    pub fn with_tls_crl(mut self, path: PathBuf, now: SystemTime) -> Core {
+        self.tls_crl = Some(crate::tls_crl::TlsCrlInput::start(path, now));
+        self
+    }
+
+    /// Read the list again if the file changed; the pledges that are vouched for are sent the new one.
+    fn reload_tls_crl(&mut self, now: SystemTime) -> Vec<Effect> {
+        let Some(input) = self.tls_crl.as_mut() else { return Vec::new() };
+        if now < input.last_check + CERTIFICATES_EVERY || !input.reread_if_changed(now) {
+            return Vec::new();
+        }
+        let Some(list) = input.held().cloned() else { return Vec::new() };
+        self.links
+            .values()
+            .filter(|l| l.vouched)
+            .map(|l| Effect::Pledge(l.conn, PledgeOut::TlsCrl(Arc::clone(&list))))
+            .collect()
     }
 
     /// Read the certificates again if the directory changed or something ended or began; a connected pledge whose
@@ -1124,8 +1164,8 @@ impl Core {
         }
     }
 
-    /// A pledge signed in: it is told it is ready, then the standing, then every service's entry, then every request that
-    /// waited.
+    /// A pledge signed in: it is told it is ready, then the standing, then every service's entry, then the revocation list if
+    /// there is one, then every request that waited.
     pub fn pledge_signed_in(&mut self, person: &str, conn: ConnId, nonce: &Secret32, now: SystemTime) -> Vec<Effect> {
         // The view may have changed since the sign-in was checked.
         if self.inactive(person, now) {
@@ -1150,7 +1190,8 @@ impl Core {
         fx
     }
 
-    /// What a pledge is sent once the broker can vouch: the standing, every service's entry, every request that waited.
+    /// What a pledge is sent once the broker can vouch: the standing, every service's entry, the revocation list, every
+    /// request that waited.
     fn greet(&mut self, person: &str, conn: ConnId, now: SystemTime) -> Vec<Effect> {
         let mut fx = Vec::new();
         match self.standing(person, now) {
@@ -1165,6 +1206,12 @@ impl Core {
             }
         }
         fx.extend(self.services.entries().map(|e| Effect::Pledge(conn, PledgeOut::Entry(Arc::clone(e)))));
+        fx.extend(
+            self.tls_crl
+                .as_ref()
+                .and_then(|i| i.held())
+                .map(|list| Effect::Pledge(conn, PledgeOut::TlsCrl(Arc::clone(list)))),
+        );
         let mut waiting: Vec<&Held> =
             self.held.values().filter(|h| h.person == person && h.awaits_pledge() && now < h.deadline).collect();
         waiting.sort_by_key(|h| h.seq);
@@ -1672,6 +1719,10 @@ impl Core {
                 directory_refused: s.loaded.directory_refused.is_some(),
                 uncovered: s.loaded.uncovered(&self.site, now),
             }),
+            tls_crl: self.tls_crl.as_ref().map(|i| TlsCrlStatus {
+                number: i.held().map(|l| l.number()),
+                next_update: i.held().and_then(|l| l.next_update()).map(|t| t.to_string()),
+            }),
         }
     }
 
@@ -1696,6 +1747,7 @@ impl Core {
             fx.extend(self.clear_held(hash, &u.approval, u.delivered_as, now));
         }
         fx.extend(self.reload_certificates(now));
+        fx.extend(self.reload_tls_crl(now));
         // Forgetting a registration restricts: in force in memory, stored if it can be.
         if self.register.forget_ended(now) > 0 {
             let _ = self.store_restriction(now);
