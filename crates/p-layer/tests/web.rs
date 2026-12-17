@@ -78,6 +78,8 @@ struct Rig {
     transport: Arc<Memory>,
     socket: PathBuf,
     secret: String,
+    /// What `player web` prints for port 8080.
+    address: String,
 }
 
 impl Rig {
@@ -109,17 +111,30 @@ impl Rig {
             Box::new(|_| {}),
         );
         let session = Arc::new(Session::new(Arc::new(ctx), dir.path().join("daemon.sock"), HOST.into()));
-        let secret = session.address(8080).split_once('#').unwrap().1.to_owned();
+        let address = session.address(8080);
+        let secret = address.split_once('#').unwrap().1.to_owned();
         let socket = dir.path().join("web.sock");
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let listener = runtime.block_on(async { bind(&socket) }).unwrap();
         runtime.spawn(serve(listener, session, std::future::pending()));
-        Rig { _dir: dir, _runtime: runtime, transport, socket, secret }
+        Rig { _dir: dir, _runtime: runtime, transport, socket, secret, address }
     }
 
     /// One request on the session's socket as a page of the browser makes it; the status and the body.
     fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
-        let mut head = format!("{method} {path} HTTP/1.0\r\nHost: localhost:8080\r\nOrigin: http://localhost:8080\r\n");
+        self.request_as("localhost:8080", method, path, headers, body)
+    }
+
+    /// [`Rig::request`] of a page whose address names `authority`: its `Host`, and the `Origin` of its own scheme.
+    fn request_as(
+        &self,
+        authority: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, String) {
+        let mut head = format!("{method} {path} HTTP/1.0\r\nHost: {authority}\r\nOrigin: http://{authority}\r\n");
         for (name, value) in headers {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
@@ -138,41 +153,87 @@ impl Rig {
     }
 }
 
-const FORM: &str = "tool=nice&pid=4242&tid=4243&start=987654&comm=worker&from=0&to=5";
 const FORM_TYPE: (&str, &str) = ("Content-Type", "application/x-www-form-urlencoded");
+
+/// Each act a page makes: its form, the tool of the service it becomes, and the call's parameters by position.
+const ACTS: [(&str, &str, &[&str]); 12] = [
+    (
+        "tool=nice&pid=4242&tid=4243&start=987654&comm=worker&from=0&to=5",
+        "player_set_nice",
+        &["4242", "4243", "987654", "worker", "0", "5"],
+    ),
+    ("tool=start&ws=lab&unit=a.service", "player_start", &["lab", "a.service"]),
+    ("tool=stop&ws=lab&unit=a.service", "player_stop", &["lab", "a.service"]),
+    ("tool=restart&ws=lab&unit=a.service", "player_restart", &["lab", "a.service"]),
+    ("tool=enable&ws=lab&unit=a.service", "player_enable", &["lab", "a.service"]),
+    ("tool=enable_replace&ws=lab&unit=a.service", "player_enable_replace", &["lab", "a.service"]),
+    ("tool=disable&ws=lab&unit=a.service", "player_disable", &["lab", "a.service"]),
+    (
+        "tool=unit_tune&ws=lab&unit=a.service&affinity=0-1&policy=&priority=&nice=5",
+        "player_tune_unit",
+        &["lab", "a.service", "0-1", "", "", "5"],
+    ),
+    ("tool=debug&ws=lab&unit=a.service&preset=strace", "player_debug", &["lab", "a.service", "strace"]),
+    ("tool=debug_clear&ws=lab&unit=a.service", "player_debug_clear", &["lab", "a.service"]),
+    ("tool=undo&id=3f1c2a4e", "player_undo", &["3f1c2a4e"]),
+    ("tool=undo&id=", "player_undo", &[]),
+];
 
 #[test]
 fn a_change_from_a_page_needs_the_session_secret() {
     let rig = Rig::new();
     // Without the secret, with another, and with the secret in the one place a page of another site could put it
-    // (the address): nothing is signed.
-    for headers in
-        [vec![FORM_TYPE], vec![FORM_TYPE, (SESSION_HEADER, "not-the-secret")], vec![FORM_TYPE, (SESSION_HEADER, "")]]
-    {
-        let (status, _) = rig.request("POST", "/web/act", &headers, FORM);
-        assert_eq!(status, 403, "{headers:?}");
+    // (the address): nothing is signed, whichever act the form asks for.
+    for (form, _, _) in ACTS {
+        for headers in [
+            vec![FORM_TYPE],
+            vec![FORM_TYPE, (SESSION_HEADER, "not-the-secret")],
+            vec![FORM_TYPE, (SESSION_HEADER, "")],
+        ] {
+            let (status, _) = rig.request("POST", "/web/act", &headers, form);
+            assert_eq!(status, 403, "{form}: {headers:?}");
+        }
+        let (status, _) = rig.request("POST", &format!("/web/act?{}", rig.secret), &[FORM_TYPE], form);
+        assert_eq!(status, 403, "{form}");
+        // A page of another site is refused before the secret is looked at.
+        let (status, _) = rig.request(
+            "POST",
+            "/web/act",
+            &[FORM_TYPE, (SESSION_HEADER, &rig.secret), ("Sec-Fetch-Site", "cross-site")],
+            form,
+        );
+        assert_eq!(status, 403, "{form}");
     }
-    let (status, _) = rig.request("POST", &format!("/web/act?{}", rig.secret), &[FORM_TYPE], FORM);
-    assert_eq!(status, 403);
-    // A page of another site is refused before the secret is looked at.
-    let (status, _) = rig.request(
-        "POST",
-        "/web/act",
-        &[FORM_TYPE, (SESSION_HEADER, &rig.secret), ("Sec-Fetch-Site", "cross-site")],
-        FORM,
-    );
-    assert_eq!(status, 403);
     // The daemon's own change routes are not the session's: a change reaches the service only through `/web/act`.
-    let (status, _) = rig.request("POST", "/api/threads/4243/tuning", &[(SESSION_HEADER, &rig.secret)], "{}");
-    assert_eq!(status, 405);
+    for path in ["/api/threads/4243/tuning", "/api/units/lab/a.service/start", "/api/changes/3f1c2a4e/revert"] {
+        let (status, _) = rig.request("POST", path, &[(SESSION_HEADER, &rig.secret)], "{}");
+        assert_eq!(status, 405, "{path}");
+    }
     assert!(rig.calls().is_empty(), "nothing was signed: {:?}", rig.calls());
 
-    // With the secret: one call, for the tool of the knob, with the form's values by position.
-    let (status, body) = rig.request("POST", "/web/act", &[FORM_TYPE, (SESSION_HEADER, &rig.secret)], FORM);
+    // With the secret: one call each, for the tool of the act, with the form's values by position.
+    for (n, (form, tool, params)) in ACTS.into_iter().enumerate() {
+        let (status, body) = rig.request("POST", "/web/act", &[FORM_TYPE, (SESSION_HEADER, &rig.secret)], form);
+        assert_eq!(status, 200, "{form}: {body}");
+        assert!(body.contains("done"), "{form}: {body}");
+        let calls = rig.calls();
+        assert_eq!(calls.len(), n + 1, "{form}: {calls:?}");
+        assert_eq!(calls[n]["params"]["name"], tool, "{form}");
+        assert_eq!(calls[n]["params"]["arguments"]["params"], json!(params), "{form}");
+    }
+}
+
+#[test]
+fn the_address_player_web_prints_names_the_one_loopback_address_the_documented_forward_binds() {
+    let rig = Rig::new();
+    // The documented forward is `ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:PORT:SOCKET`, so the address is that one.
+    let authority = rig.address.strip_prefix("http://127.0.0.1:").expect("the address names 127.0.0.1");
+    let authority = format!("127.0.0.1:{}", authority.split_once('/').unwrap().0);
+    // A page opened at it sends this Host and this Origin, and the session serves it, a change included.
+    let (status, _) = rig.request_as(&authority, "GET", "/assets/session.js", &[], "");
+    assert_eq!(status, 200);
+    let form = "tool=start&ws=lab&unit=a.service";
+    let headers = [FORM_TYPE, (SESSION_HEADER, rig.secret.as_str())];
+    let (status, body) = rig.request_as(&authority, "POST", "/web/act", &headers, form);
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("done"), "{body}");
-    let calls = rig.calls();
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_eq!(calls[0]["params"]["name"], "player_set_nice");
-    assert_eq!(calls[0]["params"]["arguments"]["params"], json!(["4242", "4243", "987654", "worker", "0", "5"]));
 }

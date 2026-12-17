@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Changes{% endblock %}
+{% block content %}
+<h1>Changes</h1>
+<p class="muted">Your recent changes of threads and IRQs, newest first. An undo puts the old value back by the same rules as any change, and only where no later change of the same value stands after it.</p>
+{% if controls %}<div id="undo-result" class="tune" aria-live="polite"></div>
+{% endif %}{% if rows.is_empty() %}<p class="muted">No change since the daemon started.</p>
+{% else %}<div class="scroll">
+<table>
+<thead><tr><th>Time</th><th>Subject</th><th>Knob</th><th>From</th><th>To</th><th>Now</th><th>Id</th>{% if controls %}<th></th>{% endif %}</tr></thead>
+<tbody>
+{% for c in rows %}<tr>
+<td>{{ c.time }}</td>
+<td class="mono">{{ c.subject }}</td>
+<td>{{ c.knob }}</td>
+<td class="mono">{{ c.from }}</td>
+<td class="mono">{{ c.to }}</td>
+<td class="mono">{{ c.effective }}</td>
+<td class="mono">{{ c.id }}</td>
+{% if controls %}<td><form hx-post="/web/act" hx-target="#undo-result" hx-swap="innerHTML" hx-disabled-elt="find button"><input type="hidden" name="tool" value="undo"><input type="hidden" name="id" value="{{ c.id }}"><button type="submit">Undo</button></form></td>
+{% endif %}</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% endif %}{% endblock %}

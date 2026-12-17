@@ -259,12 +259,42 @@ impl<A: Accounts> Engine<A> {
         }
     }
 
+    /// The uid of the person `login` names, for an act through the service: an account that resolves to one uid, in
+    /// `user_group`. An administrator is no more than that here: the service has no administrator's act.
+    ///
+    /// # Errors
+    /// `person_unknown`, `person_uid_shared`, `person_not_entitled`, or `account_database_unavailable`.
+    pub fn person_uid(&self, login: &str) -> Result<u32, Refusal> {
+        self.person(login, None, Authority::Person).map(|p| p.uid).map_err(|(_, r)| r)
+    }
+
+    /// The call of the last act in `uid`'s record: what `undo` without an id reverts.
+    #[must_use]
+    pub fn last_call_of(&self, uid: u32) -> Option<String> {
+        self.locked().get(&uid).and_then(|acts| acts.back()).map(|a| a.call_id.clone())
+    }
+
     /// Reverts the act of `uid` whose call is `id` (or is the only one that starts with it): the value the act wrote
     /// is put back to the one it replaced, checked by the same rules as any change (an administrator's act by the
     /// administrator's), so it is refused where they would refuse the old value. The reverted act leaves the record.
     /// A call that is not in `uid`'s record, in any way, is refused `not_own_change`; an act with a later change of
     /// the same knob on the same subject is refused `not_latest_change`.
     pub fn revert(&self, uid: u32, id: &str, knobs: &mut dyn Knobs, log: &mut dyn FnMut(&str)) -> Reply {
+        self.revert_with(uid, id, None, false, knobs, log)
+    }
+
+    /// [`Engine::revert`] under a call's identifier (`call`; a new one where it is `None`), and, with `person_only`, for
+    /// an approved call through the service: an act made as an administrator is refused `not_admin`, for the service has
+    /// no administrator's act (the delegation does not name the admin group), so its undo is none either.
+    pub fn revert_with(
+        &self,
+        uid: u32,
+        id: &str,
+        call: Option<&str>,
+        person_only: bool,
+        knobs: &mut dyn Knobs,
+        log: &mut dyn FnMut(&str),
+    ) -> Reply {
         let unavailable = |r: Refusal| act::refused(r, REFUSED);
         let login = match self.login_of(uid) {
             Ok(login) => login,
@@ -282,15 +312,19 @@ impl<A: Accounts> Engine<A> {
             }
             found.clone()
         };
+        if person_only && original.admin {
+            return unavailable(Refusal::NotAdmin);
+        }
         let authority = if original.admin { Authority::Admin } else { Authority::Person };
+        let call_id = call.map_or_else(new_call_id, str::to_owned);
         if let Change::SetIrqAffinity { irq, from, to } = &original.change {
-            let request = IrqRequest { login, call_id: new_call_id(), irq: *irq, from: to.clone(), to: from.clone() };
+            let request = IrqRequest { login, call_id, irq: *irq, from: to.clone(), to: from.clone() };
             return self.irq_inner(uid, &request, Some(&original.call_id), knobs, log);
         }
         let Some(knob) = knob_of(&original.change.revert()) else { return unavailable(Refusal::AdminOnly) };
         let request = Request {
             login,
-            call_id: new_call_id(),
+            call_id,
             tgid: original.tgid,
             tid: original.tid,
             start_time: original.start_time,

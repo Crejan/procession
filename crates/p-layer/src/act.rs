@@ -216,7 +216,7 @@ impl<T> Body<T> {
 }
 
 /// The rule of `p_act::call::CallId::parse`, which the build without the feature `service` does not have.
-fn is_call_id(s: &str) -> bool {
+pub(crate) fn is_call_id(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 36
         && b.iter().enumerate().all(|(i, &c)| match i {

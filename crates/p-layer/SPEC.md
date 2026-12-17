@@ -46,7 +46,8 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
   HTTP for pages and commands, one WebSocket per client for live data.
 - **Identity from the socket.** The daemon reads the peer's uid with
   `SO_PEERCRED`. A browser reaches the socket through SSH local forwarding
-  (`ssh -L 8080:/run/p-layer/p-layer.sock host`): sshd connects as the
+  (`ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:/run/p-layer/p-layer.sock host`, the browser at
+  `http://127.0.0.1:8080/`): sshd connects as the
   logged-in user, so the uid is that user's. No passwords, no TLS, no
   sessions of the daemon's own.
 - **A forwarded port shows and changes nothing.** It is open to every
@@ -179,8 +180,8 @@ by one path for a person's agent and for a person's browser.
   `change.sock` beside the view socket, root's, of that group, mode 0660;
   the daemon admits exactly the uid of the configured account and drops
   any other peer unanswered. On it the daemon serves the act on a
-  person's own thread, `POST /act` (affinity, nice, policy); every other
-  request is answered as not built.
+  person's own thread, `POST /act` (affinity, nice, policy), and `POST /unit`
+  and `POST /undo` (below); every other request is answered as not built.
 - **The change tools.** `player_set_affinity`, `player_set_nice` and
   `player_set_policy` take `tgid`, `tid`, `start_time`, `comm`, `from`
   and `to`; the daemon acts only while the live value is `from`. A call
@@ -197,6 +198,25 @@ by one path for a person's agent and for a person's browser.
   admin act also needs the delegation to name the admin group. The journal
   records the uid and the call's identifier. Built for a person's own
   thread; the admin act is not built for the service.
+- **The unit acts and the undo.** Ten tools of the service take the rest of
+  what the CLI does for a person's own: `player_start`, `player_stop`,
+  `player_restart`, `player_enable`, `player_enable_replace` and
+  `player_disable` (`ws`, `unit`), `player_tune_unit` (`ws`, `unit` and the
+  four values, an empty string for one not set), `player_debug` (`ws`,
+  `unit`, `preset`), `player_debug_clear` and `player_undo` (an optional
+  `id`, else the person's last change). An approved call is a `POST /unit`
+  or `POST /undo` on the change socket with the person's login and the call's
+  identifier, which the daemon takes through the functions of the CLI's routes
+  (the same checks, one code path) for the person that the login resolves to
+  in `user_group`; an administrator's act is not built for the service, so
+  the undo of one is refused `not_admin`, and a unit's tuning goes by the
+  person's rows on its threads also where the account is an administrator's.
+  The journal line of a unit act carries `call=`. Built, as are the controls
+  of the pages (the Units and Changes pages). Rated open, recoverable, brief:
+  enable, disable and the removal of a wrapper; open, recoverable, outage
+  (always put to the person): the others, for what a `Change` cannot undo, a
+  unit's file and an undo whose old value the service cannot see. Not built:
+  lingering and an IRQ's affinity, which are an administrator's.
 - **A browser session is a delegation.** The person opens it as they
   start an agent: `pledge agents start`, with its presence check, piped
   into `ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:<socket of player web>
@@ -240,8 +260,10 @@ by one path for a person's agent and for a person's browser.
   is closed), or on SIGTERM, SIGHUP or SIGINT; the socket file goes with it.
   The daemon's own change routes are no part of the session, and a change
   made on the daemon's socket through a forwarded port is refused as before
-  (S1 A). Not built: the other acts as service tools and so in the pages
-  (units, a unit's tuning, debug, lingering, IRQs, the admin acts, undo).
+  (S1 A). The pages of a session carry a control for each act of the service:
+  on the Units page the verbs of a unit, its tuning form and a debug wrapper
+  to set or clear, on the Changes page an undo on each change. Not built:
+  lingering and the IRQs, the admin acts.
 - **An agent** reaches the service by MCP with its own delegation, as it
   reaches any service.
 
@@ -388,7 +410,10 @@ topic `threads?<filter>`.
   extension, a stylesheet) live in `crates/p-layer/templates/` and
   `assets/` and are embedded into the binary, so `cargo install` ships them
   and the UI works offline.
-- Pages: Host, Units, Threads, IRQs, Kernel; light and dark.
+- Pages: Host, Units, Threads, IRQs, Kernel, and Changes (the person's own
+  changes, each with its undo); light and dark. The Units and Changes pages are
+  made for the person who asks (the helper reads as them; the record is theirs),
+  not from a sampled view, and not live.
 - The page layout of clockwork's views is the reference; its Vue code is not
   ported.
 
@@ -618,7 +643,9 @@ re-prioritise any process.
    - `player web`: the browser session, with the three thread changes as
      the forms of the Threads page. Built.
    - The other acts the CLI has, for agents and, through `player web`, for
-     the controls in the pages. Not built.
+     the controls in the pages: the unit verbs, a unit's tuning, debug
+     wrappers and undo. Built. Not built: lingering and IRQ affinity (the
+     admin acts).
 5. The TUI: the views and the actions of the CLI. Built, with T1.
 6. p-rover findings and p-usher state in the UI.
 

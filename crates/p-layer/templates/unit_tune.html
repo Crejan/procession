@@ -1,0 +1,11 @@
+<h2>Tune {{ q.unit }} <span class="muted">of workspace {{ q.ws }}</span></h2>
+<p class="muted">The keys the unit's file sets now: {{ q.tuning }}. A value left empty stays as the file has it. The new values are written into the file and applied to the running threads that still carry the old setting; nothing is written where a thread's rules refuse one. A realtime policy needs a priority from 1 to 99.</p>
+<form hx-post="/web/act" hx-target="#unit-result" hx-swap="innerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="tool" value="unit_tune">
+<input type="hidden" name="ws" value="{{ q.ws }}"><input type="hidden" name="unit" value="{{ q.unit }}">
+<label>CPUs <input name="affinity" placeholder="0-3"></label>
+<label>Policy <select name="policy"><option value="">as is</option><option value="other">other</option><option value="fifo">fifo</option><option value="rr">rr</option></select></label>
+<label>Priority <input name="priority" type="number" min="1" max="99"></label>
+<label>Nice <input name="nice" type="number" min="-20" max="19"></label>
+<button type="submit">Tune the unit</button>
+</form>

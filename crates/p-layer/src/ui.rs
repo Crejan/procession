@@ -21,7 +21,14 @@ pub struct Assets;
 /// The Content-Security-Policy of every page and asset: this origin only, no inline script or style, no framing.
 pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
-const PAGES: [(&str, &str); 4] = [("/", "Host"), ("/threads", "Threads"), ("/irqs", "IRQs"), ("/kernel", "Kernel")];
+const PAGES: [(&str, &str); 6] = [
+    ("/", "Host"),
+    ("/units", "Units"),
+    ("/threads", "Threads"),
+    ("/irqs", "IRQs"),
+    ("/kernel", "Kernel"),
+    ("/changes", "Changes"),
+];
 
 /// Which part of a view to write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -367,4 +374,83 @@ pub fn kernel(v: &KernelView, part: Part) -> askama::Result<String> {
         Part::Page | Part::Session => KernelPage { site: Site::new("Kernel", "kernel", part), v, oob: false }.render(),
         Part::Fragment => KernelLive { v, oob: true }.render(),
     }
+}
+
+/// One unit of a workspace, as the Units page shows it. Every string was escaped by p-ermit's rule.
+pub struct UnitRow {
+    pub ws: String,
+    pub name: String,
+    pub link: String,
+    pub state: String,
+    pub pid: String,
+    pub restarts: String,
+    pub since: String,
+    pub tuning: String,
+    /// The debug wrapper in front of the unit's command, if there is one.
+    pub debug: Option<String>,
+    /// Whether another file of the unit's name is linked: the act that replaces the link is offered.
+    pub conflict: bool,
+}
+
+/// One workspace and its units; `error` says what could not be read.
+pub struct WsRow {
+    pub name: String,
+    pub dir: String,
+    pub units: Vec<UnitRow>,
+    pub error: Option<String>,
+}
+
+/// What the Units page is made of.
+#[derive(Default)]
+pub struct UnitsView {
+    pub workspaces: Vec<WsRow>,
+    /// Whether lingering is on for the person.
+    pub lingering: Option<bool>,
+    /// The ids of the debug wrappers the daemon offers: the presets, then the site's.
+    pub presets: Vec<String>,
+    /// Why nothing could be listed.
+    pub error: Option<String>,
+}
+
+/// One change of the person's record, as the Changes page shows it.
+pub struct ChangeRow {
+    pub id: String,
+    pub subject: String,
+    pub knob: String,
+    pub from: String,
+    pub to: String,
+    pub effective: String,
+    pub time: String,
+}
+
+#[derive(Template)]
+#[template(path = "units.html")]
+struct UnitsPage<'a> {
+    site: Site,
+    v: &'a UnitsView,
+    controls: bool,
+}
+
+#[derive(Template)]
+#[template(path = "changes.html")]
+struct ChangesPage<'a> {
+    site: Site,
+    rows: &'a [ChangeRow],
+    controls: bool,
+}
+
+/// The Units page: the person's workspaces and units.
+///
+/// # Errors
+/// As [`host`].
+pub fn units(v: &UnitsView, part: Part) -> askama::Result<String> {
+    UnitsPage { site: Site::new("Units", "units", part), v, controls: part == Part::Session }.render()
+}
+
+/// The Changes page: the person's changes, newest first.
+///
+/// # Errors
+/// As [`host`].
+pub fn changes(rows: &[ChangeRow], part: Part) -> askama::Result<String> {
+    ChangesPage { site: Site::new("Changes", "changes", part), rows, controls: part == Part::Session }.render()
 }

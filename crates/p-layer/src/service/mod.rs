@@ -5,6 +5,7 @@
 //! its socket, or a `POST /act` to its change socket.
 
 pub mod change;
+pub mod manage;
 pub mod run;
 pub mod settings;
 
@@ -29,7 +30,7 @@ pub const FILTER_KEYS: [&str; 4] = ["kind", "cpu", "policy", "text"];
 /// The longest one filter parameter is, `key=value`, in bytes.
 pub const FILTER_PARAM_MAX: usize = 128;
 
-const INSTRUCTIONS: &str = "The tools read this machine's player daemon (CPUs, threads, IRQs, kernel parameters), or change one thread of your person's own processes. A call may need your person's approval and then waits for it until its deadline. \
+const INSTRUCTIONS: &str = "The tools read this machine's player daemon (CPUs, threads, IRQs, kernel parameters), change one thread of your person's own processes, manage the units of your person's own workspaces (start, stop, restart, enable, disable, tune, debug wrapper), or undo your person's last change. A call may need your person's approval and then waits for it until its deadline. \
 The first text content of a result is an outcome: declined and refused are decisions, do not repeat the call unchanged; refused with try-later may be asked again later; expired and unavailable mean nothing happened.";
 
 /// One view: its action, the daemon's route, its rating and what it says.
@@ -187,6 +188,7 @@ impl PlayerActions {
     pub fn new(socket: PathBuf) -> Self {
         let mut tools = view_specs();
         tools.extend(change::tool_specs());
+        tools.extend(manage::tool_specs());
         Self { socket, names: Box::new(p_ermit::peer::account_of), tools }
     }
 }
@@ -246,6 +248,9 @@ impl Actions for PlayerActions {
         if change::is_change(action) {
             return change::parse(action, params).is_some();
         }
+        if manage::is_manage(action) {
+            return manage::parse(action, params).is_some();
+        }
         route(action, params).is_some()
     }
 
@@ -253,6 +258,7 @@ impl Actions for PlayerActions {
         view(action)
             .map(|view| view.rating)
             .or_else(|| change::rate(action, params))
+            .or_else(|| manage::rate(action, params))
             .ok_or_else(|| Rejected::Invalid("unknown action".into()))
     }
 
@@ -274,6 +280,13 @@ impl Actions for PlayerActions {
             };
             let socket = crate::server::change_socket_path(&self.socket);
             return change::perform(&socket, caller.person(), call_id, timeout, &target);
+        }
+        if manage::is_manage(action) {
+            let Some(call) = manage::parse(action, params) else {
+                return (Outcome::Unavailable, "params:unparsed".into());
+            };
+            let socket = crate::server::change_socket_path(&self.socket);
+            return manage::perform(&socket, caller.person(), call_id, timeout, &call);
         }
         let Some(path) = route(action, params) else {
             return (Outcome::Unavailable, "route:none".into());
@@ -310,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalogue_lists_the_four_views_and_the_three_changes_and_passes_the_shared_check() {
+    fn the_catalogue_lists_the_views_and_the_changes_and_passes_the_shared_check() {
         let actions = PlayerActions::new("/run/p-layer/p-layer.sock".into());
         let names: Vec<String> = actions.catalogue().iter().map(ToolSpec::tool_name).collect();
         assert_eq!(
@@ -322,13 +335,32 @@ mod tests {
                 "player_kernel",
                 "player_set_affinity",
                 "player_set_nice",
-                "player_set_policy"
+                "player_set_policy",
+                "player_start",
+                "player_stop",
+                "player_restart",
+                "player_enable",
+                "player_enable_replace",
+                "player_disable",
+                "player_tune_unit",
+                "player_debug",
+                "player_debug_clear",
+                "player_undo"
             ]
         );
         actions.check_catalogue().unwrap();
         let (views, changes) = actions.catalogue().split_at(4);
         assert!(views.iter().all(|tool| tool.rating.damage == Damage::None && !tool.rating.needs_confirmation()));
-        assert!(changes.iter().all(|tool| tool.rating == change::OUTAGE && !tool.host_text));
+        let (threads, others) = changes.split_at(3);
+        assert!(threads.iter().all(|tool| tool.rating == change::OUTAGE && !tool.host_text));
+        // What a Change cannot undo is always put to the person; only linking, unlinking and a wrapper taken away are not.
+        let brief = |name: &str| others.iter().find(|t| t.tool_name() == name).unwrap().rating == change::BRIEF;
+        assert!(["player_enable", "player_disable", "player_debug_clear"].into_iter().all(brief));
+        assert!(
+            !["player_start", "player_stop", "player_restart", "player_tune_unit", "player_debug", "player_undo"]
+                .into_iter()
+                .any(brief)
+        );
     }
 
     #[test]

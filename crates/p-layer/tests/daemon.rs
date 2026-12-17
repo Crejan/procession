@@ -476,7 +476,7 @@ async fn a_request_that_is_not_a_get_of_a_built_path_is_refused() {
     let Some(w) = World::start().await else { return };
     assert_eq!(w.refused("POST", "/api/host", None).await, (StatusCode::METHOD_NOT_ALLOWED, json!("method")));
     assert_eq!(w.refused("POST", "/api/irqs/125/affinity", None).await, (StatusCode::NOT_FOUND, json!("path")));
-    assert_eq!(w.refused("GET", "/units", None).await, (StatusCode::NOT_FOUND, json!("path")));
+    assert_eq!(w.refused("GET", "/logs", None).await, (StatusCode::NOT_FOUND, json!("path")));
     for path in ["/", "/threads", "/assets/style.css"] {
         assert_eq!(w.refused("POST", path, None).await, (StatusCode::METHOD_NOT_ALLOWED, json!("method")), "{path}");
     }

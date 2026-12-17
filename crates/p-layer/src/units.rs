@@ -37,7 +37,7 @@
 //! One line goes to the daemon's stderr for each act, as the engine writes one for a change:
 //!
 //! ```text
-//! player: unit login=<l> uid=<u> ws=<w> unit=<n> verb=<v> result=done|refused:<check>|failed:<cause>
+//! player: unit [call=<c>] login=<l> uid=<u> ws=<w> unit=<n> verb=<v> result=done|refused:<check>|failed:<cause>
 //! ```
 
 use std::collections::HashMap;
@@ -830,6 +830,15 @@ impl Drop for Held {
     }
 }
 
+/// Who a unit act is made for, beyond the uid: the CLI's caller, or an approved call through the service. The service's
+/// act is the person's own, within their rows (an account that is an administrator is not one here), and its journal
+/// line carries the call's identifier.
+#[derive(Clone, Default)]
+pub(crate) struct By {
+    /// The call's identifier; `None` for the CLI and the TUI.
+    pub(crate) call: Option<String>,
+}
+
 /// A route of this module.
 pub(crate) enum Route {
     Workspaces,
@@ -1037,10 +1046,11 @@ pub(crate) async fn serve(state: Arc<AppState>, route: Route, req: HttpRequest) 
                     Err(response) => return *response,
                 }
             };
-            return made_with_body(engine, units, state.debug_wrappers.clone(), uid, route, deleting, &body).await;
+            let manage = crate::manage::Manage { units, wrappers: state.debug_wrappers.clone() };
+            return made_with_body(engine, manage, uid, By::default(), route, deleting, &body).await;
         }
     };
-    let done = tokio::task::spawn_blocking(move || make(&engine, &units, uid, &request)).await;
+    let done = tokio::task::spawn_blocking(move || make(&engine, &units, uid, &By::default(), &request)).await;
     done.unwrap_or_else(|_| {
         let reply = crate::act::failed();
         json(reply.status, reply.body)
@@ -1080,21 +1090,23 @@ struct LingerBody {
 }
 
 /// The routes with a body, or a DELETE: the tuning, the debug wrapper and lingering.
-async fn made_with_body(
+pub(crate) async fn made_with_body(
     engine: Arc<Engine<person::System>>,
-    units: Arc<Units>,
-    wrappers: Vec<Wrapper>,
+    manage: crate::manage::Manage,
     uid: u32,
+    by: By,
     route: Route,
     deleting: bool,
     body: &[u8],
 ) -> Response {
+    let crate::manage::Manage { units, wrappers } = manage;
     match route {
         Route::Tuning { ws, unit } => {
             let Ok(ask) = serde_json::from_slice::<changes::Tuning>(body) else {
                 return bad("the body is not a tuning: affinity, policy, priority and nice only");
             };
-            let done = tokio::task::spawn_blocking(move || tune_unit(&engine, &units, uid, &ws, &unit, &ask)).await;
+            let done =
+                tokio::task::spawn_blocking(move || tune_unit(&engine, &units, uid, &by, &ws, &unit, &ask)).await;
             done.unwrap_or_else(|_| {
                 let reply = crate::act::failed();
                 json(reply.status, reply.body)
@@ -1124,7 +1136,7 @@ async fn made_with_body(
                 }
             };
             let request = Request::Debug { ws, unit, wrapper };
-            let done = tokio::task::spawn_blocking(move || make(&engine, &units, uid, &request)).await;
+            let done = tokio::task::spawn_blocking(move || make(&engine, &units, uid, &by, &request)).await;
             done.unwrap_or_else(|_| {
                 let reply = crate::act::failed();
                 json(reply.status, reply.body)
@@ -1172,16 +1184,22 @@ fn home_for(uid: u32, login: &str) -> Result<Home, String> {
 }
 
 /// The request made as `uid`, and the journal line for an act.
-fn make(engine: &Engine<person::System>, units: &Arc<Units>, uid: u32, request: &Request) -> Response {
+pub(crate) fn make(
+    engine: &Engine<person::System>,
+    units: &Arc<Units>,
+    uid: u32,
+    by: &By,
+    request: &Request,
+) -> Response {
     let login = match engine.login_of(uid) {
         Ok(login) => login,
         Err(r) => return refused(r),
     };
     let act = act_of(request);
     if let Some((ws, unit, verb)) = &act
-        && let Err(r) = engine.may_manage_units(uid)
+        && let Err(r) = may_manage(engine, uid, by)
     {
-        journal(&login, uid, ws, unit, verb, &format!("refused:{}", r.as_str()));
+        journal(&login, uid, by, ws, unit, verb, &format!("refused:{}", r.as_str()));
         return refused(r);
     }
     let Some(_held) = units.take(uid) else {
@@ -1204,9 +1222,33 @@ fn make(engine: &Engine<person::System>, units: &Arc<Units>, uid: u32, request: 
         Err(pair) => *pair,
     };
     if let Some((ws, unit, verb)) = &act {
-        journal(&login, uid, ws, unit, verb, &result);
+        journal(&login, uid, by, ws, unit, verb, &result);
     }
     response
+}
+
+/// Whether `uid` may have its own units managed: by the CLI's rule, an administrator too; through the service, only a
+/// member of `user_group`.
+fn may_manage(engine: &Engine<person::System>, uid: u32, by: &By) -> Result<(), Refusal> {
+    if by.call.is_some() {
+        let login = engine.login_of(uid)?;
+        return engine.person_uid(&login).map(drop);
+    }
+    engine.may_manage_units(uid).map(drop)
+}
+
+/// What the helper answers to a view `request` (not an act) for the account `uid`, as a record; or why not, in a word
+/// of the journal's kind (`refused:user_manager`, `failed:...`). The page of units is made of these.
+pub(crate) fn read(
+    engine: &Engine<person::System>,
+    units: &Arc<Units>,
+    uid: u32,
+    request: &Request,
+) -> Result<Value, String> {
+    let login = engine.login_of(uid).map_err(|r| format!("refused:{}", r.as_str()))?;
+    let Some(_held) = units.take(uid) else { return Err("refused:busy".to_owned()) };
+    let home = home_for(uid, &login).map_err(|why| format!("failed:{}", engine::field(&why)))?;
+    ask(units, &home, request).map_err(|pair| pair.1)
 }
 
 /// The workspace, the unit and the word of the journal line, for a request that changes something.
@@ -1221,9 +1263,10 @@ fn act_of(request: &Request) -> Option<(String, String, String)> {
     }
 }
 
-fn journal(login: &str, uid: u32, ws: &str, unit: &str, verb: &str, result: &str) {
+fn journal(login: &str, uid: u32, by: &By, ws: &str, unit: &str, verb: &str, result: &str) {
+    let call = by.call.as_deref().map_or_else(String::new, |c| format!(" call={}", engine::field(c)));
     eprintln!(
-        "player: unit login={} uid={uid} ws={} unit={} verb={} result={}",
+        "player: unit{call} login={} uid={uid} ws={} unit={} verb={} result={}",
         engine::field(login),
         engine::field(ws),
         engine::field(unit),
@@ -1366,6 +1409,7 @@ fn tune_unit(
     engine: &Engine<person::System>,
     units: &Arc<Units>,
     uid: u32,
+    by: &By,
     ws: &str,
     unit: &str,
     ask: &changes::Tuning,
@@ -1374,8 +1418,8 @@ fn tune_unit(
         Ok(login) => login,
         Err(r) => return refused(r),
     };
-    if let Err(r) = engine.may_manage_units(uid) {
-        journal(&login, uid, ws, unit, "tune", &format!("refused:{}", r.as_str()));
+    if let Err(r) = may_manage(engine, uid, by) {
+        journal(&login, uid, by, ws, unit, "tune", &format!("refused:{}", r.as_str()));
         return refused(r);
     }
     let Some(_held) = units.take(uid) else {
@@ -1385,8 +1429,8 @@ fn tune_unit(
             "this account has requests of this kind running already",
         );
     };
-    let (response, result) = tuned(engine, units, uid, &login, ws, unit, ask);
-    journal(&login, uid, ws, unit, "tune", &result);
+    let (response, result) = tuned(engine, units, uid, by, &login, ws, unit, ask);
+    journal(&login, uid, by, ws, unit, "tune", &result);
     response
 }
 
@@ -1397,10 +1441,12 @@ struct Reading {
     cgroup: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tuned(
     engine: &Engine<person::System>,
     units: &Arc<Units>,
     uid: u32,
+    by: &By,
     login: &str,
     ws: &str,
     unit: &str,
@@ -1449,7 +1495,7 @@ fn tuned(
                 continue;
             }
             threads += 1;
-            let reply = changes::tune_facts(engine, uid, &facts, &tuning);
+            let reply = changes::tune_facts(engine, uid, &facts, &tuning, by.call.is_some());
             let Ok(mut body) = serde_json::from_str::<Value>(&reply.body) else { return failed("an act's answer") };
             if reply.status == StatusCode::OK {
                 applied.extend(body["changes"].as_array().cloned().unwrap_or_default());

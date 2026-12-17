@@ -436,19 +436,23 @@ fn serve(path: Option<PathBuf>) -> Result<(), String> {
     let cfg = load(path)?;
     // One engine, so that the record of the changes is one: what an agent did is what `changes` shows and `undo` reverts.
     let engine = Arc::new(Engine::new(&cfg, person::System, Root::system(), p_roc::usher::CONFIG_PATH));
-    let change = cfg.change_access()?.map(|access| server::ChangeSocket { access, engine: Arc::clone(&engine) });
+    let access = cfg.change_access()?;
     let sampler = Sampler::new(Root::system(), cfg.sample_interval / 2);
     let wrappers = cfg
         .debug_wrapper
         .iter()
         .map(|w| p_layer::unitfile::Wrapper { id: w.id.clone(), command: w.command.clone() })
         .collect();
+    let engine_for_change = Arc::clone(&engine);
     let mut state = AppState::new(sampler, cfg.sample_interval).with_changes(engine).with_debug_wrappers(wrappers);
     // The unit routes run this program as the person; without its path they are not served.
     match std::env::current_exe() {
         Ok(helper) => state = state.with_units(helper),
         Err(e) => eprintln!("player: the unit routes are off: cannot find this program ({})", e.kind()),
     }
+    let manage =
+        state.units.clone().map(|units| p_layer::manage::Manage { units, wrappers: state.debug_wrappers.clone() });
+    let change = access.map(|access| server::ChangeSocket { access, engine: Arc::clone(&engine_for_change), manage });
     let state = Arc::new(state);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

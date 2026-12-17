@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use tokio::net::UnixListener;
 
 use crate::server::{Caller, asset, check_request, for_browser, refusal};
-use crate::service::change;
+use crate::service::{change, manage};
 use crate::ui;
 
 /// The header that carries the session's secret.
@@ -49,7 +49,7 @@ const DAEMON_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 32;
 
 /// The pages the daemon serves, which a session shows with the controls of [`ui::Part::Session`].
-const PAGES: [&str; 4] = ["/", "/threads", "/irqs", "/kernel"];
+const PAGES: [&str; 6] = ["/", "/units", "/threads", "/irqs", "/kernel", "/changes"];
 
 /// What one session is made of.
 pub struct Session {
@@ -118,21 +118,47 @@ struct ActResult<'a> {
     records: &'a [String],
 }
 
-/// The fields of a change's form: which knob, the thread, the value it had, and the value it should have.
+/// What a unit's tuning form needs: the unit, and the keys its file sets as the page shows them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitTuneQuery {
+    ws: String,
+    unit: String,
+    tuning: String,
+}
+
+#[derive(Template)]
+#[template(path = "unit_tune.html")]
+struct UnitTune<'a> {
+    q: &'a UnitTuneQuery,
+}
+
+/// The fields of a change's form: which act, what it is made on, and the values. A thread's act names the thread, the
+/// value it had (`from`) and the one it should have; a unit's names the workspace and the unit.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActForm {
     tool: String,
-    pid: String,
-    tid: String,
-    start: String,
-    comm: String,
-    from: String,
-    /// Affinity and nice.
+    // A thread's act.
+    pid: Option<String>,
+    tid: Option<String>,
+    start: Option<String>,
+    comm: Option<String>,
+    from: Option<String>,
+    /// Affinity and nice of a thread.
     to: Option<String>,
-    /// Policy.
+    // A unit's act.
+    ws: Option<String>,
+    unit: Option<String>,
+    /// A debug wrapper.
+    preset: Option<String>,
+    /// The call of the change to undo.
+    id: Option<String>,
+    // A thread's policy, and a unit's tuning (the keys it shares with the thread's policy form are the same words).
     policy: Option<String>,
     priority: Option<String>,
+    affinity: Option<String>,
+    nice: Option<String>,
 }
 
 fn fragment(status: StatusCode, body: Result<String, askama::Error>) -> Response {
@@ -146,12 +172,22 @@ fn said(class: &'static str, text: &str) -> Response {
     fragment(StatusCode::OK, ActResult { class, said: text, records: &[] }.render())
 }
 
-/// The action of the change tool a form names.
+/// The action of the tool a form names.
 fn action(tool: &str) -> Option<&'static str> {
     match tool {
         "affinity" => Some("player set affinity"),
         "nice" => Some("player set nice"),
         "policy" => Some("player set policy"),
+        "start" => Some("player start"),
+        "stop" => Some("player stop"),
+        "restart" => Some("player restart"),
+        "enable" => Some("player enable"),
+        "enable_replace" => Some("player enable replace"),
+        "disable" => Some("player disable"),
+        "unit_tune" => Some("player tune unit"),
+        "debug" => Some("player debug"),
+        "debug_clear" => Some("player debug clear"),
+        "undo" => Some("player undo"),
         _ => None,
     }
 }
@@ -175,23 +211,56 @@ impl Session {
         })
     }
 
+    /// The parameters of the call a form asks for, by position, or why the form is not one the service takes.
+    fn params_of(form: &ActForm) -> Result<Vec<String>, &'static str> {
+        let mine = |v: &Option<String>| v.clone().ok_or("the form lacks a value this change needs");
+        let empty = |v: &Option<String>| v.clone().unwrap_or_default();
+        match form.tool.as_str() {
+            "affinity" | "nice" | "policy" => {
+                let to = if form.tool == "policy" {
+                    match (&form.policy, &form.priority) {
+                        (Some(policy), Some(priority)) => format!("{policy} {priority}"),
+                        _ => return Err("the policy and its priority are both needed"),
+                    }
+                } else {
+                    mine(&form.to)?
+                };
+                Ok(vec![
+                    mine(&form.pid)?,
+                    mine(&form.tid)?,
+                    mine(&form.start)?,
+                    mine(&form.comm)?,
+                    mine(&form.from)?,
+                    to,
+                ])
+            }
+            "start" | "stop" | "restart" | "enable" | "enable_replace" | "disable" | "debug_clear" => {
+                Ok(vec![mine(&form.ws)?, mine(&form.unit)?])
+            }
+            "debug" => Ok(vec![mine(&form.ws)?, mine(&form.unit)?, mine(&form.preset)?]),
+            "unit_tune" => Ok(vec![
+                mine(&form.ws)?,
+                mine(&form.unit)?,
+                empty(&form.affinity),
+                empty(&form.policy),
+                empty(&form.priority),
+                empty(&form.nice),
+            ]),
+            "undo" => Ok(form.id.iter().filter(|id| !id.is_empty()).cloned().collect()),
+            _ => Err("this change is not one the page makes"),
+        }
+    }
+
     /// The call for a change, signed and sent, and how it ended. Blocks until the call is answered or its deadline is
     /// past: the person may be asked.
     fn change(&self, form: &ActForm) -> Response {
-        let Some(action) = action(&form.tool) else { return said("no", "this change is not one of the three") };
-        let to = match form.tool.as_str() {
-            "policy" => match (&form.policy, &form.priority) {
-                (Some(policy), Some(priority)) => format!("{policy} {priority}"),
-                _ => return said("no", "the policy and its priority are both needed"),
-            },
-            _ => match &form.to {
-                Some(to) => to.clone(),
-                None => return said("no", "the new value is missing"),
-            },
+        let Some(action) = action(&form.tool) else { return said("no", "this change is not one the page makes") };
+        let params = match Self::params_of(form) {
+            Ok(params) => params,
+            Err(why) => return said("no", why),
         };
-        let params = [&form.pid, &form.tid, &form.start, &form.comm, &form.from, &to].map(Clone::clone).to_vec();
         // The same rule the service applies to each position: what does not fit is not signed.
-        if change::parse(action, &params).is_none() {
+        if change::parse(action, &params).is_none() && manage::parse(action, &params).is_none() {
             return said("no", "a value is not one the change takes");
         }
         let Some(name) = self.tool_name(action) else {
@@ -224,6 +293,13 @@ fn tune_form(query: &str) -> Response {
     };
     let policy_from = matches!(q.policy.as_str(), "other" | "fifo" | "rr").then(|| format!("{} {}", q.policy, q.prio));
     fragment(StatusCode::OK, Tune { q: &q, policy_from }.render())
+}
+
+fn unit_tune_form(query: &str) -> Response {
+    let Some(q) = form_of::<UnitTuneQuery>(query.as_bytes()) else {
+        return said("no", "the unit to tune is not named");
+    };
+    fragment(StatusCode::OK, UnitTune { q: &q }.render())
 }
 
 /// A page of the daemon, as the person sees it through this session.
@@ -289,6 +365,7 @@ async fn dispatch(State(session): State<Arc<Session>>, req: Request) -> Response
     match (req.method(), path.as_str()) {
         (&Method::POST, "/web/act") => act(session, req).await,
         (&Method::GET, "/web/tune") => tune_form(&query),
+        (&Method::GET, "/web/unit-tune") => unit_tune_form(&query),
         (&Method::GET, p) if PAGES.contains(&p) => {
             page(session, if query.is_empty() { path } else { format!("{path}?{query}") }).await
         }

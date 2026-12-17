@@ -36,8 +36,10 @@ The read-only daemon of phase 1, and changes to a person's own thread
   root, not the group's members): any other peer is dropped unanswered,
   with a throttled line on stderr. At most 8 connections at once, a
   request head of at most 64 KiB, and one request per connection. It
-  serves `POST /act` (see [Changing a thread](#changing-a-thread)); every
-  other path is answered 404 with the check `not_built`. The engine of the
+  serves `POST /act` (see [Changing a thread](#changing-a-thread)), and
+  `POST /unit` and `POST /undo` for the unit acts and the undo of an
+  approved call (see [Units and undo through the service](#units-and-undo-through-the-service));
+  every other path is answered 404 with the check `not_built`. The engine of the
   acts exists only when the change socket is configured.
 - `player check [--config PATH]`: reads and checks the settings as `serve`
   does, the change socket's account and group, the directories above the
@@ -222,7 +224,14 @@ The read-only daemon of phase 1, and changes to a person's own thread
   over its socket; the record goes back through the shared answer rule.
   It also offers the three change tools `player_set_affinity`,
   `player_set_nice` and `player_set_policy`
-  (see [Changing a thread](#changing-a-thread)).
+  (see [Changing a thread](#changing-a-thread)), and ten tools for the other
+  acts of a person's own: `player_start`, `player_stop`, `player_restart`,
+  `player_enable`, `player_enable_replace`, `player_disable` (parameters `ws`,
+  `unit`), `player_tune_unit` (`ws`, `unit`, `affinity`, `policy`,
+  `priority`, `nice`, an empty string for a value not set),
+  `player_debug` (`ws`, `unit`, `preset`), `player_debug_clear` and
+  `player_undo` (an optional `id`, else your last change). See
+  [Units and undo through the service](#units-and-undo-through-the-service).
   Through the service the threads view holds only the threads whose uid's
   account name is the call's person, byte for byte (a uid without a name is
   nobody's); its `unreadable` list is emptied and `person` names whose view
@@ -266,19 +275,41 @@ that another account holds stops ssh before `player web` runs, and no secret
 is printed. Open the address as printed, not under `localhost`.
 
 The page keeps the secret in the tab's session storage and takes it out of
-the address. The pages are those of the daemon with a `Tune` control on each
-thread: a form for the affinity, the nice value and the policy, each posted
-to `POST /web/act` with the secret in `X-Player-Session`. Without it nothing
-is signed. With it the session composes the call of the tool of that change,
-signs it with the delegation, waits for the approval as an agent's call does
-(a change into realtime is put to you, a nice raise may not be), and shows
-the outcome. The daemon's own sockets are not the session's: a change
-posted there through a forwarded port is refused as before.
+the address. The pages are those of the daemon with controls: a `Tune`
+control on each thread (a form for the affinity, the nice value and the
+policy), on the Units page the verbs of a unit (start, stop, restart, enable,
+disable, and enable replacing a conflicting link), a debug wrapper to set or
+clear and a `Tune` form for the unit's file, and on the Changes page an
+`Undo` on each change. Each is posted to `POST /web/act` with the secret in
+`X-Player-Session`. Without it nothing is signed. With it the session
+composes the call of the tool of that act, signs it with the delegation,
+waits for the approval as an agent's call does (what a change cannot undo,
+such as a stop, a restart, a wrapper or a change into realtime, is put to
+you; a nice raise may not be), and shows the outcome. The daemon's own
+sockets are not the session's: a change posted there through a forwarded port
+is refused as before.
 
-Not built: the other acts in the pages (the service has tools for the three
-thread changes only), the live view (the pages are as of the moment they were
-asked for), the Units and Logs pages. No browser has run the page's script:
-`session.js` was run against stubs of the page's objects in `node`.
+Not built: lingering and an IRQ's affinity (administrator's acts: the service
+and the pages have them only when the delegation names the admin group), the
+live view (the pages are as of the moment they were asked for), the Logs page.
+No browser has run the page's script: `session.js` was run against stubs of the
+page's objects in `node`.
+
+### Units and undo through the service
+
+The tools above go to the daemon's change socket as `POST /unit` and
+`POST /undo`, with the person's login and the call's identifier, and then
+through the same functions as the CLI's routes of the view socket (one code
+path, so the same checks): the login must resolve to one uid in `user_group`,
+the helper runs as that person, a unit's tuning acts on the running threads
+by the thread rules of that person. An administrator is no more than a person
+here: an administrator's own act is not built for the service, so the undo of
+one is refused `not_admin`. The daemon's journal line of a unit act carries
+`call=<id>`. Ratings: `player_enable`, `player_disable` and
+`player_debug_clear` are open, recoverable, brief; the other seven are open,
+recoverable, outage, so they are always put to you (what a `Change` cannot
+undo, a unit's file, and an undo, whose old value the service cannot see when
+it rates). The table is the builder's and is not confirmed.
 
 ## The TUI
 
@@ -332,11 +363,11 @@ topics of the WebSocket.
   (`/ws?format=html&topic=...`), the browser side waits for htmx's
   WebSocket extension, which is not vendored yet. Until then a page shows
   the reading of the moment it was asked for; reload it for a new one.
-- The Units and Logs pages (the units are on the command line), and p-usher's state and p-rover's findings on
+- The Logs page (the logs are on the command line), and p-usher's state and p-rover's findings on
   the Host page.
-- The admin acts for agents and the pages (the service's acts and
-  `POST /act` are for a person's own thread only; the unit acts are not in
-  the service), the change journal (an act's line goes to stderr only), the
+- The admin acts for agents and the pages (an IRQ's affinity, lingering,
+  a kernel thread, an administrator's undo: they need the delegation to name
+  the admin group), the change journal (an act's line goes to stderr only), the
   topics `units/...`, `unit/...`, `logs/...` and `events`, the `unit` filter
   of threads, a live tail of logs over the WebSocket (the CLI asks again), a
   wrapper command of a person's own (only the presets and the configured
@@ -386,16 +417,21 @@ From another machine, forward a local port to the socket, then open the
 pages in a browser on that machine, or ask for a record:
 
 ```sh
-ssh -L 8080:/run/p-layer/p-layer.sock host
-# in a browser: http://localhost:8080/
-curl http://localhost:8080/api/host
+HOST=host.example   # the machine that runs the daemon
+PORT=8080           # the port to open on this machine
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:$PORT:/run/p-layer/p-layer.sock $HOST
+# in a browser: http://127.0.0.1:8080/
+curl http://127.0.0.1:8080/api/host
 ```
 
 Anyone who can open the forwarded port on the client machine reads what the
-logged-in user may read.
+logged-in user may read. The forward names `127.0.0.1`, as `player web`'s
+does, so that a port another account holds stops ssh and does not leave a
+second address for it to serve.
 
 The daemon answers only under a loopback name. In a browser, open the
-forward as `http://localhost:<port>` (or `127.0.0.1`, `[::1]`), not under
+forward as `http://127.0.0.1:<port>` (`localhost` and `[::1]` are loopback
+names the daemon accepts, but the forward binds `127.0.0.1` only), not under
 another name of the client machine. curl on the socket needs a loopback
 host in its URL: `curl --unix-socket /run/p-layer/p-layer.sock http://localhost/api/host`.
 
@@ -405,8 +441,10 @@ host in its URL: `curl --unix-socket /run/p-layer/p-layer.sock http://localhost/
 |---|---|
 | `/` Host | the topology map, the load average and the run queue, the isolation sources |
 | `/threads` Threads | every thread, or those a filter admits: the form sends `text`, `kind`, `policy`, `cpu` as the query string |
+| `/units` Units | your workspaces and their units: link, state, main PID, restarts, active since, the tuning keys of the file and the debug wrapper; read as you, by the helper, when the page is asked for |
 | `/irqs` IRQs | every IRQ with its affinity, IRQ thread and rate per CPU; the timer and inter-processor rows |
 | `/kernel` Kernel | the command line with descriptions, the isolation sources, RT throttling, irqbalance |
+| `/changes` Changes | your changes since the daemon started, newest first, with the id `undo` takes |
 
 - A page is written from the record its JSON route returns, by the
   templates in `templates/` (askama). It reads nothing a second way.
@@ -575,6 +613,15 @@ refusal with its `check` and `class` (`refused/not-allowed`,
 `refused/invalid` or `unavailable`), 400 `malformed` (one throttled line
 on stderr), 500 `failed`. Each act runs on a blocking thread under one
 lock, so two acts never interleave.
+
+`POST /unit` and `POST /undo` take the same head checks and a body of at most
+4096 bytes, `src/manage.rs` has its members: `login`, `call_id`, `op`
+(`start`, `stop`, `restart`, `enable`, `disable`, `force-enable`, `tune`,
+`debug`, `debug-clear`, `undo`), and the members that op names. They answer as
+the view socket's routes of the CLI do (the helper's record, or an error body
+with its `check`), and an undo as `POST /act` does. They need the helper of the
+unit routes (`player serve` finds its own program); without it they are
+answered 404 `not_built`.
 
 ## WebSocket
 

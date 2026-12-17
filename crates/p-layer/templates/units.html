@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Units{% endblock %}
+{% block content %}
+<h1>Units</h1>
+{% if let Some(e) = v.error %}<p class="result no">{{ e }}</p>
+{% endif %}{% if let Some(on) = v.lingering %}<p class="muted">Lingering is {% if on %}on{% else %}off{% endif %}: your units outlive your login sessions only where it is on.</p>
+{% endif %}{% if controls %}<div id="unit-form" class="tune" aria-live="polite"></div>
+<div id="unit-result" class="tune" aria-live="polite"></div>
+{% endif %}{% for w in v.workspaces %}<h2>{{ w.name }} <span class="muted mono">{{ w.dir }}</span></h2>
+{% if let Some(e) = w.error %}<p class="result no">{{ e }}</p>
+{% endif %}{% if w.units.is_empty() %}<p class="muted">No units.</p>
+{% else %}<div class="scroll">
+<table>
+<thead><tr><th>Unit</th><th>Link</th><th>State</th><th class="num">PID</th><th class="num">Restarts</th><th>Active since</th><th>File tuning</th><th>Debug</th>{% if controls %}<th></th>{% endif %}</tr></thead>
+<tbody>
+{% for u in w.units %}<tr>
+<td class="mono">{{ u.name }}</td>
+<td>{{ u.link }}</td>
+<td>{{ u.state }}</td>
+<td class="num">{{ u.pid }}</td>
+<td class="num">{{ u.restarts }}</td>
+<td>{{ u.since }}</td>
+<td class="mono">{{ u.tuning }}</td>
+<td>{% if let Some(d) = u.debug %}{{ d }}{% else %}-{% endif %}</td>
+{% if controls %}<td>
+<form hx-post="/web/act" hx-target="#unit-result" hx-swap="innerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="ws" value="{{ u.ws }}"><input type="hidden" name="unit" value="{{ u.name }}">
+<button type="submit" name="tool" value="start">Start</button>
+<button type="submit" name="tool" value="stop">Stop</button>
+<button type="submit" name="tool" value="restart">Restart</button>
+<button type="submit" name="tool" value="enable">Enable</button>
+{% if u.conflict %}<button type="submit" name="tool" value="enable_replace">Replace the link and enable</button>
+{% endif %}<button type="submit" name="tool" value="disable">Disable</button>
+{% if u.debug.is_some() %}<button type="submit" name="tool" value="debug_clear">Clear the wrapper</button>
+{% endif %}</form>
+<form hx-post="/web/act" hx-target="#unit-result" hx-swap="innerHTML" hx-disabled-elt="find button">
+<input type="hidden" name="ws" value="{{ u.ws }}"><input type="hidden" name="unit" value="{{ u.name }}">
+<label>Wrapper <select name="preset">{% for p in v.presets %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>
+<button type="submit" name="tool" value="debug">Set the wrapper</button>
+<button type="button" hx-get="/web/unit-tune?ws={{ u.ws|urlencode_strict }}&amp;unit={{ u.name|urlencode_strict }}&amp;tuning={{ u.tuning|urlencode_strict }}" hx-target="#unit-form" hx-swap="innerHTML">Tune</button>
+</form>
+</td>
+{% endif %}</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% endif %}{% endfor %}{% if v.workspaces.is_empty() %}<p class="muted">No workspace is registered: <span class="mono">player ws add DIRECTORY</span>.</p>
+{% endif %}{% endblock %}

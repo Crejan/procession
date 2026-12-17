@@ -74,7 +74,7 @@ async fn the_change_socket_is_bound_only_when_asked_with_its_group_and_0660_and_
     let gid = own_other_group();
     for access in [None, Some(ChangeAccess { uid: own_uid(), gid })] {
         let dir = socket_dir::make("pc");
-        let change = access.map(|access| ChangeSocket { access, engine: engine(dir.path()) });
+        let change = access.map(|access| ChangeSocket { access, engine: engine(dir.path()), manage: None });
         let sock = dir.path().join("p-layer.sock");
         let change_sock = change_socket_path(&sock);
         let sampler = Sampler::new(

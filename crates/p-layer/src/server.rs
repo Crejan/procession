@@ -2,7 +2,8 @@
 //! `/kernel`, their assets under `/assets/`, the records at `/api/{host,threads,irqs,kernel}` and the WebSocket at
 //! `/ws`. The view socket serves the same, and the change routes of `crate::changes` for a connection that passed a
 //! file descriptor with its first message (`crate::fdpass`). The change socket admits one account and serves
-//! `POST /act` (`crate::act`), one request per connection; every other path on it is refused `not_built`.
+//! `POST /act` (`crate::act`), `POST /unit` and `POST /undo` (`crate::manage`), one request per connection; every other
+//! path on it is refused `not_built`.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -26,6 +27,7 @@ use crate::act::{self, MAX_BODY_BYTES};
 use crate::config::{CHANGE_SOCKET_NAME, ChangeAccess};
 use crate::engine::Engine;
 use crate::fdpass;
+use crate::manage::{self, Manage};
 use crate::person;
 use crate::ui::{self, Part};
 use crate::view::{SCHEMA_VERSION, Sampler, ThreadFilter};
@@ -325,6 +327,9 @@ async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response 
     }
     if let Some(route) = crate::units::route(&path) {
         return crate::units::serve(state, route, req).await;
+    }
+    if crate::pages::PATHS.contains(&path.as_str()) {
+        return crate::pages::serve(state, &path, req).await;
     }
     let query = req.uri().query().unwrap_or_default();
     let file = path.strip_prefix("/assets/").and_then(ui::asset);
@@ -638,17 +643,20 @@ pub struct ChangeSocket {
     pub access: ChangeAccess,
     /// The engine every act runs through.
     pub engine: Arc<Engine<person::System>>,
+    /// What the unit acts and the undo need; without it `POST /unit` and `POST /undo` are not built.
+    pub manage: Option<Manage>,
 }
 
 /// What the change socket's handler works on.
 struct ChangeState {
     engine: Arc<Engine<person::System>>,
+    manage: Option<Manage>,
     /// The change socket's one throttle, for dropped peers and malformed acts alike.
     throttle: Arc<Mutex<p_ermit::peer::Throttle>>,
 }
 
-/// Why a path other than `/act` on the change socket is refused.
-const NOT_BUILT: &str = "only POST /act is built on the change socket";
+/// Why a path other than `/act`, `/unit` and `/undo` on the change socket is refused.
+const NOT_BUILT: &str = "only POST /act, /unit and /undo are built on the change socket";
 
 /// The value of the one header `name`; `None` when it is absent, repeated or not text.
 fn one_header<'a>(headers: &'a HeaderMap, name: &header::HeaderName) -> Option<&'a str> {
@@ -659,7 +667,7 @@ fn one_header<'a>(headers: &'a HeaderMap, name: &header::HeaderName) -> Option<&
     }
 }
 
-/// `Host` a loopback name, no `Origin`, the path `/act`, `POST`, `Content-Type: application/json` and one
+/// `Host` a loopback name, no `Origin`, the path `/act`, `/unit` or `/undo`, `POST`, `Content-Type: application/json` and one
 /// `Content-Length` of at most [`MAX_BODY_BYTES`]; otherwise the status, the check and why. Nothing of the body is
 /// read.
 fn check_act_head(req: &Request) -> Result<(), (StatusCode, &'static str, &'static str)> {
@@ -668,11 +676,11 @@ fn check_act_head(req: &Request) -> Result<(), (StatusCode, &'static str, &'stat
     if headers.contains_key(header::ORIGIN) {
         return Err((StatusCode::FORBIDDEN, "origin", "a request with Origin is refused"));
     }
-    if req.uri().path() != "/act" {
+    if req.uri().path() != "/act" && !manage::PATHS.contains(&req.uri().path()) {
         return Err((StatusCode::NOT_FOUND, "not_built", NOT_BUILT));
     }
     if req.method() != Method::POST {
-        return Err((StatusCode::METHOD_NOT_ALLOWED, "method", "only POST is built on /act"));
+        return Err((StatusCode::METHOD_NOT_ALLOWED, "method", "only POST is built on the change socket"));
     }
     if one_header(headers, &header::CONTENT_TYPE) != Some("application/json") {
         return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "content_type", "not application/json"));
@@ -696,6 +704,7 @@ async fn change_dispatch(State(state): State<Arc<ChangeState>>, req: Request) ->
     if let Err((status, check, why)) = check_act_head(&req) {
         return refusal(status, check, why);
     }
+    let path = req.uri().path().to_owned();
     let malformed = |why: &str| {
         let line = format!("{CHANGE_LABEL}: a malformed act: {}", p_ermit::text::escape_clipped(why, 256).text);
         state.throttle.lock().unwrap_or_else(PoisonError::into_inner).report(&line, &mut |l| eprintln!("{l}"));
@@ -707,11 +716,15 @@ async fn change_dispatch(State(state): State<Arc<ChangeState>>, req: Request) ->
         Ok(Err(e)) => return malformed(&format!("the body was not read: {e}")),
         Err(_) => return malformed("the body did not arrive in time"),
     };
+    let engine = Arc::clone(&state.engine);
+    if manage::PATHS.contains(&path.as_str()) {
+        let Some(manage) = &state.manage else { return refusal(StatusCode::NOT_FOUND, "not_built", NOT_BUILT) };
+        return manage::serve(engine, manage, &path, &body).await;
+    }
     let request = match act::parse(&body) {
         Ok(request) => request,
         Err(why) => return malformed(&why.0),
     };
-    let engine = Arc::clone(&state.engine);
     let call = p_ermit::text::escape_clipped(&request.call_id, 64).text;
     let acted = tokio::task::spawn_blocking(move || {
         let mut knobs = p_roc::sys::SystemKnobs { root: engine.root().clone() };
@@ -732,11 +745,22 @@ pub async fn serve_change(
     listener: UnixListener,
     uid: u32,
     engine: Arc<Engine<person::System>>,
+    shutdown: watch::Receiver<bool>,
+) {
+    serve_change_with(listener, uid, engine, None, shutdown).await;
+}
+
+/// [`serve_change`], with the unit acts and the undo served too where `manage` is given.
+pub async fn serve_change_with(
+    listener: UnixListener,
+    uid: u32,
+    engine: Arc<Engine<person::System>>,
+    manage: Option<Manage>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     use p_ermit::peer::{LOG_INTERVAL, Policy, Throttle};
     let throttle = Arc::new(Mutex::new(Throttle::new("player", LOG_INTERVAL)));
-    let state = Arc::new(ChangeState { engine, throttle: Arc::clone(&throttle) });
+    let state = Arc::new(ChangeState { engine, manage, throttle: Arc::clone(&throttle) });
     let app = Router::new().fallback(change_dispatch).with_state(state);
     let slots = Arc::new(Semaphore::new(MAX_CHANGE_CONNECTIONS));
     let admitted = [uid];
@@ -805,12 +829,12 @@ pub async fn run(
     let mut files = vec![socket.to_path_buf()];
     let mut tasks = vec![tokio::spawn(serve_unix(Arc::clone(&state), unix, rx.clone()))];
     let mut result = Ok(());
-    if let Some(ChangeSocket { access, engine }) = change {
+    if let Some(ChangeSocket { access, engine, manage }) = change {
         let path = change_socket_path(socket);
         match bind_change(&path, access.gid) {
             Ok(listener) => {
                 files.push(path);
-                tasks.push(tokio::spawn(serve_change(listener, access.uid, engine, rx.clone())));
+                tasks.push(tokio::spawn(serve_change_with(listener, access.uid, engine, manage, rx.clone())));
             }
             Err(e) => result = Err(format!("{}: cannot bind the change socket: {e}", path.display())),
         }

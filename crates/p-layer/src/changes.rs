@@ -306,15 +306,17 @@ pub(crate) fn tune(engine: &Engine<person::System>, uid: u32, tid: i32, tuning: 
         Ok(facts) => facts,
         Err(e) => return gone(&e),
     };
-    tune_facts(engine, uid, &facts, tuning)
+    tune_facts(engine, uid, &facts, tuning, false)
 }
 
-/// [`tune`] for a thread whose facts are read.
+/// [`tune`] for a thread whose facts are read. With `person_only` (an approved call through the service) the acts are the
+/// person's, within their rows, also where the account is an administrator's.
 pub(crate) fn tune_facts(
     engine: &Engine<person::System>,
     uid: u32,
     facts: &task::ThreadFacts,
     tuning: &Tuning,
+    person_only: bool,
 ) -> act::Reply {
     let (tgid, tid) = (facts.tgid, facts.tid);
     let knobs = match wanted(tuning, facts) {
@@ -326,6 +328,7 @@ pub(crate) fn tune_facts(
         Err(r) => return refused_reply(r),
     };
     let admin = match engine.is_admin(uid) {
+        _ if person_only => false,
         Ok(admin) => admin,
         Err(r) => return refused_reply(r),
     };
