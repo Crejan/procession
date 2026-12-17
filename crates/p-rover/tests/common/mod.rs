@@ -29,6 +29,14 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// A directory for ledgers: the ledger takes only one that is owned by root or the running user and
+/// that nobody else can write, whatever the umask of the account is.
+pub fn ledger_dir() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    dir
+}
+
 /// A writable copy of a fixture host, so a test can change it between samples.
 pub struct Host {
     pub dir: TempDir,

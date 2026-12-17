@@ -54,7 +54,7 @@ fn quiet_host() -> (Host, tempfile::TempDir) {
         fs::remove_dir_all(host.path("proc").join(pid)).unwrap();
     }
     fs::create_dir_all(host.path("sys/bus/pci/devices")).unwrap();
-    (host, tempfile::tempdir().unwrap())
+    (host, common::ledger_dir())
 }
 
 fn env(host: &Host, ledger: &Path) -> Env {

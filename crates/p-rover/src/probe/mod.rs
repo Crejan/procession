@@ -199,6 +199,11 @@ fn site(env: &Env) -> Result<Guard, Error> {
     Ok(g)
 }
 
+fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
 /// Another probe holds the lock. Read only: a shared lock is tried and let go at once, and
 /// nothing is created, so a probe that is not armed leaves the ledger directory as it was.
 fn lock(env: &Env) -> Guard {
@@ -220,6 +225,12 @@ fn lock(env: &Env) -> Guard {
         }
         // No lock file: no probe has run, nobody holds it.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // The lock is closed to every account but root's (mode 0600): another account cannot
+        // tell, which is not a fault of the host.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !is_root() => g.unreadable.push(format!(
+            "{}: cannot tell whether another probe holds it, the lock file is closed to this account (run as root)",
+            path.display()
+        )),
         Err(e) => g.unread([Unreadable::new(path.display().to_string(), &e)]),
     }
     g

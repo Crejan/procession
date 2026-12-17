@@ -5,7 +5,11 @@
 //! happened is harmless. A child entry is written right after the spawn and names the process by
 //! pid and start time.
 //!
-//! Whoever writes or restores holds the [`Lock`]; [`read`] needs none and changes nothing.
+//! Whoever writes or restores holds the [`Lock`]; [`read`] needs none and changes nothing. The lock
+//! file is closed to every account but its owner (mode 0600), because `flock` also works on a
+//! read-only descriptor and any account that could open it could hold the lock and block a restore.
+//! A ledger records the boot it was written in: after another boot the knobs hold values of that
+//! boot's own, so such a ledger is treated as gone and nothing of it is written back.
 
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
@@ -67,28 +71,31 @@ fn io_at(path: &Path) -> impl FnOnce(io::Error) -> LedgerError + '_ {
     move |source| LedgerError::Io { path: path.to_path_buf(), source }
 }
 
-/// The exclusive lock of a ledger directory: a `flock` on `<dir>/lock`, held while this lives and
-/// released by the kernel when its process dies.
+/// The exclusive lock of a ledger directory: a `flock` on `<dir>/lock` (mode 0600), held while
+/// this lives and released by the kernel when its process dies.
 #[derive(Debug)]
 pub struct Lock {
     _file: File,
 }
 
 impl Lock {
-    /// Takes the lock without waiting.
+    /// Takes the lock without waiting, after [`check_dir`] of `dir`. A lock file of another mode
+    /// is set to 0600.
     ///
     /// # Errors
-    /// [`LedgerError::Busy`] when another holder has it; [`LedgerError::Io`] when the file cannot
-    /// be opened (a symlink included).
+    /// [`LedgerError::Busy`] when another holder has it; [`LedgerError::Untrusted`] when `dir` is
+    /// not trusted; [`LedgerError::Io`] when the file cannot be opened (a symlink included).
     pub fn take(dir: &Path) -> Result<Self, LedgerError> {
+        check_dir(dir)?;
         let path = dir.join(LOCK);
         let file = OpenOptions::new()
             .append(true)
             .create(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o644)
+            .mode(0o600)
             .open(&path)
             .map_err(io_at(&path))?;
+        file.set_permissions(fs::Permissions::from_mode(0o600)).map_err(io_at(&path))?;
         // SAFETY: `flock` on a descriptor this function owns, with constant flags.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(Self { _file: file });
@@ -200,6 +207,10 @@ pub struct Plan {
     pub writer: Writer,
     /// When it was created, in seconds since the epoch.
     pub started_at: u64,
+    /// The boot it was written in (`/proc/sys/kernel/random/boot_id`); absent when it could not be
+    /// read, or in a ledger of an earlier build, which is then not judged by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
     /// The entries in the order they were made.
     pub entries: Vec<Entry>,
     /// The marker `restored` exists: every entry was handled.
@@ -210,8 +221,20 @@ pub struct Plan {
 impl Plan {
     /// The writer still runs, so the ledger is in use and not left behind.
     pub fn writer_alive(&self, k: &mut dyn Knobs) -> bool {
+        if self.other_boot(k) {
+            return false;
+        }
         let Ok(pid) = i32::try_from(self.writer.pid) else { return false };
         self.writer.start_time.is_some_and(|start| k.start_time(pid).is_ok_and(|live| live == start))
+    }
+
+    /// The ledger was written in another boot than this one: its pids, start times and IRQ values
+    /// mean nothing now. A ledger or a host without a readable boot id is not judged.
+    pub fn other_boot(&self, k: &mut dyn Knobs) -> bool {
+        match (&self.boot_id, k.boot_id()) {
+            (Some(written), Ok(now)) => *written != now,
+            _ => false,
+        }
     }
 }
 
@@ -229,17 +252,26 @@ fn trusted(path: &Path, meta: &Metadata) -> Result<(), LedgerError> {
     Ok(())
 }
 
+/// A directory that holds ledgers, or a ledger: a directory (no symlink), owned by root or the
+/// running user, and writable by nobody else.
+///
+/// # Errors
+/// [`LedgerError::Untrusted`] when it is not; [`LedgerError::Io`] when it cannot be read.
+pub fn check_dir(dir: &Path) -> Result<(), LedgerError> {
+    let meta = fs::symlink_metadata(dir).map_err(io_at(dir))?;
+    if !meta.is_dir() {
+        return Err(LedgerError::Untrusted { path: dir.to_path_buf(), why: "not a directory".into() });
+    }
+    trusted(dir, &meta)
+}
+
 /// Reads the ledger in `dir` and changes nothing.
 ///
 /// # Errors
 /// When the directory or `plan.json` cannot be read, is not trusted, or is not a plan of this
 /// version.
 pub fn read(dir: &Path) -> Result<Plan, LedgerError> {
-    let meta = fs::symlink_metadata(dir).map_err(io_at(dir))?;
-    if !meta.is_dir() {
-        return Err(LedgerError::Untrusted { path: dir.to_path_buf(), why: "not a directory".into() });
-    }
-    trusted(dir, &meta)?;
+    check_dir(dir)?;
     let path = dir.join(PLAN);
     let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path).map_err(io_at(&path))?;
     let meta = file.metadata().map_err(io_at(&path))?;
@@ -277,6 +309,8 @@ fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
 pub struct Restore {
     /// The entries it handled, in the order it handled them, with their new state.
     pub handled: Vec<Entry>,
+    /// The ledger is of another boot: its entries were marked gone and nothing was written back.
+    pub other_boot: bool,
 }
 
 impl Restore {
@@ -310,6 +344,7 @@ impl<'l> Ledger<'l> {
             tool: tool.into(),
             writer: Writer { pid, start_time: i32::try_from(pid).ok().and_then(|p| k.start_time(p).ok()) },
             started_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            boot_id: k.boot_id().ok(),
             entries: Vec::new(),
             restored: false,
         };
@@ -399,7 +434,7 @@ impl<'l> Ledger<'l> {
         };
         let known = self.entry_of(change, start);
         if known.is_some() {
-            // Checked before the entry is touched: a planned entry is restored whatever the live value is.
+            // Checked before the entry is touched, which a new write would turn into a planned one.
             match change.live(k) {
                 Ok(live) if live == change.from_text() => {}
                 Ok(live) => return Ok(Applied::Skipped { live }),
@@ -451,18 +486,25 @@ impl<'l> Ledger<'l> {
 
     /// Stops the children, then puts the values back, both last to first. A child is signalled
     /// only while its pid still has the recorded start time. A value is written back only while
-    /// the live value is the one read back after the last write (for a planned entry: whenever it
-    /// is not `from`); otherwise the entry is skipped with the live value. With `force` such an
-    /// entry is written too, also in a ledger restored before. When no entry is left open the
-    /// ledger is marked restored, and a later restore without `force` does nothing.
+    /// the live value is the one read back after the last write (for a planned entry, whose write
+    /// may not have happened: the one it asked for, `to`); otherwise the entry is skipped with the
+    /// live value. With `force` such an entry is written too, also in a ledger restored before.
+    /// When no entry is left open the ledger is marked restored, and a later restore without
+    /// `force` does nothing. A ledger of another boot ([`Plan::other_boot`]) writes nothing: its
+    /// open entries are marked gone, `force` or not.
     ///
     /// # Errors
-    /// When the ledger cannot be written; what was handled until then is on disk.
+    /// When the ledger cannot be written. Every entry is handled all the same, and the first
+    /// error is returned after the last; an entry whose state could not be saved is still open on
+    /// disk, which a later restore finds as it stands (a value already back reads as restored),
+    /// and the ledger is not marked restored.
     pub fn restore(&mut self, k: &mut dyn Knobs, force: bool) -> Result<Restore, LedgerError> {
         let mut out = Restore::default();
         if self.plan.restored && !force {
             return Ok(out);
         }
+        out.other_boot = self.plan.other_boot(k);
+        let mut failed = None;
         for children in [true, false] {
             for i in (0..self.plan.entries.len()).rev() {
                 let e = &self.plan.entries[i];
@@ -471,6 +513,7 @@ impl<'l> Ledger<'l> {
                     continue;
                 }
                 let state = match &e.kind {
+                    _ if out.other_boot => State::Gone,
                     Kind::Value { change, applied, subject_start } => {
                         restore_value(change, applied.as_deref(), *subject_start, k, force)
                     }
@@ -479,9 +522,14 @@ impl<'l> Ledger<'l> {
                     }
                 };
                 self.plan.entries[i].state = state;
-                self.save()?;
+                if let Err(e) = self.save() {
+                    failed.get_or_insert(e);
+                }
                 out.handled.push(self.plan.entries[i].clone());
             }
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         if !self.plan.entries.iter().any(|e| e.state.is_open()) {
             let marker = self.dir.join(MARKER);
@@ -548,6 +596,9 @@ fn restore_value(
     k: &mut dyn Knobs,
     force: bool,
 ) -> State {
+    // An entry that was recorded and never completed may or may not have been written: what the
+    // probe could have left is the value it asked for.
+    let left = applied.map_or_else(|| change.to_text(), str::to_string);
     if let Some(tid) = change.tid() {
         match k.start_time(tid) {
             Ok(start) if Some(start) == subject_start => {}
@@ -564,7 +615,7 @@ fn restore_value(
     if live == from {
         return State::Restored;
     }
-    if !force && applied.is_some_and(|a| a != live) {
+    if !force && left != live {
         return State::Skipped { live };
     }
     match change.revert().apply_unchecked(k) {
@@ -581,6 +632,13 @@ mod tests {
     use super::*;
     use crate::cpuset::CpuSet;
     use crate::sys::{FakeIface, FakeIrq, FakeKnobs, FakeTask};
+
+    /// A temporary directory the ledger trusts whatever the umask of the account is.
+    fn tmpdir() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        tmp
+    }
 
     fn set(s: &str) -> CpuSet {
         s.parse().unwrap()
@@ -609,7 +667,7 @@ mod tests {
 
     #[test]
     fn an_entry_whose_writer_died_before_the_change_is_restored_without_a_write() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let mut k = host();
         {
@@ -629,7 +687,7 @@ mod tests {
 
     #[test]
     fn a_ledger_whose_writer_died_after_the_change_is_restored_by_a_later_process() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let mut k = host();
         {
@@ -693,7 +751,7 @@ mod tests {
 
     #[test]
     fn a_value_someone_else_changed_is_skipped_and_reported_and_a_forced_restore_writes_it() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -714,7 +772,7 @@ mod tests {
 
     #[test]
     fn a_value_the_system_cut_down_is_still_restored() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -729,7 +787,7 @@ mod tests {
 
     #[test]
     fn values_go_back_last_to_first_and_a_knob_written_twice_goes_back_to_its_first_value() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -746,7 +804,7 @@ mod tests {
 
     #[test]
     fn a_thread_id_another_thread_carries_now_is_not_written() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -762,7 +820,7 @@ mod tests {
 
     #[test]
     fn a_restored_ledger_restores_nothing_twice_and_takes_no_entry() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -782,7 +840,7 @@ mod tests {
 
     #[test]
     fn a_change_that_was_not_written_leaves_no_entry_to_restore() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -800,7 +858,7 @@ mod tests {
 
     #[test]
     fn children_are_stopped_before_values_are_restored_also_by_a_later_process() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let mut k = host();
         k.tasks.insert(40, FakeTask::new(500, set("0-3")));
@@ -820,7 +878,7 @@ mod tests {
 
     #[test]
     fn a_pid_another_process_carries_now_is_not_signalled() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -837,7 +895,7 @@ mod tests {
 
     #[test]
     fn a_child_that_outlives_its_signal_is_killed() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -851,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_second_holder_of_the_lock_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let first = Lock::take(tmp.path()).unwrap();
         assert!(matches!(Lock::take(tmp.path()), Err(LedgerError::Busy(_))));
         drop(first);
@@ -859,8 +917,92 @@ mod tests {
     }
 
     #[test]
+    fn the_ledger_lock_is_closed_to_other_accounts() {
+        let tmp = tmpdir();
+        let mode = |p: &Path| fs::metadata(p).unwrap().mode() & 0o777;
+        let lock = tmp.path().join(LOCK);
+        drop(Lock::take(tmp.path()).unwrap());
+        assert_eq!(mode(&lock), 0o600, "a new lock");
+        // A lock an earlier build made is corrected.
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(Lock::take(tmp.path()).unwrap());
+        assert_eq!(mode(&lock), 0o600, "an existing lock");
+    }
+
+    #[test]
+    fn a_restore_handles_every_entry_when_a_ledger_write_fails() {
+        let tmp = tmpdir();
+        let dir = tmp.path().join("a");
+        let lock = Lock::take(tmp.path()).unwrap();
+        let mut k = host();
+        let mut ledger = Ledger::create(&dir, &lock, "a", "test", &mut k).unwrap();
+        ledger.apply(&pin_irq(30, "0-3", "2"), &mut k).unwrap();
+        ledger.apply(&pin_irq(31, "0-3", "2"), &mut k).unwrap();
+        // A directory where the ledger writes its temporary file: every save fails.
+        fs::create_dir(dir.join("plan.json.tmp")).unwrap();
+
+        assert!(matches!(ledger.restore(&mut k, false), Err(LedgerError::Io { .. })));
+        assert_eq!(k.irqs[&30].affinity, set("0-3"));
+        assert_eq!(k.irqs[&31].affinity, set("0-3"));
+        assert!(!dir.join(MARKER).exists(), "a ledger that could not be saved is not marked restored");
+
+        // The next restore finds both values back and closes the ledger.
+        fs::remove_dir(dir.join("plan.json.tmp")).unwrap();
+        assert!(ledger.restore(&mut k, false).unwrap().clean());
+        assert!(read(&dir).unwrap().restored);
+    }
+
+    #[test]
+    fn a_planned_entry_is_written_back_only_over_the_value_it_planned() {
+        let tmp = tmpdir();
+        let dir = tmp.path().join("a");
+        let lock = Lock::take(tmp.path()).unwrap();
+        let mut k = host();
+        let mut ledger = Ledger::create(&dir, &lock, "a", "test", &mut k).unwrap();
+        // Recorded, and the writer died before or after the write: the knob may hold `from`, `to`,
+        // or what someone else set since.
+        ledger.record(&pin_irq(30, "0-3", "2"), None, None).unwrap();
+        k.irqs.get_mut(&30).unwrap().affinity = set("1");
+
+        let restore = ledger.restore(&mut k, false).unwrap();
+        assert_eq!(restore.handled[0].state, State::Skipped { live: "1".into() });
+        assert_eq!(k.irqs[&30].affinity, set("1"));
+        assert_eq!(k.log, [] as [&str; 0]);
+
+        assert!(ledger.restore(&mut k, true).unwrap().clean());
+        assert_eq!(k.irqs[&30].affinity, set("0-3"));
+    }
+
+    #[test]
+    fn a_ledger_of_another_boot_is_not_restored() {
+        let tmp = tmpdir();
+        let dir = tmp.path().join("a");
+        let lock = Lock::take(tmp.path()).unwrap();
+        let mut k = host();
+        k.boot = "boot-1".into();
+        let mut ledger = Ledger::create(&dir, &lock, "a", "test", &mut k).unwrap();
+        ledger.apply(&pin_irq(30, "0-3", "2"), &mut k).unwrap();
+        ledger.apply(&pin_thread(), &mut k).unwrap();
+        assert!(!read(&dir).unwrap().other_boot(&mut k));
+
+        // The host rebooted; the same numbers now mean other things.
+        k.boot = "boot-2".into();
+        k.log.clear();
+        let mut ledger = Ledger::open(&dir, &lock).unwrap();
+        assert!(ledger.plan().other_boot(&mut k));
+        for force in [false, true] {
+            let restore = ledger.restore(&mut k, force).unwrap();
+            assert!(restore.other_boot);
+            assert_eq!(k.log, [] as [&str; 0], "nothing written, force {force}");
+        }
+        assert_eq!(k.irqs[&30].affinity, set("2"));
+        assert_eq!(k.tasks[&7].affinity, set("2"));
+        assert_eq!(states(&read(&dir).unwrap()), [State::Gone, State::Gone]);
+    }
+
+    #[test]
     fn a_ledger_with_an_entry_of_an_unknown_kind_is_refused_and_stays_unrestored() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();
@@ -877,7 +1019,7 @@ mod tests {
 
     #[test]
     fn a_ledger_others_can_write_is_not_read() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = host();

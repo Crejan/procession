@@ -146,6 +146,20 @@ impl Change {
         }
     }
 
+    /// `to` in the text form of [`Change::live`].
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::SetAffinity { to, .. } | Self::SetIrqAffinity { to, .. } => to.to_string(),
+            Self::SetPolicy { to, .. } => policy_text(*to),
+            Self::SetNice { to, .. } => to.to_string(),
+            Self::SetIrqThreadPriority { to, .. } => policy_text((Policy::Fifo, *to)),
+            Self::SetRing { to, .. } => ring_text(*to),
+            Self::SetCoalesce { to, .. } => to.to_string(),
+            Self::SetLinkUp { to, .. } => link_text(*to),
+        }
+    }
+
     /// The live value as text: a CPU list, `fifo 50`, a nice value, `rx 512 tx 512`, a number of
     /// microseconds, `up` or `down`.
     ///

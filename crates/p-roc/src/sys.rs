@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::path::Path;
 
 use crate::cpuset::CpuSet;
 use crate::root::Root;
@@ -297,6 +298,20 @@ pub trait Knobs {
     fn set_link_up(&mut self, _ifname: &str, _up: bool) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// The id of this boot (`/proc/sys/kernel/random/boot_id`), which tells a ledger of this boot
+    /// from one a boot before left.
+    ///
+    /// # Errors
+    /// When it cannot be read.
+    fn boot_id(&mut self) -> io::Result<String> {
+        read_boot_id(Path::new("/proc"))
+    }
+}
+
+fn read_boot_id(proc: &Path) -> io::Result<String> {
+    let text = crate::text::read_to_string(proc.join("sys/kernel/random/boot_id"))?;
+    let id = text.trim();
+    if id.is_empty() { Err(io::Error::other("empty boot id")) } else { Ok(id.to_string()) }
 }
 
 /// [`Knobs`] of the live host: the syscalls above, and `/proc` under a [`Root`].
@@ -397,6 +412,10 @@ impl Knobs for SystemKnobs {
     fn set_link_up(&mut self, ifname: &str, up: bool) -> io::Result<()> {
         crate::ifctl::set_link_up(ifname, up)
     }
+
+    fn boot_id(&mut self) -> io::Result<String> {
+        read_boot_id(&self.root.proc)
+    }
 }
 
 /// A task of [`FakeKnobs`]: a thread with its values, and a process a signal can end.
@@ -483,6 +502,8 @@ pub struct FakeKnobs {
     pub reads_fail: Option<i32>,
     /// Interfaces by name.
     pub ifaces: BTreeMap<String, FakeIface>,
+    /// The id of this boot; a test changes it to play a reboot.
+    pub boot: String,
 }
 
 impl FakeKnobs {
@@ -585,6 +606,10 @@ impl Knobs for FakeKnobs {
     fn comm(&mut self, tid: i32) -> io::Result<String> {
         self.readable()?;
         Ok(self.task(tid)?.comm.clone())
+    }
+
+    fn boot_id(&mut self) -> io::Result<String> {
+        Ok(self.boot.clone())
     }
 
     fn signal(&mut self, pid: i32, signal: i32) -> io::Result<()> {

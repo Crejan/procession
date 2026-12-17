@@ -79,6 +79,11 @@ enum Record<'a> {
         id: &'a str,
         reason: String,
     },
+    /// A ledger written in another boot: its entries were marked gone, no knob was written.
+    LedgerOfAnotherBoot {
+        ledger: &'a str,
+        note: &'static str,
+    },
     /// One entry a restore handled, and what the knob reads now against what it was before.
     Restored {
         ledger: &'a str,
@@ -107,6 +112,18 @@ pub fn report_restore(report: &mut Report, id: &str, handled: &[Entry], k: &mut 
     clean
 }
 
+fn note_other_boot(report: &mut Report, id: &str) {
+    report.push(&Record::LedgerOfAnotherBoot {
+        ledger: id,
+        note: "written in another boot: its values and processes mean nothing now, nothing was written back",
+    });
+}
+
+/// A ledger directory that holds the marker `restored` is handled and is not read.
+fn marked(path: &Path) -> bool {
+    path.join("restored").exists()
+}
+
 /// The finding of a restore that left something open.
 pub fn incomplete(id: &str) -> Finding {
     Finding {
@@ -122,21 +139,36 @@ pub fn incomplete(id: &str) -> Finding {
 /// Restores every stale ledger under `dir`, holding `lock`: what a dead probe left, before the
 /// next probe writes its own.
 ///
+/// A ledger that holds the marker is skipped unread; one that cannot be read or restored does not
+/// keep the others from being handled.
+///
 /// # Errors
-/// Why one could not be restored; the probe then does not start.
+/// Why the ledgers that could not be restored were not, all of them, after the others were
+/// handled; the probe then does not start.
 pub fn restore_stale(report: &mut Report, dir: &Path, lock: &Lock, k: &mut dyn Knobs) -> Result<(), String> {
-    for (id, path) in ledger_dirs(dir) {
-        let plan = ledger::read(&path).map_err(|e| format!("ledger {id}: {e}"))?;
-        if standing(&plan, k) != Standing::Stale {
-            continue;
-        }
-        let mut l = Ledger::open(&path, lock).map_err(|e| format!("ledger {id}: {e}"))?;
-        let r = l.restore(k, false).map_err(|e| format!("ledger {id}: {e}"))?;
-        if !report_restore(report, &id, &r.handled, k) {
-            return Err(format!("the stale ledger {id} was not restored cleanly"));
+    let mut refused = Vec::new();
+    for (id, path) in ledger_dirs(dir).into_iter().filter(|(_, p)| !marked(p)) {
+        let mut one = || -> Result<(), String> {
+            let plan = ledger::read(&path).map_err(|e| format!("ledger {id}: {e}"))?;
+            if standing(&plan, k) != Standing::Stale {
+                return Ok(());
+            }
+            let mut l = Ledger::open(&path, lock).map_err(|e| format!("ledger {id}: {e}"))?;
+            let r = l.restore(k, false).map_err(|e| format!("ledger {id}: {e}"))?;
+            if r.other_boot {
+                note_other_boot(report, &id);
+            }
+            if report_restore(report, &id, &r.handled, k) {
+                Ok(())
+            } else {
+                Err(format!("the stale ledger {id} was not restored cleanly"))
+            }
+        };
+        if let Err(e) = one() {
+            refused.push(e);
         }
     }
-    Ok(())
+    if refused.is_empty() { Ok(()) } else { Err(refused.join("; ")) }
 }
 
 /// `probe status`: every ledger and where it stands. Reads only, as the caller.
@@ -219,19 +251,37 @@ pub fn restore(env: &Env, k: &mut dyn Knobs, which: &Which, force: bool) -> Resu
         }
     }
     let lock = Lock::take(&lock_dir).map_err(|e| refuse(e.to_string()))?;
-    for (id, path) in targets {
-        let plan = ledger::read(&path).map_err(|e| refuse(format!("ledger {id}: {e}")))?;
-        if matches!(which, Which::All) && standing(&plan, k) != Standing::Stale {
-            continue;
+    // `--all` skips a ledger that holds the marker without reading it and handles every other
+    // ledger before it refuses for the ones it could not; a ledger asked for by name is read.
+    let all = matches!(which, Which::All);
+    let mut refused = Vec::new();
+    for (id, path) in targets.into_iter().filter(|(_, p)| !(all && marked(p))) {
+        let mut one = || -> Result<(), Error> {
+            let plan = ledger::read(&path).map_err(|e| refuse(format!("ledger {id}: {e}")))?;
+            if all && standing(&plan, k) != Standing::Stale {
+                return Ok(());
+            }
+            if standing(&plan, k) == Standing::Running {
+                return Err(refuse(format!("ledger {id}: its writer still runs")));
+            }
+            let mut l = Ledger::open(&path, &lock).map_err(|e| refuse(format!("ledger {id}: {e}")))?;
+            let r = l.restore(k, force).map_err(|e| refuse(format!("ledger {id}: {e}")))?;
+            if r.other_boot {
+                note_other_boot(&mut report, &id);
+            }
+            if !report_restore(&mut report, &id, &r.handled, k) {
+                report.findings.push(incomplete(&id));
+            }
+            Ok(())
+        };
+        match one() {
+            Ok(()) => {}
+            Err(e) if all => refused.push(e.to_string()),
+            Err(e) => return Err(e),
         }
-        if standing(&plan, k) == Standing::Running {
-            return Err(refuse(format!("ledger {id}: its writer still runs")));
-        }
-        let mut l = Ledger::open(&path, &lock).map_err(|e| refuse(format!("ledger {id}: {e}")))?;
-        let r = l.restore(k, force).map_err(|e| refuse(format!("ledger {id}: {e}")))?;
-        if !report_restore(&mut report, &id, &r.handled, k) {
-            report.findings.push(incomplete(&id));
-        }
+    }
+    if !refused.is_empty() {
+        return Err(refuse(refused.join("; ")));
     }
     observe::finish(env, &mut report);
     Ok(report)

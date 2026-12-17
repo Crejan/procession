@@ -129,7 +129,14 @@ probe refuses unless every key of its section is set.
   (site hooks, e.g. a seat reservation file);
 - another probe holds the lock.
 
-The lock is an exclusive `flock` on `<ledger_dir>/lock`.
+The lock is an exclusive `flock` on `<ledger_dir>/lock`. The file is mode 0600 (an
+existing one of another mode is set to 0600 when the lock is taken), because a
+`flock` also works on a read-only descriptor: an account that could open the file
+could hold it and keep root from every probe, apply, revert and restore. An account
+other than root therefore cannot open it, and the guard reads that refused open as
+"cannot tell" and refuses (the unreadable list names it), not as a fault of the host.
+`<ledger_dir>` itself must be a directory owned by root or the running user that
+nobody else can write; the lock is not taken in any other.
 
 A thread runs on a target CPU when its allowed set intersects the target
 CPUs. A DEADLINE thread counts at any priority. Any network device bound to
@@ -152,14 +159,24 @@ first; it runs on normal exit, on SIGINT/SIGTERM/SIGHUP and on the
 wall-clock cap, is idempotent (a `restored` marker), re-reads every knob
 afterwards and prints the diff against the recorded values, with the side effects a value does
 not undo (a device that restarted, counters that moved). A value is
-written back only while the live value is the one the probe left;
-otherwise it is left alone and reported, and `probe restore --force`
-writes it regardless.
+written back only while the live value is the one the probe left (for an entry that was
+recorded and never completed, where the write may not have happened: the one it asked
+for, `to`); otherwise it is left alone and reported, and `probe restore --force`
+writes it regardless. A restore handles every entry also when a write of the ledger
+fails (`/run` full or read-only): the first error is returned after the last entry, the
+ledger is then not marked restored, and the next restore finds the values as they stand.
 
 - A value counts as restored when it reads back as recorded; a side effect
   it does not undo is named by a fixed text per `Change` variant.
 - The ledger directory and its files are owned by root, mode 0755 and
-  0644, and are read with p-ermit's owner and mode check.
+  0644 (the lock 0600), and are read with p-ermit's owner and mode check.
+- A ledger records the boot it was written in (`boot_id` of
+  `/proc/sys/kernel/random/boot_id`). A ledger of another boot, which a
+  `ledger_dir` on disk can hold, is treated as gone: its pids, start times and
+  IRQ values mean nothing now, so no knob is written and no process is signalled,
+  also with `--force`; its open entries are marked gone, the output says so
+  (`ledger_of_another_boot`), and the ledger is marked restored. A ledger without
+  a boot id (an earlier build) is not judged by it.
 - An entry of an unknown kind leaves the ledger unrestored; it is never
   skipped.
 
@@ -170,6 +187,11 @@ A probe that dies without restoring (SIGKILL, abort) leaves its ledger:
 - every subcommand, observe included, emits the finding `stale-probe`
   while an unrestored ledger exists;
 - the next probe restores stale ledgers before it writes its own.
+
+A ledger that holds the marker `restored` is skipped without being read. One that
+cannot be read (damaged, or of another schema version) or restored does not keep the
+others from being handled: the next probe and `probe restore --all` handle every other
+ledger first and refuse at the end, naming each one that failed.
 
 No dead-man timer in p-rover: a wrapper that wants one runs
 `systemd-run --on-active=<cap+grace> p-rover probe restore --all` next to

@@ -70,7 +70,7 @@ refuses when it matched something or could not read a source it needs.
 | `rt-threads` | a userspace FIFO or RR thread with priority > 0, or a DEADLINE thread, is allowed onto a target CPU |
 | `fieldbus-master` | a packet socket on ethertype `0x88a4` or `0x8892`, a packet socket on an interface matching `fieldbus_interfaces` (an unbound one counts when any glob is set), a network device bound to `vfio-pci`, `uio_pci_generic` or `igb_uio`, or `/sys/module/ec_master` or `ec_generic` |
 | `site` | a process comm matches a `guard_processes` regex (unanchored) or a `guard_paths` path exists |
-| `lock` | another probe holds the `flock` on `<ledger_dir>/lock` (read only: a shared lock is tried and let go, nothing is created) |
+| `lock` | another probe holds the `flock` on `<ledger_dir>/lock` (read only: a shared lock is tried and let go, nothing is created), or an account other than root cannot open the lock file (mode 0600) and so cannot tell |
 
 `/proc/net/packet` is readable without privilege and lists the packet
 sockets of the caller's network namespace.
@@ -102,7 +102,9 @@ Latencies:`, `# Histogram Overflows:`) are read per thread.
 
 ## Ledger, restore and apply
 
-An armed probe takes the exclusive `flock` on `<ledger_dir>/lock`, restores
+An armed probe takes the exclusive `flock` on `<ledger_dir>/lock` (mode 0600, so no other
+account can hold it; `<ledger_dir>` must be trusted: root's or the user's, writable by nobody
+else), restores
 every stale ledger first (one that cannot be restored cleanly refuses the
 probe), then writes its own ledger `<ledger_dir>/<UTC time>-<pid>/plan.json`
 before it starts anything: cyclictest is recorded right after its spawn and
@@ -110,6 +112,12 @@ ends with the probe (`PR_SET_PDEATHSIG`). The restore runs when the child
 exits, fails, on SIGINT, SIGTERM and SIGHUP, and at the wall-clock cap
 (`--duration` plus 10 s); it is idempotent. Each handled entry is a
 `restored` record with what the knob reads now against what was recorded.
+A restore handles every entry also when a write of the ledger fails, and a value that
+was recorded but never completed is written back only over the value it asked for. A
+ledger of another boot (the ledger records `boot_id`) is not restored: no knob is
+written, its entries are marked gone and the output says so
+(`ledger_of_another_boot`). A ledger that is damaged or of another schema version
+does not stop the others: they are handled and the refusal names it at the end.
 
 `apply` refuses a report of another host, of another schema or started before
 this boot, whole. It skips a change whose `from` is not the live value (it moved
