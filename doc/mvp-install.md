@@ -1486,9 +1486,9 @@ tests run before the archive is made; a red test is reported and the archive is 
    that does not compile stops it before the archive, with `FAIL: the workspace
    tests stopped for a reason that is no red test` (or `the engine tests`).
    `package.sh` prints
-   `packaging the commit <commit> for x86_64 linux: player page preserve`, a
+   `packaging the commit <commit> for x86_64 linux: player page porter preserve`, a
    line `== cargo build --release --locked --offline -p ... --bin ...`
-   before each of the three builds with cargo's own output after it, and at
+   before each of the four builds with cargo's own output after it, and at
    the end:
 
    ```

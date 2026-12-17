@@ -127,7 +127,7 @@ The default set per system:
 
 | System | Default | Takes |
 |---|---|---|
-| linux | `player`, `page`, `preserve`: what the guests of the first installation run, and `preserve` | every binary of the table |
+| linux | `player`, `page`, `porter`, `preserve`: what the guests of the first installation and the city's mail service run, and `preserve` | every binary of the table |
 | darwin | `pledge`, `pact`, `preserve`: what the person's Mac runs | the default set only |
 
 The `preserve` of both archives has its engine (`rustic_core`) and opens

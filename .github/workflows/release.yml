@@ -1,5 +1,5 @@
 # The release's Linux archive and Python wheel. A pushed tag release-* builds the tag's commit on x86_64 Linux in the image
-# of ci/linux/Containerfile (docker), tests it, attests the archive (player page preserve) and the wheel of p_ermit and
+# of ci/linux/Containerfile (docker), tests it, attests the archive (player page porter preserve) and the wheel of p_ermit and
 # publishes them with a SHA256SUMS of those two lines as the three assets of a GitHub release named like the tag.
 # Run by hand (workflow_dispatch) it builds and tests and keeps the archive as an artifact for 7 days; it never publishes.
 # A red test does not stop the build: the tests run, the red ones are reported (the end of the log and the summary of the run)
@@ -182,7 +182,7 @@ jobs:
           {
             echo "Release $GITHUB_REF_NAME of procession: commit $GITHUB_SHA, built, tested and attested by $run_url"
             echo
-            echo "- $linux: x86_64 Linux (Debian 13): player, page, preserve, with units and example settings"
+            echo "- $linux: x86_64 Linux (Debian 13): player, page, porter, preserve, with units and example settings"
             echo "- $wheel: the Python package p_ermit for x86_64 Linux (glibc of Debian 13), Python 3.12 and later"
             echo "- SHA256SUMS: their digests"
             echo

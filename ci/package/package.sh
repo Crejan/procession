@@ -4,7 +4,7 @@
 # container of ci/linux) or a Mac (darwin). Nothing is cross-built, nothing is uploaded, nothing is signed.
 #   sh ci/package/package.sh [OPTIONS] [BINARY...]
 # The binaries per system; a name the system does not take is refused:
-#   linux   default player page preserve; takes any of ALL_BINS
+#   linux   default player page porter preserve; takes any of ALL_BINS
 #   darwin  default pledge pact preserve preserve-helper; takes these four only
 # It makes, in the output directory:
 #   procession-<commit, 12 characters>-<architecture>-<system>.tar.gz     (system: linux or darwin)
@@ -35,8 +35,8 @@
 set -u
 
 ALL_BINS="player page porter pledge pact probe prover p-usher place plumber preserve"
-# Linux: what the MVP's guests run, and preserve; any of ALL_BINS may be named instead.
-LINUX_DEFAULT="player page preserve"
+# Linux: what the guests run (player, page, porter), and preserve; any of ALL_BINS may be named instead. A release carries this set: its workflow names no binary.
+LINUX_DEFAULT="player page porter preserve"
 # darwin: what the person's Mac runs; the default and the only binaries darwin takes.
 DARWIN_BINS="pledge pact preserve preserve-helper"
 # A release's pledge on a Mac has its key holder and its dialog program built in (crates/p-ledge/src/package_form.rs): the
