@@ -1223,26 +1223,37 @@ JSON, `schema_version` in every body, one record type per object
 |---|---|
 | `GET resources` | list, filters `kind`, `label`, `state` (`free`, `held`, `mine`, `retired`, `drift`, `differs`, which includes retired ones) |
 | `GET resources/<id>` | resource, open reservations, status, each adapter's status |
-| `GET resources/<id>/history` | events, paged |
+| `GET resources/<id>/history` | events, oldest first, `?limit=&before=`, with `next_before` |
 | `GET resources/<id>/notice`, `.../busy` | section 8 |
-| `POST resources/<id>/reservations` | reserve (with a host token: `login` and `groups` in the body) |
-| `PATCH reservations/<rid>` | extend, share, unshare, hand over |
-| `DELETE reservations/<rid>` | release |
+| `GET busy?resource=a&resource=b&label=k=v` | `busy` of many at once; a `busy` record (`code` 0 or 3) |
+| `POST resources/<id>/reservations` | reserve (with a host token only: `login` and `groups` in the body) |
+| `PATCH reservations/<rid>` | exactly one of `until` (a time, or `null` to remove), `share`, `unshare`, `hand_over` |
+| `DELETE reservations/<rid>` | release (with a host token only: `login` and `groups` in the body) |
 | `POST resources/<id>/adopt` | adopt (administrators) |
 | `PUT resources/<id>/note` | |
 | `POST resources/<id>/actions/<capability>/<action>` | an adapter action, generated from `describe`; the body is the parameters, the action's name percent-encoded |
 | `POST resources/<id>/adapters/<capability>/retry` | a row that waits or differs is tried at once (administrators, 7.3) |
 | `GET adapters` | every adapter's `describe`, for clients that build their own forms |
-| `POST`/`PATCH`/`DELETE resources...` | virtual resources (source `ui`) |
+| `POST resources`, `PUT`/`PATCH`/`DELETE resources/<id>` | virtual resources (source `ui`): create, replace, change members (or `{"retired": false}` alone to bring it back), retire |
 | `PUT import/<source>` | section 4; `?check=true` |
-| `GET events` | Server-Sent Events: every change, for the UI and scripts |
+| `GET events` | Server-Sent Events: every change, for the UI and scripts; `event: change`, `id:` the event's sequence number, the event record as data; `?since=<seq>` or `Last-Event-ID` resumes, without either only new events; a keep-alive comment every 15 s; a read scope or a person, never a host token |
+| `GET`/`POST tokens`, `DELETE tokens/<id>` | a person manages their own person tokens, administrators the others; a token never manages tokens (403) |
 | `GET version`, `GET me` | |
 
 Errors: `{"schema_version":1,"error":{"code":"held","message":...}}`, codes
 from a closed list (`held`, `full`, `not-allowed`, `retired`,
 `unknown-resource`, `unknown-reservation` (a missing or already ended
 reservation), `unknown-person` (a sharee or new holder never seen),
-`invalid`, `adapter-refused`, `adapter-failed`).
+`invalid`, `unauthenticated`, `not-found` (no such route), `unavailable`,
+`adapter-refused`, `adapter-failed`). Statuses: `invalid` 400,
+`unauthenticated` 401, `not-allowed` 403, `unknown-*` and `not-found`
+404, `held`, `full` and `retired` 409, `adapter-refused` 422,
+`adapter-failed` 502, `unavailable` 503 (a store or a group lookup that
+failed; 500 where the request's own task failed), a body too large 413, a
+wrong content type 415; 304 for a `notice` with a matching
+`If-None-Match`. A query string with an unknown or repeated parameter,
+and a body with an unknown member, a repeated key or text that fails the
+rule for strings from outside, are 400.
 
 Every request other than `GET` carries `Content-Type: application/json`
 (a body of `{}` will do), else 415: a page on another site can make a
