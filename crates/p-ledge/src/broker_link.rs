@@ -34,7 +34,7 @@ use p_act::sign::{Fingerprint, Namespace, PublicKey};
 use serde_json::json;
 
 use crate::approvals::Responder;
-use crate::broker_state::{Applied, Changes, Withdrawal};
+use crate::broker_state::{Applied, Changes, CrlTaken, Withdrawal};
 use crate::setup_client::pin_notice;
 use crate::shared::Shared;
 use crate::version;
@@ -52,7 +52,7 @@ pub const RESEND_WITHDRAWALS: Duration = Duration::from_secs(60);
 
 // The stream with its two timeouts and the TLS client configuration are the shared ones of `p_act::broker_tls` (TLS 1.3 only,
 // the `ring` provider, the site's TLS root as the only anchor, no client certificate).
-pub use p_act::broker_tls::{TlsLines, Wire, client_config};
+pub use p_act::broker_tls::{TlsLines, Wire, client_config, client_config_with_crl};
 
 /// What the session needs of a connection.
 pub trait Transport {
@@ -490,6 +490,7 @@ impl Session {
             (ToPledge::Carried { namespace, signed, host_cert }, Phase::Ready) => {
                 self.carried(&namespace, signed, host_cert);
             }
+            (ToPledge::TlsCrl { crl }, Phase::Ready) => self.tls_crl(&crl),
             (ToPledge::Exchange(message), Phase::Ready) => self.exchange(*message)?,
             (other, phase) => {
                 return Err(End::Protocol(format!("unexpected {:?} in {phase:?}", std::mem::discriminant(&other))));
@@ -516,6 +517,25 @@ impl Session {
                 eprintln!("pledge: the broker sent a `carried` document that this pledge does not use: ignored");
             }
             _ => {}
+        }
+    }
+
+    /// The site CA's revocation list, unjudged by the broker: kept if it is the root's, well formed and the newest; what is not
+    /// is recorded with its reason and the held list stays. Only a pledge set up with a broker has a root to check it under.
+    fn tls_crl(&self, crl: &str) {
+        let Some(root) = self.shared.approvals.config().broker.as_ref().map(|broker| broker.tls_root.clone()) else {
+            return;
+        };
+        match self.shared.broker_state.take_tls_crl(crl, &root) {
+            Ok(CrlTaken::Kept) => {}
+            Ok(CrlTaken::NotNewer(number, held)) => {
+                self.shared.event("tls-crl-ignored", json!({"why": "not newer", "number": number, "held": held}));
+            }
+            Ok(CrlTaken::Refused(why)) => {
+                self.shared.event("tls-crl-refused", json!({"why": why.to_string()}));
+                eprintln!("pledge: the broker's revocation list is not kept: {why}");
+            }
+            Err(e) => eprintln!("pledge: the broker's revocation list could not be saved, it is held in memory: {e}"),
         }
     }
 

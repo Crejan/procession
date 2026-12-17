@@ -137,7 +137,6 @@ impl Object {
         self.typed(name, &raw, "a non-negative integer")
     }
 
-    #[cfg(feature = "pact")]
     /// A string whose line breaks are allowed (a PEM block), but no other control character and no bidirectional mark.
     pub(crate) fn take_multiline(&mut self, name: &'static str) -> Result<String, ParseError> {
         let raw = self.take_raw(name)?;

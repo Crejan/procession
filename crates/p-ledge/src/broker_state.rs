@@ -84,6 +84,10 @@ pub struct Persisted {
     /// The tags the person was told about: each once, the latest [`MAX_RELEASES_TOLD`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub releases_told: Vec<String>,
+    /// The site CA's revocation list the broker sent and that verified under the TLS root: one PEM block `X509 CRL`, the one of
+    /// the highest `CRLNumber` seen. It is written into every bundle pledge makes and checked against the broker's own certificate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_crl: Option<String>,
 }
 
 /// Tags of releases that are remembered as told.
@@ -129,6 +133,18 @@ pub struct Changes {
     pub newly_blocked_keys: Vec<String>,
     /// Why the file could not be written, if it could not. The restrictions are in memory and in force all the same.
     pub unsaved: Option<String>,
+}
+
+/// What became of a revocation list the broker sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrlTaken {
+    /// It is the newest and is kept.
+    Kept,
+    /// It is not newer than the one held (an equal or lower `CRLNumber`): ignored, so that neither a broker nor a replay can
+    /// put an older list back. Its number and the held one's.
+    NotNewer(u64, u64),
+    /// It failed a check and is not kept; the held one stays.
+    Refused(p_act::tls_crl::TlsCrlError),
 }
 
 /// The broker's word as pledge holds it, in memory and in `broker-state.json`.
@@ -304,6 +320,41 @@ impl BrokerState {
             eprintln!("pledge: the release the site pins could not be kept: {e}");
         }
         tell
+    }
+
+    /// A revocation list the broker sent, unjudged: kept only if its form is right, its issuer is the TLS root's subject and its
+    /// signature verifies under the root's key, and only if its `CRLNumber` is higher than the held list's (the held list counts
+    /// only while it verifies under this root: after another root was set up it is nothing). In memory that stands also when it
+    /// cannot be saved.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if the file cannot be written; the list is held in memory all the same.
+    pub fn take_tls_crl(&self, pem: &str, tls_root: &str) -> Result<CrlTaken> {
+        use p_act::tls_crl::TlsCrl;
+        let list = match TlsCrl::parse(pem).and_then(|l| l.verify_under(tls_root).map(|()| l)) {
+            Ok(list) => list,
+            Err(e) => return Ok(CrlTaken::Refused(e)),
+        };
+        {
+            let mut p = self.inner.lock().map_err(|_| Error::Refused("poisoned".into()))?;
+            let held =
+                p.tls_crl.as_deref().and_then(|h| TlsCrl::parse(h).ok()).filter(|h| h.verify_under(tls_root).is_ok());
+            if let Some(held) = held.filter(|h| h.number() >= list.number()) {
+                return Ok(CrlTaken::NotNewer(list.number(), held.number()));
+            }
+            p.tls_crl = Some(list.to_pem());
+        }
+        self.save()?;
+        Ok(CrlTaken::Kept)
+    }
+
+    /// The revocation list that is held, if it verifies under `tls_root` now.
+    #[must_use]
+    pub fn tls_crl(&self, tls_root: &str) -> Option<p_act::tls_crl::TlsCrl> {
+        use p_act::tls_crl::TlsCrl;
+        let held = self.get().tls_crl?;
+        TlsCrl::parse(&held).ok().filter(|l| l.verify_under(tls_root).is_ok())
     }
 
     /// When the broker made the standing whose restrictions and groups are kept ("as of"), if one was kept. Only shown.

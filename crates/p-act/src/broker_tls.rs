@@ -66,6 +66,39 @@ impl Wire for Box<dyn Wire> {
     }
 }
 
+/// As [`client_config`], with the site CA's revocation list `crl_der` (`p_act::tls_crl`, already checked under the root by the
+/// caller): the server's certificate is looked up on it, the end entity only, and a certificate without a list for its issuer
+/// is allowed. A list past its `nextUpdate` is still used (`rustls` ignores the date unless told to enforce it): nothing here
+/// stops a connection because the list is old. A server certificate on the list is a refused handshake.
+///
+/// # Errors
+/// A sentence if the root does not read or `rustls` does not take the list.
+pub fn client_config_with_crl(root_pem: &str, crl_der: &[u8]) -> Result<Arc<ClientConfig>, String> {
+    use rustls::client::WebPkiServerVerifier;
+    use rustls::pki_types::CertificateRevocationListDer;
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(root_pem.as_bytes()) {
+        roots.add(cert.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    }
+    if roots.is_empty() {
+        return Err("the root holds no certificate".into());
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+        .with_crls([CertificateRevocationListDer::from(crl_der.to_vec())])
+        .only_check_end_entity_revocation()
+        .allow_unknown_revocation_status()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
 /// The TLS client configuration: TLS 1.3 only, the `ring` provider, the certificates in `root_pem` as the only roots, no
 /// client certificate.
 ///

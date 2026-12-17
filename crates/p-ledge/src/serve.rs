@@ -338,6 +338,8 @@ pub(crate) struct LinkPlan {
     address: String,
     name: String,
     tls: Arc<rustls::ClientConfig>,
+    /// The TLS root, for the connection that also checks the broker's certificate against the revocation list held.
+    tls_root: String,
     site_ca: p_act::sign::PublicKey,
 }
 
@@ -349,15 +351,24 @@ impl LinkPlan {
         // A name a certificate cannot have is refused now, not at every attempt to connect.
         rustls::pki_types::ServerName::try_from(name.clone())
             .map_err(|e| Error::Refused(format!("broker.server_name: {e}")))?;
-        Ok(Self { address: broker.address.clone(), name, tls, site_ca })
+        Ok(Self { address: broker.address.clone(), name, tls, tls_root: broker.tls_root.clone(), site_ca })
     }
 }
 
 /// Starts the connection `plan` describes, for `person`.
 pub(crate) fn start_link(shared: &Arc<Shared>, person: String, plan: LinkPlan) {
     use crate::broker_link::{self, SessionConfig, TlsLines};
-    let LinkPlan { address, name, tls, site_ca } = plan;
+    let LinkPlan { address, name, tls, tls_root, site_ca } = plan;
+    let held = Arc::clone(shared);
     let connect = Box::new(move || -> std::io::Result<Box<dyn broker_link::DynTransport>> {
+        // The broker's certificate is looked up on the revocation list that is held, if one is: a pledge whose list revokes it
+        // cannot connect, which is right (the site issues another). A list past its time is used all the same.
+        let tls = match held.broker_state.tls_crl(&tls_root) {
+            Some(list) => {
+                broker_link::client_config_with_crl(&tls_root, list.der()).unwrap_or_else(|_| Arc::clone(&tls))
+            }
+            None => Arc::clone(&tls),
+        };
         use std::net::ToSocketAddrs as _;
         let mut last = std::io::Error::other("the broker's address has no address");
         for candidate in address.to_socket_addrs()? {

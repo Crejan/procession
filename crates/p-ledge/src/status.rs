@@ -30,6 +30,7 @@ pub fn of(shared: &Shared) -> Value {
         "site": config.broker.as_ref().and_then(|broker| broker.site.clone()),
         "broker": broker(shared),
         "broker_as_of": shared.broker_state.as_of(),
+        "tls_crl": tls_crl(shared),
         "pinned_release": pinned,
         "pin_notice": notice,
         "agent_socket": shared.agent_socket.to_str(),
@@ -65,6 +66,20 @@ fn vpn(shared: &Shared) -> Value {
         "certificate_from": certificate,
         "profile": profile,
         "renewal": crate::vpn_renew::status(shared),
+    })
+}
+
+/// The revocation list pledge holds: its number, when it was made, when its next one is due and whether it is past that. `null`
+/// where none is held. A list past its time is used and shown so.
+fn tls_crl(shared: &Shared) -> Value {
+    let config = shared.approvals.config();
+    let Some(broker) = &config.broker else { return Value::Null };
+    let Some(list) = shared.broker_state.tls_crl(&broker.tls_root) else { return Value::Null };
+    json!({
+        "number": list.number(),
+        "this_update": list.this_update().to_string(),
+        "next_update": list.next_update().map(|t| t.to_string()),
+        "past": list.is_past(shared.now()),
     })
 }
 
@@ -140,6 +155,14 @@ pub fn text(data: &Value) -> String {
         if let Some(code) = show(&broker["last_failure"]) {
             out.push_str(&format!("  last failure: {code} at {}\n", or(&broker["last_failure_at"], "?")));
         }
+    }
+    if let Some(number) = data["tls_crl"]["number"].as_u64() {
+        out.push_str(&format!(
+            "tls revocation list: number {number}, made {}, next update {}{}\n",
+            or(&data["tls_crl"]["this_update"], "?"),
+            or(&data["tls_crl"]["next_update"], "none stated"),
+            if data["tls_crl"]["past"] == true { " (past its time, used all the same)" } else { "" },
+        ));
     }
     out.push_str(&format!("SSH agent socket: {}\n", or(&data["agent_socket"], "?")));
     out.push_str("keys:\n");

@@ -677,6 +677,78 @@ fn issuing_with_a_broker_needs_the_connection_a_standing_and_a_registration_and_
     assert_eq!(refused.join().expect("thread").err(), Some(Code::BrokerRefused));
 }
 
+/// The lab of a pledge whose broker's TLS root is `ca`'s: the revocation lists it signs are the site's.
+fn lab_with_root(ca: &p_act::crl_testkit::SiteCa) -> Lab {
+    let root = ca.root_pem().to_owned();
+    Lab::build_with(
+        move |m| {
+            json!({"broker": {
+                "address": "broker.test:8443", "server_name": "broker.test", "tls_root": root, "site_ca": m.ca_line(),
+            }})
+        },
+        crate::holder::KeyType::Ed25519,
+    )
+}
+
+/// The agent's bundle that pledge issues now (the broker registers what it is asked to), and what its configuration line says.
+fn issued_bundle_line(w: &mut W, tls_root: &str) -> Value {
+    let shared = Arc::clone(&w.lab.rig.shared);
+    w.lab.rig.dialogs.push(yes());
+    let mut args = Lab::start_args(&["ops"], None, None, None);
+    args.tls_root = Some(tls_root.to_owned());
+    let started = thread::spawn(move || crate::agents::start(&shared, args));
+    let line = wait_for_line(w);
+    let FromPledge::Delegation(sent) =
+        FromPledge::parse(line.strip_suffix(b"\n").expect("line")).expect("a registration")
+    else {
+        panic!("delegation")
+    };
+    w.feed(&ToPledge::Registered(sent.agent.delegation.clone())).expect("registered");
+    let (data, _) = started.join().expect("thread").expect("issued");
+    let bundle = String::from_utf8(
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data["bundle"].as_str().expect("bundle"))
+            .expect("base64"),
+    )
+    .expect("text");
+    serde_json::from_str(bundle.split_once('\n').expect("a configuration line").0).expect("one JSON object")
+}
+
+#[test]
+fn a_revocation_list_is_kept_only_if_the_root_signed_it_and_it_is_newer_and_every_bundle_carries_the_held_one() {
+    use p_act::crl_testkit::{Life, SiteCa};
+    let (ca, other) = (SiteCa::new(), SiteCa::new());
+    let mut w = W::of(lab_with_root(&ca));
+    w.ready();
+    let held = |w: &W| crate::status::of(&w.lab.rig.shared)["tls_crl"].clone();
+    let send = |w: &mut W, list: &str| {
+        w.feed(&ToPledge::TlsCrl { crl: list.to_owned() }).expect("a list that is not kept is not an error");
+    };
+    assert_eq!(held(&w), Value::Null);
+    send(&mut w, &ca.crl(5, Life::Past, &[3]));
+    assert_eq!((held(&w)["number"].clone(), held(&w)["past"].clone()), (json!(5), json!(true)));
+    // Not kept, the held list stays: a lower and an equal number, a list another key signed (also with a higher number), and
+    // what is no list.
+    for list in
+        [ca.crl(4, Life::Current, &[]), ca.crl(5, Life::Current, &[]), other.crl(9, Life::Current, &[]), "nope".into()]
+    {
+        send(&mut w, &list);
+        assert_eq!(held(&w)["number"], 5);
+    }
+    send(&mut w, &ca.crl(6, Life::Current, &[3, 4]));
+    assert_eq!((held(&w)["number"].clone(), held(&w)["past"].clone()), (json!(6), json!(false)));
+    assert!(crate::status::text(&crate::status::of(&w.lab.rig.shared)).contains("tls revocation list: number 6"));
+    // A restart reads it again from the state file; the broker says nothing of it at this sign-in, and the bundle has it.
+    let mut w = w.restart();
+    w.sign_in();
+    let content = w.content();
+    w.send_standing(&content);
+    let line = issued_bundle_line(&mut w, ca.root_pem());
+    let list = p_act::tls_crl::TlsCrl::parse(line["tls_crl"].as_str().expect("the member tls_crl")).expect("a list");
+    assert_eq!(list.number(), 6);
+    list.verify_under(ca.root_pem()).expect("signed by the root of the bundle");
+    assert_eq!(line["tls_root"], ca.root_pem());
+}
+
 #[test]
 fn a_registration_for_a_bundle_never_delivered_is_withdrawn_at_the_broker_until_stored() {
     let mut w = W::new();

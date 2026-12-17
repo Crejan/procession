@@ -226,8 +226,10 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
             .map(|s| Service { host: s.host.clone(), name: s.name.clone(), url: s.url.clone() })
             .collect(),
         deadline_seconds: args.deadline_seconds.unwrap_or(DEFAULT_DEADLINE_SECONDS),
+        // The revocation list the broker sent, as held (it verified under this root when it was taken, and does again now): in
+        // every bundle, also one made while the broker cannot be reached. Past its time it is still carried.
+        tls_crl: tls_root.as_deref().and_then(|root| shared.broker_state.tls_crl(root)),
         tls_root,
-        tls_crl: None,
     };
     // Where a service of the site is reached is the service's word, not the person's: shown.
     let reached: Vec<String> = match &args.entries {

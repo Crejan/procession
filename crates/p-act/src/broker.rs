@@ -900,7 +900,7 @@ impl ToPledge {
                     _ => ToPledge::Carried { namespace, signed, host_cert },
                 }
             }
-            "tls-crl" => ToPledge::TlsCrl { crl: o.take_string("crl")? },
+            "tls-crl" => ToPledge::TlsCrl { crl: o.take_multiline("crl")? },
             "registered" => ToPledge::Registered(take_fingerprint(&mut o, "delegation")?),
             "withdrawn" => {
                 let delegation = take_fingerprint(&mut o, "delegation")?;
