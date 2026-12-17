@@ -1310,6 +1310,24 @@ other way, place follows p-layer.
   others' reservations (with a confirmation that names the holder).
 - Times in the browser's time zone.
 
+Pages are read with `GET` only: `/` and `/resources` (the list),
+`/resources/<id>`, `/admin`, `/assets/...`. Without an identity from the
+proxy a page says so (401); a token is not for pages (403). Every change
+is an API call sent as JSON (11.1); without JavaScript a page reads but
+changes nothing.
+
+Every page carries `Content-Security-Policy: default-src 'none';
+script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self';
+font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors
+'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: same-origin` and `Cache-Control: no-store`; there is no
+inline script or style. Assets are served at `/assets/NAME?v=<12 hex of
+the SHA-256>` as `public, max-age=31536000, immutable`, without `?v=` as
+`no-cache`, with ETag and 304, and need no identity. Text from outside
+is shown through the rule for strings from outside (control and
+bidirectional characters shown escaped, the text cut) and then HTML
+escaping; link URLs are `http(s)` (3.4) with `rel="noopener noreferrer"`.
+
 ### 11.3 Command line
 
 ```
