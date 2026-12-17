@@ -164,6 +164,19 @@ enum Mode {
     Result(Vec<String>),
 }
 
+/// Which screen of a change the person is at, for the key loop: a key that moves from one stage to another is the last
+/// key of its read (see [`term::apply_keys`]), because the next key is meant for the screen that is drawn after it.
+/// Moving about the same list or typing in the same form is no move.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Browse,
+    Form,
+    /// The confirmation; the flag is true once its `Enter` asked for the second key.
+    Confirm(bool),
+    Waiting,
+    Result,
+}
+
 /// The journal of a unit, as far as read.
 #[derive(Default)]
 struct Journal {
@@ -388,6 +401,18 @@ impl App {
     }
 
     // Keys.
+
+    /// The screen of a change that is shown now.
+    #[must_use]
+    pub fn stage(&self) -> Stage {
+        match &self.mode {
+            Mode::Browse => Stage::Browse,
+            Mode::Form(_) => Stage::Form,
+            Mode::Confirm(_, asked) => Stage::Confirm(*asked),
+            Mode::Waiting => Stage::Waiting,
+            Mode::Result(_) => Stage::Result,
+        }
+    }
 
     /// One key.
     pub fn key(&mut self, key: Key) -> Effect {

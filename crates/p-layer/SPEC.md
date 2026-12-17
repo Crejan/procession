@@ -78,7 +78,9 @@ player tui ───────┘         HTTP + WebSocket          ├─ p-r
   answered. No `GET` changes state.
 - The CLI and the TUI use the same socket and the same API.
 - **No account exhausts the daemon.** The connections of one uid are
-  capped, and the work of one tick is bounded. The numbers are set after a
+  capped (those that pass a descriptor with their first message, the CLI's
+  and the TUI's, apart from the others, which a forwarded `player web` may
+  hold), and the work of one tick is bounded. The numbers are set after a
   measurement on a real host; they are not fixed yet.
 
 ## Authorization
@@ -241,7 +243,9 @@ by one path for a person's agent and for a person's browser.
   with each change. Without it `player web` signs nothing. A view needs
   no secret.
   Built (`player web`, feature `web`): it reads the bundle from standard
-  input as `pact` does (the key and certificate stay in its memory), serves
+  input as `pact` does (the key and certificate stay in its memory, and, as
+  `pact` does before it reads, the process is made not dumpable and without
+  core files), serves
   on a socket of the person's own (mode 0600, only that uid may connect;
   default `player-web.sock` in `/run/user/<uid>`), and prints
   `http://127.0.0.1:<port>/#<secret>`, the secret being 32 bytes from the
@@ -299,7 +303,12 @@ From labcommander:
   Built for the lifecycle: the child is the daemon's own program run as
   `player unit-helper` with a cleared environment (`HOME`, `USER`,
   `LOGNAME`, `PATH`, `XDG_RUNTIME_DIR`), nothing but its three standard
-  streams, killed after 45 s; at most two run for a uid at once. It reads
+  streams, killed after 45 s (with the group it leads, the helper being in its
+  own; its pipes are read with that deadline and closed when it ends); at
+  most two run for a uid at once. A caller waits for the answer of a unit
+  act or a unit's tuning longer than that, 50 s (a job is given up at 30 s
+  and answered `job_pending`), so that the answer reaches it; a view and a
+  thread's act keep 10 s. It reads
   the person's `workspaces.toml` and the workspace directory, and calls
   systemd over D-Bus; it writes nothing itself (`LinkUnitFiles` is the
   user manager's act). A workspace is named by the last component of its
@@ -575,7 +584,11 @@ Both run on the host, as the user, and can do everything the pages can.
   cannot undo (a unit's start, stop, restart, enable replacing a link, a debug
   wrapper set or cleared) `Enter` is followed by a second key, `y`, that the
   screen names, so a stopped realtime process is never one key away; any other
-  key does nothing, and says so. Built, as
+  key does nothing, and says so. A key that changes the screen (a form, the
+  confirmation, its second key, an answer) is the last key of its read: the
+  rest of what was typed or pasted with it is dropped, and so is what the
+  terminal received while the program asked the daemon, so that `Enter` and
+  `y` apply only what was drawn before they were pressed. Built, as
   the CLI does it: the views are read over the HTTP routes once a second,
   not over the WebSocket (whose topics for units and logs are not built).
   Not in it: `ws add|remove` and `linger`, which are commands of their own.

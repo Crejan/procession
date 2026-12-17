@@ -273,7 +273,8 @@ impl Actions for PlayerActions {
     ) -> (Outcome, String) {
         let now = p_act::Timestamp::now().map_or(0, p_act::Timestamp::unix);
         let left = u64::try_from(until.saturating_sub(now)).unwrap_or(0).max(1);
-        let timeout = DAEMON_TIMEOUT.min(std::time::Duration::from_secs(left));
+        let left = std::time::Duration::from_secs(left);
+        let timeout = DAEMON_TIMEOUT.min(left);
         if change::is_change(action) {
             let Some(target) = change::parse(action, params) else {
                 return (Outcome::Unavailable, "params:unparsed".into());
@@ -286,6 +287,9 @@ impl Actions for PlayerActions {
                 return (Outcome::Unavailable, "params:unparsed".into());
             };
             let socket = crate::server::change_socket_path(&self.socket);
+            // A unit's act or tuning runs the helper: the daemon's answer, `job_pending` included, comes within
+            // `ACT_TIMEOUT`, and the agent is not told that the act may have happened when it did not.
+            let timeout = crate::units::ACT_TIMEOUT.min(left);
             return manage::perform(&socket, caller.person(), call_id, timeout, &call);
         }
         let Some(path) = route(action, params) else {

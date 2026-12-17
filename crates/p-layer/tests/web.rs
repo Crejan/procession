@@ -237,3 +237,64 @@ fn the_address_player_web_prints_names_the_one_loopback_address_the_documented_f
     let (status, body) = rig.request_as(&authority, "POST", "/web/act", &headers, form);
     assert_eq!(status, 200, "{body}");
 }
+
+/// A `player web` process that is ended when the test ends, however it ends.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// What a process of the same uid can do to `player web` while it holds the delegated key: the real program, started
+/// as `ssh` starts it, with the bundle on standard input. It is not dumpable (a same-uid process may not open its
+/// memory) and its core files have size 0. Shown only for a user other than root: root opens any process's memory, so
+/// as root this checks the core limit alone.
+#[test]
+fn player_web_cannot_be_dumped() {
+    use std::io::BufRead as _;
+    use std::os::unix::process::CommandExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = bundle(dir.path(), "alice");
+    let socket = dir.path().join("web.sock");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_player"));
+    command.args(["web", "--port", "8080", "--socket"]).arg(&socket);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // The program under test runs under kernel limits: 120 s of CPU and 1 MiB of any file it writes.
+    // SAFETY: the closure runs in the forked child before `exec` and calls only `setrlimit`, which is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            for (resource, value) in [(libc::RLIMIT_CPU, 120), (libc::RLIMIT_FSIZE, 1 << 20)] {
+                let limit = libc::rlimit { rlim_cur: value, rlim_max: value };
+                if libc::setrlimit(resource, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut web = Running(command.spawn().expect("player web starts"));
+    web.0.stdin.take().unwrap().write_all(&bytes).unwrap();
+    // The address is printed after the bundle is read: from here the key is in the process's memory.
+    let mut address = String::new();
+    std::io::BufReader::new(web.0.stdout.as_mut().unwrap()).read_line(&mut address).unwrap();
+    assert!(address.starts_with("http://127.0.0.1:8080/#"), "player web did not start: {address:?}");
+
+    let pid = web.0.id();
+    let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+    let core = limits.lines().find(|l| l.starts_with("Max core file size")).expect("the limits name core files");
+    let fields: Vec<&str> = core.split_whitespace().collect();
+    assert_eq!((fields.get(4), fields.get(5)), (Some(&"0"), Some(&"0")), "{core}");
+    if p_ermit::peer::own_uid() == 0 {
+        eprintln!("player_web_cannot_be_dumped: as root only the core limit was checked");
+        return;
+    }
+    let mem = std::fs::File::open(format!("/proc/{pid}/mem"));
+    assert_eq!(
+        mem.err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::PermissionDenied),
+        "a process of the same user can open the memory of player web"
+    );
+}

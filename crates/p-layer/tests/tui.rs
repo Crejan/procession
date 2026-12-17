@@ -1,6 +1,7 @@
 //! `player tui`: a change leaves the screen's state only through the confirmation (T1).
 
-use p_layer::tui::{App, Effect, Key, Method, Tab};
+use p_layer::tui::term::{apply_keys, parse_keys};
+use p_layer::tui::{App, Effect, Key, Method, Stage, Tab};
 use serde_json::json;
 
 /// An app that has read a thread, a unit and a change of the person's.
@@ -181,4 +182,37 @@ fn app_at_unit_start() -> App {
     app.key(Key::Char('5'));
     app.key(Key::Char('s'));
     app
+}
+
+#[test]
+fn a_confirming_key_is_read_only_after_its_confirmation_was_drawn() {
+    // What one read of the terminal brings: typed during a slow fetch, or pasted. The key that opens the confirmation
+    // is applied, the keys behind it are not, so the `Enter` that applies meets no screen the person has not seen.
+    let mut app = fixture();
+    assert_eq!(app.key(Key::Char('5')), Effect::Refresh);
+    let (effect, dropped) = apply_keys(&mut app, parse_keys(b"e\ry"));
+    assert_eq!(
+        (effect, dropped),
+        (Effect::None, true),
+        "the keys after the one that opens the confirmation are dropped"
+    );
+    assert_eq!(app.stage(), Stage::Confirm(false), "stopped at the confirmation, which nothing has confirmed");
+
+    // What cannot be undone: `Enter` then `y` in one read stops after the `Enter`, at the screen that names `y`.
+    let mut app = fixture();
+    assert_eq!(app.key(Key::Char('5')), Effect::Refresh);
+    assert_eq!(apply_keys(&mut app, parse_keys(b"s")).0, Effect::None);
+    assert_eq!(app.stage(), Stage::Confirm(false));
+    let (effect, dropped) = apply_keys(&mut app, parse_keys(b"\ry"));
+    assert_eq!((effect, dropped), (Effect::None, true), "the `y` of the same read is not applied");
+    assert_eq!(app.stage(), Stage::Confirm(true));
+
+    // Read after it was drawn, as separate reads, the keys send.
+    let (effect, _) = apply_keys(&mut app, parse_keys(b"y"));
+    assert!(matches!(effect, Effect::Send(_)));
+
+    // Moving about a list is no change of screen: every key of the read is applied.
+    let mut app = fixture();
+    assert_eq!(app.key(Key::Char('2')), Effect::Refresh);
+    assert_eq!(apply_keys(&mut app, parse_keys(b"jkjk")), (Effect::None, false));
 }

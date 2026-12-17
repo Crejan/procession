@@ -77,6 +77,8 @@ pub fn entry_sender(
 pub fn serve(config: Option<PathBuf>) -> Result<(), String> {
     let (uid, euid) = ids();
     refuse_root(uid, euid)?;
+    // Before the service's key is read: it holds the key in memory for as long as it runs.
+    harden().iter().for_each(|w| eprintln!("player service: {w}"));
     let settings = Settings::load(&path_or_default(config))?;
     let listener = settings.http_settings()?;
     let service = build(&settings, Box::new(|line: &str| eprintln!("player service: {line}")))?;
@@ -94,6 +96,25 @@ pub fn serve(config: Option<PathBuf>) -> Result<(), String> {
             eprintln!("player service: NOT entered in the broker's list of services: {e}");
         }
     })
+}
+
+/// Makes this process hard to read from outside, as `pact` does for the agent's key (`p_act::pact::rt::harden`, which
+/// this build does not have: the service does not carry `pact`): not dumpable, no core files. Best effort; what could not
+/// be done, for the log.
+fn harden() -> Vec<&'static str> {
+    let mut failed = Vec::new();
+    let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: `setrlimit` and `prctl` are called with valid, fully initialised arguments and do not touch memory.
+    unsafe {
+        if libc::setrlimit(libc::RLIMIT_CORE, &none) != 0 {
+            failed.push("could not disable core files");
+        }
+        #[cfg(target_os = "linux")]
+        if libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
+            failed.push("could not make the process not dumpable");
+        }
+    }
+    failed
 }
 
 /// What a successful `player service check` did not look at.

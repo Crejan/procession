@@ -38,9 +38,18 @@ const FIRST_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most connections at once on the view socket, and on the TCP listener; above it a connection is dropped.
 pub const MAX_CONNECTIONS: usize = 256;
 
-/// The most connections of one uid at once on the view socket, WebSocket sessions included; above it a
-/// connection of that uid is dropped. Not measured yet: the cap of the change socket's one peer.
+/// The most connections of one uid at once on the view socket whose first message passed no descriptor (pages, and the
+/// WebSocket sessions of a forwarded `player web` among them); above it a connection of that uid is dropped. Not
+/// measured yet: the cap of the change socket's one peer.
 pub const MAX_CONNECTIONS_PER_UID: usize = 8;
+
+/// The most connections of one uid at once on the view socket whose first message passed a descriptor (the CLI's and
+/// the TUI's, which make the changes), counted apart so that what a forwarded port holds does not take their places.
+pub const MAX_DESCRIPTOR_CONNECTIONS_PER_UID: usize = 8;
+
+/// The most connections of one uid at once that have not yet sent their first message: they are not yet known to
+/// pass a descriptor or not, so they may be of either kind, and live no longer than [`FIRST_READ_TIMEOUT`].
+const MAX_FIRST_READS_PER_UID: usize = MAX_CONNECTIONS_PER_UID + MAX_DESCRIPTOR_CONNECTIONS_PER_UID;
 
 /// The open connections of each uid.
 #[derive(Clone, Default)]
@@ -594,12 +603,13 @@ pub async fn accept_local(listener: &UnixListener) -> std::io::Result<Option<(Un
         .map(|peer| (stream, Caller::Local { uid: peer.uid(), gid: peer.gid() })))
 }
 
-/// Serves the Unix socket until `shutdown` turns true: at most [`MAX_CONNECTIONS`] connections, and at most
-/// [`MAX_CONNECTIONS_PER_UID`] of one uid (root's too).
+/// Serves the Unix socket until `shutdown` turns true: at most [`MAX_CONNECTIONS`] connections, and of one uid (root's
+/// too) at most [`MAX_CONNECTIONS_PER_UID`] that passed no descriptor and [`MAX_DESCRIPTOR_CONNECTIONS_PER_UID`] that did,
+/// counted after the first message tells which; until then [`MAX_FIRST_READS_PER_UID`].
 pub async fn serve_unix(state: Arc<AppState>, listener: UnixListener, mut shutdown: watch::Receiver<bool>) {
     let app = router(state);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let per_uid = UidCounts::default();
+    let (reading, plain, passing) = (UidCounts::default(), UidCounts::default(), UidCounts::default());
     loop {
         tokio::select! {
             _ = shutdown.changed() => return,
@@ -607,8 +617,8 @@ pub async fn serve_unix(state: Arc<AppState>, listener: UnixListener, mut shutdo
                 let Ok(Some((stream, caller))) = accepted else { continue };
                 let Caller::Local { uid, .. } = caller else { continue };
                 let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
-                let Some(own) = per_uid.take(uid, MAX_CONNECTIONS_PER_UID) else { continue };
-                let (app, slot) = (app.clone(), Slot::new(permit, Some(own)));
+                let Some(unread) = reading.take(uid, MAX_FIRST_READS_PER_UID) else { continue };
+                let (app, plain, passing) = (app.clone(), plain.clone(), passing.clone());
                 tokio::spawn(async move {
                     // The first bytes, and whether a descriptor came with them: what makes a change acceptable.
                     let first = tokio::time::timeout(FIRST_READ_TIMEOUT, fdpass::read_first(&stream)).await;
@@ -616,6 +626,15 @@ pub async fn serve_unix(state: Arc<AppState>, listener: UnixListener, mut shutdo
                     if head.is_empty() {
                         return;
                     }
+                    // The place of its kind, taken only now that the kind is known.
+                    let (counts, max) = if passed {
+                        (&passing, MAX_DESCRIPTOR_CONNECTIONS_PER_UID)
+                    } else {
+                        (&plain, MAX_CONNECTIONS_PER_UID)
+                    };
+                    let Some(own) = counts.take(uid, max) else { return };
+                    drop(unread);
+                    let slot = Slot::new(permit, Some(own));
                     let io = fdpass::Prefixed::new(head, stream);
                     serve_connection(io, app, caller, slot, Served::Views, Passed(passed)).await;
                 });

@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::{App, Effect, Key, Method, Tab, answer_lines};
 use crate::client;
 
-/// How long the daemon may take for one request.
+/// How long the daemon may take for one view; an act waits [`crate::units::ACT_TIMEOUT`].
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the views are read again.
 const TICK: Duration = Duration::from_secs(1);
@@ -219,8 +219,8 @@ fn fetch(app: &mut App, socket: &Path) {
 /// The act's request on the view socket, as the CLI sends it: the first message passes a descriptor.
 fn send(socket: &Path, act: &super::Act) -> Result<(u16, String), String> {
     let reply = match act.method {
-        Method::Post => client::post_change(socket, &act.path, &act.body, TIMEOUT),
-        Method::Delete => client::delete_change(socket, &act.path, TIMEOUT),
+        Method::Post => client::post_change(socket, &act.path, &act.body, crate::units::ACT_TIMEOUT),
+        Method::Delete => client::delete_change(socket, &act.path, crate::units::ACT_TIMEOUT),
     };
     reply.map(|r| (r.status, r.body)).map_err(|e| e.to_string())
 }
@@ -261,6 +261,32 @@ fn read_input(wait: Duration) -> Option<Vec<u8>> {
     }
 }
 
+/// Applies the keys of one read to `app`, and stops at the first key that does something the screen has to show before
+/// the next key means anything: one that asks for an [`Effect`] (a request, a refresh, quitting) or moves to another
+/// [`super::Stage`] (a form, the confirmation, its second key, an answer). The rest of the read is dropped, not applied
+/// to a screen it was not typed at: `x`, `Enter`, `y` pasted or typed during a slow fetch must not send a change whose
+/// confirmation the person never saw. The effect, and whether keys were dropped (the caller then draws, and flushes
+/// what the terminal has queued).
+pub fn apply_keys(app: &mut App, keys: impl IntoIterator<Item = Key>) -> (Effect, bool) {
+    for key in keys {
+        let before = app.stage();
+        let effect = app.key(key);
+        if effect != Effect::None || app.stage() != before {
+            return (effect, true);
+        }
+    }
+    (Effect::None, false)
+}
+
+/// Throws away what the terminal has received and nobody read: keys typed while the program was busy with the daemon
+/// were typed at a screen that is gone.
+fn flush_input() {
+    // SAFETY: `tcflush` takes a descriptor and a queue selector and touches nothing of ours.
+    unsafe {
+        libc::tcflush(0, libc::TCIFLUSH);
+    }
+}
+
 /// Runs the TUI against the daemon at `socket` until the person quits.
 ///
 /// # Errors
@@ -289,24 +315,32 @@ pub fn run(socket: &Path) -> Result<(), RunError> {
         draw(&mut app);
         let wait = if app.live() { TICK.saturating_sub(last.elapsed()) } else { TICK };
         let Some(bytes) = read_input(wait) else { return Ok(()) };
-        for key in parse_keys(&bytes) {
-            match app.key(key) {
-                Effect::None => {}
-                Effect::Quit => return Ok(()),
-                Effect::Refresh => {
-                    fetch(&mut app, socket);
-                    last = Instant::now();
-                }
-                Effect::Send(act) => {
-                    draw(&mut app);
-                    let answer = send(socket, &act);
-                    app.answered(answer_lines(&act, answer));
-                }
+        let (effect, dropped) = apply_keys(&mut app, parse_keys(&bytes));
+        let mut busy = false;
+        match effect {
+            Effect::None => {}
+            Effect::Quit => return Ok(()),
+            Effect::Refresh => {
+                fetch(&mut app, socket);
+                last = Instant::now();
+                busy = true;
+            }
+            Effect::Send(act) => {
+                draw(&mut app);
+                let answer = send(socket, &act);
+                app.answered(answer_lines(&act, answer));
+                busy = true;
             }
         }
         if app.live() && last.elapsed() >= TICK {
             fetch(&mut app, socket);
             last = Instant::now();
+            busy = true;
+        }
+        if dropped || busy {
+            // The screen the rest of the keys are for is drawn first, and only what is typed after it is read.
+            draw(&mut app);
+            flush_input();
         }
     }
 }

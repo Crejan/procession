@@ -145,7 +145,7 @@ pub(crate) async fn serve(state: Arc<AppState>, route: Route, req: Request) -> R
     match route {
         Route::Tuning(tid) => tuning(engine, uid, tid, req).await,
         Route::IrqAffinity(irq) => irq_affinity(engine, uid, irq, req).await,
-        Route::Revert(id) => revert(engine, uid, &id),
+        Route::Revert(id) => revert(engine, uid, id).await,
         Route::List => unreachable!("served above"),
     }
 }
@@ -170,7 +170,16 @@ fn shown(a: &Act) -> serde_json::Value {
     shown
 }
 
-fn revert(engine: Arc<Engine<person::System>>, uid: u32, id: &str) -> Response {
+/// The revert reads the account database and the knobs: on the blocking pool, as every other act is, so that a slow
+/// directory parks no more than the threads made for it and not the listeners.
+async fn revert(engine: Arc<Engine<person::System>>, uid: u32, id: String) -> Response {
+    tokio::task::spawn_blocking(move || revert_blocking(&engine, uid, &id)).await.unwrap_or_else(|_| {
+        let reply = crate::act::failed();
+        json(reply.status, reply.body)
+    })
+}
+
+fn revert_blocking(engine: &Engine<person::System>, uid: u32, id: &str) -> Response {
     let hex = id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-');
     if id.len() < MIN_ID_CHARS || id.len() > 36 || !hex {
         return bad("the id is the start of a call: eight or more characters of 0-9, a-f and -");

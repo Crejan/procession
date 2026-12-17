@@ -23,9 +23,13 @@ fn rows(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
-/// A time in seconds since the epoch as `YYYY-MM-DDTHH:MM:SSZ`; `-` where there is none.
+/// The first second that has no four-digit year (`10000-01-01T00:00:00Z`): the formatter panics from there on, and a
+/// time of a helper is not trusted to stay below it.
+const YEAR_10000: u64 = 253_402_300_800;
+
+/// A time in seconds since the epoch as `YYYY-MM-DDTHH:MM:SSZ`; `-` where there is none, or none that can be shown.
 fn when(v: &Value) -> String {
-    v.as_u64().map_or_else(
+    v.as_u64().filter(|&s| s < YEAR_10000).map_or_else(
         || "-".into(),
         |s| humantime::format_rfc3339_seconds(UNIX_EPOCH + std::time::Duration::from_secs(s)).to_string(),
     )

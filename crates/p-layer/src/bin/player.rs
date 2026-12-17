@@ -464,7 +464,7 @@ fn serve(path: Option<PathBuf>) -> Result<(), String> {
     })
 }
 
-/// How long the daemon may take for one view.
+/// How long the daemon may take for one view. An act waits `units::ACT_TIMEOUT`.
 const VIEW_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a view command did not print its view: exit 3, or 4.
@@ -484,7 +484,7 @@ fn view(args: ViewArgs, path: &str, query: &str, text: fn(&serde_json::Value) ->
 /// A change: `POST path` with `body` on the view socket, with a descriptor on its first message.
 fn change(args: ViewArgs, path: &str, body: &str, text: fn(&serde_json::Value) -> String) -> Result<(), Failure> {
     let cfg = load(args.config).map_err(Failure::Failed)?;
-    let reply = client::post_change(&cfg.socket, path, body, VIEW_TIMEOUT);
+    let reply = client::post_change(&cfg.socket, path, body, p_layer::units::ACT_TIMEOUT);
     shown_reply(&cfg, args.format, path, reply, text)
 }
 
@@ -657,7 +657,7 @@ fn unit_debug(args: UnitVerb, preset: Option<String>) -> Result<(), Failure> {
     let ws = workspace_of(&cfg, &unit, args.ws.as_deref())?;
     let path = format!("/api/units/{ws}/{unit}/debug");
     let Some(preset) = preset else {
-        let reply = client::delete_change(&cfg.socket, &path, VIEW_TIMEOUT);
+        let reply = client::delete_change(&cfg.socket, &path, p_layer::units::ACT_TIMEOUT);
         return shown_reply(&cfg, args.view.format, &path, reply, table::unit_debug);
     };
     change(args.view, &path, &serde_json::json!({ "preset": preset }).to_string(), table::unit_debug)

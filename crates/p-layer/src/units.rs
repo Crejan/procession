@@ -45,9 +45,8 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::Request as HttpRequest;
 use axum::http::{Method, StatusCode, header};
@@ -74,6 +73,15 @@ const JOB_WAIT: Duration = Duration::from_secs(30);
 
 /// How long the daemon lets a helper run before it kills it.
 const HELPER_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// How long a caller waits for the daemon's answer to a unit act or a unit's tuning: the helper's bound and a margin for
+/// the daemon's own work before and after it. The one relation between the bounds and the callers: a job is given up
+/// at [`JOB_WAIT`] (and answered `job_pending`), a helper that does not end is killed at `HELPER_TIMEOUT`, and the
+/// answer of the daemon, whichever of them it is, comes before `ACT_TIMEOUT`. The CLI, the TUI and the service wait
+/// this long for an act of a unit (the service: or the call's deadline, if that is sooner); a view, and in the service a thread's act,
+/// keep their ten seconds. The callers were raised, the bounds not lowered: a job that systemd needs 30 s for is not
+/// failed by a shorter wait, only left unanswered, and the person is told what it is waiting for meanwhile.
+pub const ACT_TIMEOUT: Duration = Duration::from_secs(50);
 
 /// The most bytes of a helper's answer.
 const MAX_ANSWER_BYTES: u64 = 1 << 20;
@@ -876,6 +884,59 @@ pub(crate) fn route(path: &str) -> Option<Route> {
     }
 }
 
+/// What a helper wrote on standard output (at most [`MAX_ANSWER_BYTES`] and one more byte, which makes it too long) and
+/// the first bytes of its standard error, and how it ended; `None` when it has not ended within [`HELPER_TIMEOUT`].
+/// The pipes are read here with a deadline and closed on return, so that no thread waits for a child of the helper
+/// that holds them, and the answer is the helper's own: its exit, not the end of the pipes, ends the wait.
+fn collect(child: &mut std::process::Child) -> Option<(Vec<u8>, Vec<u8>, std::process::ExitStatus)> {
+    use std::os::fd::AsRawFd;
+    let deadline = Instant::now() + HELPER_TIMEOUT;
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let (mut answer, mut why) = (Vec::new(), Vec::new());
+    // One read of what is there, appended up to `cap` bytes; the rest is read and thrown away so that the helper does
+    // not block on a full pipe. False at the end of the pipe or on an error.
+    fn take<R: Read>(pipe: &mut R, into: &mut Vec<u8>, cap: usize) -> bool {
+        let mut buf = [0u8; 8192];
+        match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => false,
+            Ok(n) => {
+                let room = cap.saturating_sub(into.len()).min(n);
+                into.extend_from_slice(&buf[..room]);
+                true
+            }
+        }
+    }
+    let answer_cap = usize::try_from(MAX_ANSWER_BYTES + 1).unwrap_or(usize::MAX);
+    let mut exited = None;
+    loop {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        let wait = if exited.is_some() { Duration::ZERO } else { left.min(Duration::from_millis(50)) };
+        let mut fds = [
+            libc::pollfd { fd: out.as_ref().map_or(-1, |p| p.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: err.as_ref().map_or(-1, |p| p.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+        ];
+        let millis = libc::c_int::try_from(wait.as_millis()).unwrap_or(50);
+        // SAFETY: two valid `pollfd`s, counted as two; a descriptor of -1 is ignored by `poll`.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) };
+        let ready = ready > 0;
+        if ready && fds[0].revents != 0 && out.as_mut().is_some_and(|p| !take(p, &mut answer, answer_cap)) {
+            out = None;
+        }
+        if ready && fds[1].revents != 0 && err.as_mut().is_some_and(|p| !take(p, &mut why, 512)) {
+            err = None;
+        }
+        if exited.is_some() && !ready {
+            // Gone, and nothing more is waiting in the pipes (a child of it may still hold them open).
+            let status = exited?;
+            return Some((answer, why, status));
+        }
+        if exited.is_none() {
+            exited = child.try_wait().ok().flatten();
+        }
+    }
+}
+
 /// The supplementary groups of `login` (and `gid`), for the child to take on.
 fn group_list(login: &str, gid: u32) -> Result<Vec<libc::gid_t>, Problem> {
     let name = workspaces::c_string(login).ok_or_else(|| Problem::new("account", "the login is not a name"))?;
@@ -912,7 +973,9 @@ fn spawn(helper: &Path, home: &Home, request: &Request) -> Result<Answer, String
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .stdio_only();
+        .stdio_only()
+        // Its own group, so that the timeout can end everything the helper started.
+        .process_group(0);
     if (p_ermit::peer::own_uid(), p_ermit::peer::own_gid()) != (home.uid, home.gid) {
         let groups = group_list(&home.login, home.gid).map_err(|p| p.message)?;
         let (uid, gid) = (home.uid, home.gid);
@@ -938,34 +1001,19 @@ fn spawn(helper: &Path, home: &Home, request: &Request) -> Result<Answer, String
         // A helper that never reads is ended by the timeout below.
         let _ = stdin.write_all(&body);
     }
-    let (send, receive) = mpsc::channel();
-    let mut out = child.stdout.take();
-    let mut err = child.stderr.take();
-    std::thread::spawn(move || {
-        let mut answer = Vec::new();
-        if let Some(out) = out.as_mut() {
-            let _ = out.take(MAX_ANSWER_BYTES + 1).read_to_end(&mut answer);
-        }
-        let mut why = Vec::new();
-        if let Some(err) = err.as_mut() {
-            let _ = err.take(512).read_to_end(&mut why);
-        }
-        let status = child.wait();
-        let _ = send.send((answer, why, status));
-    });
-    let Ok((answer, why, status)) = receive.recv_timeout(HELPER_TIMEOUT) else {
-        // SAFETY: `kill` on the pid of this process's own child, which the waiting thread has not reaped.
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    let Some((answer, why, status)) = collect(&mut child) else {
+        // The helper's whole group, not only the helper: a child of it that holds the pipes is ended too.
+        // SAFETY: `kill` with a negative pid names the process group the helper leads (`process_group(0)` above); a
+        // group keeps its id while any member lives, so the number is not another group's while there is one to end.
+        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        let _ = child.kill();
+        let _ = child.wait();
         return Err(format!("the helper took more than {} s and was ended", HELPER_TIMEOUT.as_secs()));
     };
-    let ended_well = status.as_ref().is_ok_and(std::process::ExitStatus::success);
+    let ended_well = status.success();
     if !ended_well || answer.len() as u64 > MAX_ANSWER_BYTES {
         let why = String::from_utf8_lossy(&why);
-        return Err(format!(
-            "the helper failed ({}): {}",
-            status.map_or_else(|e| e.to_string(), |s| s.to_string()),
-            why.trim()
-        ));
+        return Err(format!("the helper failed ({}): {}", status, why.trim()));
     }
     serde_json::from_slice(&answer).map_err(|_| "the helper's answer is not one".to_owned())
 }
@@ -1146,7 +1194,7 @@ pub(crate) async fn made_with_body(
             let Ok(ask) = serde_json::from_slice::<LingerBody>(body) else {
                 return bad("the body is not a lingering: enable only");
             };
-            linger(&engine, uid, &login, ask.enable).await
+            linger(engine, uid, &login, ask.enable).await
         }
         _ => unreachable!("routes without a body are served by serve"),
     }
@@ -1545,35 +1593,54 @@ fn tuned(
 
 // Lingering.
 
-/// `POST /api/users/<login>/linger`: an administrator's act, made by logind.
-async fn linger(engine: &Engine<person::System>, uid: u32, target: &str, enable: bool) -> Response {
-    let line = |who: &str, to: &str, result: &str| {
-        eprintln!(
-            "player: linger login={} uid={uid} target={} target_uid={to} enable={} result={result}",
-            engine::field(who),
-            engine::field(target),
-            u8::from(enable)
-        );
-    };
-    let login = match engine.login_of(uid) {
-        Ok(login) => login,
-        Err(r) => return refused(r),
-    };
+fn linger_line(uid: u32, who: &str, target: &str, to: &str, enable: bool, result: &str) {
+    eprintln!(
+        "player: linger login={} uid={uid} target={} target_uid={to} enable={} result={result}",
+        engine::field(who),
+        engine::field(target),
+        u8::from(enable)
+    );
+}
+
+/// Who asks and whom it is for: the asker's login and the target's uid, or the answer that refuses. Account lookups,
+/// which a slow directory makes slow: run in `spawn_blocking`.
+fn linger_parties(
+    engine: &Engine<person::System>,
+    uid: u32,
+    target: &str,
+    enable: bool,
+) -> Result<(String, u32), Response> {
+    let line = |who: &str, to: &str, result: &str| linger_line(uid, who, target, to, enable, result);
+    let login = engine.login_of(uid).map_err(refused)?;
     match engine.is_admin(uid) {
         Ok(true) => {}
         Ok(false) => {
             line(&login, "-", "refused:not_admin");
-            return refused(Refusal::NotAdmin);
+            return Err(refused(Refusal::NotAdmin));
         }
-        Err(r) => return refused(r),
+        Err(r) => return Err(refused(r)),
     }
-    let target_uid = match p_ermit::peer::account_id(target) {
-        Ok(Some(id)) => id,
+    match p_ermit::peer::account_id(target) {
+        Ok(Some(id)) => Ok((login, id)),
         Ok(None) => {
             line(&login, "-", "refused:person_unknown");
-            return refused(Refusal::PersonUnknown);
+            Err(refused(Refusal::PersonUnknown))
         }
-        Err(_) => return refused(Refusal::AccountDatabaseUnavailable),
+        Err(_) => Err(refused(Refusal::AccountDatabaseUnavailable)),
+    }
+}
+
+/// `POST /api/users/<login>/linger`: an administrator's act, made by logind.
+async fn linger(engine: Arc<Engine<person::System>>, uid: u32, target: &str, enable: bool) -> Response {
+    let owned = target.to_owned();
+    let parties = tokio::task::spawn_blocking(move || linger_parties(&engine, uid, &owned, enable)).await;
+    let (login, target_uid) = match parties {
+        Ok(Ok(parties)) => parties,
+        Ok(Err(response)) => return response,
+        Err(_) => {
+            let reply = crate::act::failed();
+            return json(reply.status, reply.body);
+        }
     };
     let asked = tokio::time::timeout(JOB_WAIT, async {
         let connection = Connection::system().await?;
@@ -1582,7 +1649,8 @@ async fn linger(engine: &Engine<person::System>, uid: u32, target: &str, enable:
     .await;
     let (response, result) = match asked {
         Ok(Ok(())) => {
-            let on = lingering(target);
+            let owned = target.to_owned();
+            let on = tokio::task::spawn_blocking(move || lingering(&owned)).await.unwrap_or(false);
             let body = json!({ "schema_version": SCHEMA_VERSION, "result": "done", "login": target, "uid": target_uid,
                                "lingering": on });
             (json(StatusCode::OK, body.to_string()), "done".to_owned())
@@ -1599,6 +1667,23 @@ async fn linger(engine: &Engine<person::System>, uid: u32, target: &str, enable:
         }
         Err(_) => problem("logind", "logind did not answer in time"),
     };
-    line(&login, &target_uid.to_string(), &result);
+    linger_line(uid, &login, target, &target_uid.to_string(), enable, &result);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The answer of the daemon to a unit act, `job_pending` included, comes before its caller gives up: a job is given
+    /// up at `JOB_WAIT`, a helper that does not end at `HELPER_TIMEOUT`, and the caller waits longer than both.
+    #[test]
+    fn a_unit_acts_answer_reaches_its_caller() {
+        assert!(JOB_WAIT < HELPER_TIMEOUT, "the helper is given time to report a job that is given up");
+        assert!(
+            HELPER_TIMEOUT + Duration::from_secs(5) <= ACT_TIMEOUT,
+            "the caller outlasts the helper and the daemon's work"
+        );
+        assert!(ACT_TIMEOUT > JOB_WAIT, "the logind wait of linger is answered too");
+    }
 }

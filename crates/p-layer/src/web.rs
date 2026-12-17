@@ -219,6 +219,9 @@ impl Session {
             "affinity" | "nice" | "policy" => {
                 let to = if form.tool == "policy" {
                     match (&form.policy, &form.priority) {
+                        // `other` has no priority and the service takes it only as `other 0`; the form prefills the
+                        // priority the thread has now, which is what a thread leaving realtime still shows.
+                        (Some(policy), _) if policy == "other" => "other 0".to_owned(),
                         (Some(policy), Some(priority)) => format!("{policy} {priority}"),
                         _ => return Err("the policy and its priority are both needed"),
                     }
@@ -499,6 +502,9 @@ fn stdout_gone() -> bool {
 /// What cannot be done, in words.
 pub fn run(options: &Options) -> Result<(), String> {
     use p_act::pact::rt::Clock as _;
+    // Before the bundle is read, as `pact` does: the delegated key and the session's secret are in this process's
+    // memory from here on, and a process of the same uid must not read them from `/proc/PID/mem` or a core file.
+    p_act::pact::rt::harden().iter().for_each(|w| log(w));
     let now = SystemClock.now();
     let bundle = Bundle::read(guard::bundle_input()?, now).map_err(|e| e.to_string())?;
     let host = chosen(&bundle.config.services, options.host.as_deref())?;

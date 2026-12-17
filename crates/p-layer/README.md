@@ -23,9 +23,12 @@ The read-only daemon of phase 1, and changes to a person's own thread
   control list that the mode does not show (macOS, NFSv4) is not seen. A
   missing directory is made 0755, so use a directory of its own, such as
   `/run/p-layer`, not `/tmp` itself.
-  At most 256 connections at once, and at most 8 of one uid (root's too),
+  At most 256 connections at once, and of one uid (root's too) at most 8 that
+  passed a descriptor with their first message (the CLI and the TUI) and at
+  most 8 that did not (pages and sessions, which a forwarded `player web`
+  holds),
   a WebSocket session counted until it ends; a connection over a cap is
-  dropped unanswered. The 8 is not measured yet.
+  dropped unanswered. The 8s are not measured yet.
 - The change socket, only with both `change_socket_account` and
   `change_socket_group` set: `change.sock` in the socket's directory
   (`/run/p-layer/change.sock`). The account and the group are looked up by
@@ -176,7 +179,10 @@ The read-only daemon of phase 1, and changes to a person's own thread
     per act goes to stderr:
     `player: linger login=<l> uid=<u> target=<t> target_uid=<n> enable=<0|1> result=<r>`.
   - At most two helpers of one uid run at once (`busy`), and a helper that
-    takes more than 45 s is killed. Not measured yet.
+    takes more than 45 s is killed with its group. The CLI, the TUI and the
+    service wait 50 s for the answer to an act of a unit or a unit's tuning
+    (a view, 10 s), so that `job_pending` after 30 s reaches the caller. Not
+    measured yet.
 
   Exit 0, 3 when the daemon cannot be reached (the message names the
   socket) or fails, 4 when it refuses the request (the message is its
