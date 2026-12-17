@@ -114,7 +114,8 @@ exits, fails, on SIGINT, SIGTERM and SIGHUP, and at the wall-clock cap
 `apply` skips a change whose `from` is not the live value (it moved since the
 report) and a change that would leave a thread in what p-usher counts as a
 violation (a FIFO or RR thread whose affinity meets housekeeping, judged after
-the change: a SCHED_OTHER thread may be moved onto housekeeping); it warns when a change of an IRQ's affinity will be undone at
+the change: a SCHED_OTHER thread may be moved onto housekeeping; with an empty
+allowed set the rule is off); it warns when a change of an IRQ's affinity will be undone at
 boot (`irqaffinity=` on the command line, an `[irq] expected` entry). Its
 ledger has the tool name `apply`: it is kept until `revert` or
 `probe restore <id>`, and neither `stale-probe` nor the next probe touches it;

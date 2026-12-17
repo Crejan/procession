@@ -441,7 +441,10 @@ can judge how much the measurement disturbed what it measured.
   counts as a violation (a FIFO or RR thread whose affinity meets housekeeping,
   the online CPUs minus the allowed set), judged on the thread's state after
   the change; every FIFO or RR thread counts as a candidate, p-usher's
-  exemptions are not read. IRQ changes are outside the rule. It warns when a change will be undone at boot by static IRQ pinning.
+  exemptions are not read. IRQ changes are outside the rule. With an empty
+  allowed set p-usher has no target and evaluates no thread, so the rule is off
+  and skips nothing; the report's `source` record says so (`housekeeping_rule`
+  false). It warns when a change will be undone at boot by static IRQ pinning.
 
 **Built.** `apply` reads the report as a settings file (a regular file owned
 by root or the running user, not writable by group or others; JSON without a
@@ -450,7 +453,8 @@ when its result would be a violation by that rule: a `SetAffinity` of a FIFO or
 RR thread onto housekeeping, or a `SetPolicy` to FIFO or RR of a thread whose
 affinity meets housekeeping (the allowed set is p-usher's status file, else
 `/etc/p-usher.toml`). A `SetAffinity` of a SCHED_OTHER thread onto housekeeping
-is allowed. A dry run judges each change on the live state, not on the state
+is allowed. With an empty allowed set (no isolated CPU, no configuration) the
+rule is off: no change is skipped for it. A dry run judges each change on the live state, not on the state
 the earlier changes of the same run would leave. The warning at boot is given for a
 `SetIrqAffinity` while the command line holds `irqaffinity=` other than the
 new mask, or an `[irq] expected` entry matching the IRQ's name says another.

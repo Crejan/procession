@@ -74,6 +74,9 @@ enum Record<'a> {
         subcommand: &'a str,
         dry_run: bool,
         allowed_cpus: &'a CpuSet,
+        /// False when the allowed set is empty: p-usher evaluates no thread then, so the
+        /// housekeeping rule skips nothing.
+        housekeeping_rule: bool,
     },
     Change {
         finding: &'a str,
@@ -194,6 +197,7 @@ pub fn run(env: &Env, args: &Args, hands: Option<&mut Hands<'_>>) -> Result<Repo
         subcommand: &input.subcommand,
         dry_run: args.dry_run,
         allowed_cpus: &allowed.cpus,
+        housekeeping_rule: !allowed.cpus.is_empty(),
     });
     match hands {
         Some(h) => write(env, args, &chosen, &allowed.cpus, h, &mut report)?,
@@ -230,8 +234,13 @@ fn write(
         Some(l) => Some(Ledger::create(&dir.join(&id), l, &id, KEPT_TOOL, hands.knobs).map_err(refuse)?),
         None => None,
     };
-    // p-usher's housekeeping set H: the online CPUs minus the allowed set.
-    let h = cpus::online(&env.root).map_err(Error::Roc)?.difference(allowed);
+    // p-usher's housekeeping set H: the online CPUs minus the allowed set. With an empty allowed
+    // set p-usher has no target and evaluates no thread, so H is empty and the rule skips nothing.
+    let h = if allowed.is_empty() {
+        CpuSet::default()
+    } else {
+        cpus::online(&env.root).map_err(Error::Roc)?.difference(allowed)
+    };
     let mut skipped = Vec::new();
     for f in chosen {
         for change in &f.changes {

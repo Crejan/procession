@@ -139,7 +139,7 @@ fn the_ledger_is_on_disk_before_a_knob_changes() {
 
 #[test]
 fn apply_skips_what_moved_or_would_leave_the_allowed_set_and_a_dry_run_writes_nothing() {
-    let (_host, ledger, report, env) = setup();
+    let (host, ledger, report, env) = setup();
     let mut k = knobs();
     k.tasks.get_mut(&100).unwrap().affinity = set("1-3"); // moved since the report
     let mut rt = FakeTask::new(8, set("2-3"));
@@ -177,6 +177,29 @@ fn apply_skips_what_moved_or_would_leave_the_allowed_set_and_a_dry_run_writes_no
     assert_eq!(k.tasks[&103].policy, (Policy::Other, 0), "no thread becomes RT on housekeeping");
     assert_eq!(k.irqs[&125].affinity, set("0-1"));
     assert_eq!(done.exit_code(), 1, "a skipped change is a warning");
+
+    // An empty allowed set (no isolated CPU, no configuration): p-usher evaluates no thread, so the
+    // rule is off and an RT thread's affinity and a policy change to FIFO are applied.
+    fs::write(host.path("sys/devices/system/cpu/isolated"), "\n").unwrap();
+    fs::remove_dir_all(&env.config.probe.ledger_dir).unwrap(); // the fixed clock gives the same ledger id
+    let mut k = knobs();
+    let mut rt = FakeTask::new(8, set("2-3"));
+    rt.policy = (Policy::Fifo, 50);
+    k.tasks.insert(101, rt);
+    k.tasks.insert(103, FakeTask::new(10, set("0-1")));
+    write_report(
+        &report,
+        &[
+            ("rt-affinity", vec![Change::SetAffinity { tid: 101, from: set("2-3"), to: set("0-1") }]),
+            ("rt-policy", vec![Change::SetPolicy { tid: 103, from: (Policy::Other, 0), to: (Policy::Fifo, 50) }]),
+        ],
+    );
+    let none = apply::run(&env, &args(&report, false), Some(&mut hands(&mut k))).unwrap();
+    assert_eq!(outcomes(&none), ["applied", "applied"]);
+    assert_eq!(k.tasks[&101].affinity, set("0-1"));
+    assert_eq!(k.tasks[&103].policy, (Policy::Fifo, 50));
+    let source = none.values.iter().find(|v| v["type"] == "source").expect("source record");
+    assert_eq!(source["housekeeping_rule"], false, "{source}");
     drop(ledger);
 }
 
