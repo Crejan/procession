@@ -336,6 +336,17 @@ The broker never makes or changes a certificate. `page status` shows how many
 are carried, how many were not, and each enabled person who has no valid
 certificate for a purpose (exit code 6).
 
+**The revocation list.** The configuration has an optional member `tls_crl`, a path to a file with the site CA's revocation list
+(`doc/approval-formats.md`, section 15). The broker reads it at start and again by the sweep, at most once a minute, when it is
+another file than it read (modification time, length or inode), as it does the certificates; it follows the settings rule (owned by
+root or the broker's user, no write bit for group or others). It judges **only the form** (one PEM block `X509 CRL`, at most 16 KiB
+of DER, version 2, a `CRLNumber`) and never verifies the signature or says that a host is revoked: pledge does that under the TLS
+root. What it holds it sends to every pledge it vouches for in the message `tls-crl` (`doc/approval-connections.md`, section 5),
+after the standing and the entries at every sign-in and once to each when the list it holds is another one. A file that is missing
+or fails the form is not taken: the list held stays, nothing is sent, and one line goes to standard error. Nothing stops because the
+list is old, missing or wrong. `page status` shows `tls crl: number N, next update T` (read from the file, not verified), or
+`tls crl: none held`; it is no condition and changes no exit code, so that the site's monitoring can alert on a list near its time.
+
 The socket is `admin.sock` in the state directory. **Who may use it** is one
 rule, read from the kernel with `p_ermit::peer` (re-exported by `p_act::peer`):
 without `administrators_group`, root and the broker's own user; with it, root

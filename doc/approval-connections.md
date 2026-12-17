@@ -737,6 +737,23 @@ certifies because the broker kept it. The broker verified it against its site
 file; for pledge an entry is good only once pledge has verified it against the
 site's SSH CA, which the broker does not have.
 
+**The site CA's revocation list** (`approval-formats.md`, section 15), when the broker's setting `tls_crl` names a file that holds
+one. A message of its own, not a member of the standing and not a `carried`: the list is signed in X.509, not in an SSH signature,
+and the broker's signature adds no trust to it.
+
+```json
+{"schema_version":1,"type":"tls-crl","crl":"-----BEGIN X509 CRL-----\nMIIB...\n-----END X509 CRL-----\n"}
+```
+
+`crl` is one string with line feeds, the PEM block as the file has it (at most 16 KiB of DER). The broker sends it to every pledge
+it vouches for, after the standing and every service's entry, at every sign-in and whenever it can vouch again, and once to each
+when its file changed (it reads the file again at most once a minute, when it is another file than it read). It judges only the
+form (section 15, points 1 to 4), and sends no list that failed it: a file that fails the form is not taken, the list it held
+stays, and one line goes to its standard error. pledge verifies the list itself under the TLS root and **keeps the one of the
+highest `CRLNumber`**: a list of another key, a list that is not well formed, and a list of an equal or lower number are not kept,
+the held one stays, and the record says why (`tls-crl-refused`, `tls-crl-ignored`). The message says nothing of whether a
+certificate is revoked; it carries a document. An older pledge answers it with `error` `unknown-type`.
+
 ### What goes from pledge to the broker
 
 pledge's `answer` (3.3) for each request, and `cancel` (3.4) for one it no

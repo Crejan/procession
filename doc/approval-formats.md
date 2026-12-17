@@ -7,7 +7,7 @@ The four things that are signed in the approval system
 the request, the approval, the clearance. Beside them, the forms a person's
 onboarding and the broker's list of services are made of: the site bundle,
 the one-time code and its tag, the enrolment request, the service entry,
-the VPN certificate (sections 10 to 14). Who sends what to whom over which connection is not
+the VPN certificate, the TLS revocation list (sections 10 to 15). Who sends what to whom over which connection is not
 here; that is the next document.
 
 ## 1. Principles
@@ -1030,3 +1030,44 @@ of an identity the certificate no longer has goes with it. The VPN key with a
 key holder, what ends a VPN key, and the renewal with the profile written again
 and `pledge vpn profile` are built too (`crates/p-ledge/SPEC.md`, sections 2 and
 7); the document is written by the site project.
+
+## 15. The TLS revocation list
+
+The site CA that issues the hosts' TLS certificates signs one certificate revocation list (an X.509 CRL, RFC 5280) of the
+certificates it has revoked while the host stays in the site. It is the one document of this page that is not ours: its form
+is the CA's, and what is fixed here is what the programs of the approval system take of it. The record is
+[a-hosts-revoked-tls-certificates-reach-pact-in-the-agents-bundle](adr/a-hosts-revoked-tls-certificates-reach-pact-in-the-agents-bundle.md).
+
+**The form**, the same in the broker's file, in the message `tls-crl` (`approval-connections.md`, section 5) and in the agent's
+bundle:
+
+1. **One PEM block** `-----BEGIN X509 CRL-----` to `-----END X509 CRL-----`, a line feed after each line, the last one optional,
+   and nothing else in the file or the string.
+2. At most **16 KiB of DER** (a site's writer drops a serial once its certificate has ended, so a list stays within it).
+3. **Version 2**, and a `CRLNumber` that is positive and fits 64 bits. The site's writer uses the signing time in seconds, so
+   that of two lists the higher number is the newer.
+4. `thisUpdate`, and `nextUpdate` if the list has one, within the years 0000 to 9999.
+
+**What a program judges.** The broker judges only 1 to 4 and hands the list on as it is, unverified. Its signature does not
+make the list good. `pledge` and `pact` also require 5 and 6, and refuse a list that fails them; the list is then not kept (pledge) or
+the bundle is refused whole (pact):
+
+5. The list's **issuer** is the subject of the certificate in `tls_root`, byte for byte.
+6. Its **signature verifies under the public key** of that certificate.
+
+**Where it goes.** The broker's setting `tls_crl`, a path to the file. The broker to pledge, in one message of its own. The
+agent's bundle, in the member `tls_crl` of the configuration line, a string, which needs `tls_root`
+(`crates/p-act/doc/pact.md`). The site's writer (fundament) writes the file by rename, readable by the broker's user, and names
+its path in the broker's `tls_crl`.
+
+**What it is used for.** A TLS client that holds the list refuses a server certificate that is on it: `pact` for the services
+it calls, `pledge` for the broker's certificate. Only the end entity is looked up, and a certificate whose issuer has no entry in
+the list is accepted (the site has one issuer). **A list past its `nextUpdate` is used all the same and is said so**: a rule that
+stopped every call of a site because the broker's copy is late would make the list's writer a single point of failure, and the
+bound on a late list is the life of a host certificate (the operator's rule of 2026-11-20, `approvals.md` "decided in
+principle"). Nothing here is fail-closed.
+
+**Older programs.** An older `pledge` answers the message with `error` `unknown-type` and closes the connection; an older `pact`
+refuses a bundle with a member it does not know. So a site sets the broker's `tls_crl` only where the pledge release it pins
+and the `pact` of its sandbox hosts read it, and learns that by a finding, as for `backup`
+([a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup](adr/a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup.md)).

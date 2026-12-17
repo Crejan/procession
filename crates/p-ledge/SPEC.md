@@ -652,6 +652,19 @@ jitter. What it does with the broker's word:
   approval keys are each checked by pledge against `site_ca` and are re-checked
   when the file is loaded; an approval then carries the certificate instead of the
   bare key. Groups are shown, decide nothing and are not trusted from disk.
+- **The site CA's revocation list** (`tls-crl`, `doc/approval-formats.md`, section 15; the record
+  `doc/adr/a-hosts-revoked-tls-certificates-reach-pact-in-the-agents-bundle.md`). pledge keeps it only if its form is right, its
+  issuer is the subject of `broker.tls_root` and its signature verifies under that certificate's key, and only if its `CRLNumber` is
+  higher than that of the list it holds (the held list counts only while it verifies under the current root). One that is not kept
+  leaves the held one and is recorded (`tls-crl-refused` with the reason, `tls-crl-ignored` for an equal or lower number); a
+  `tls-crl` from a broker is never an error of the connection. The kept list is in `broker-state.json` (`tls_crl`, one PEM
+  block), so a restart keeps it; a deleted state file widens until the next sign-in sends it again
+  ([pledge-state-files-against-a-file-alone-widens-nothing](adr/pledge-state-files-against-a-file-alone-widens-nothing.md)).
+  It is used in two places. **Every bundle** `agents start` makes has it as the member `tls_crl` (`crates/p-act/doc/pact.md`), when
+  the bundle has a `tls_root` it verifies under, also while the broker cannot be reached and with the list long past its time. And
+  every **connection to the broker** looks the broker's own certificate up on it: a list that revokes the current certificate means
+  pledge cannot connect, which is right, the site issues another. A list past its `nextUpdate` is used and said so in
+  `pledge status` (`tls revocation list: number N, made T, next update T`), and stops nothing by being old.
 - A `carried` of `service-v1@procession` is a service's entry ("The services pledge
   knows", below), if `ssh_ca` is there. Without it, and in any other namespace, it is
   ignored, and that is said once on a connection.
