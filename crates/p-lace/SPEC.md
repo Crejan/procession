@@ -875,6 +875,10 @@ added to a reservation (`reservation_logins`, a shared desktop account).
 `exempt_groups` are the resource's and the server's `admin_groups` plus
 the capability's own `exempt_groups`.
 
+The `notice` capability's settings: `mode`, `warn` (the default) or
+`enforce`; `exempt_groups`, a list of group names. Any other key is
+refused at create and at import.
+
 **Server down or unreachable:** the file stays as it was and `fetched_at`
 ages. After `stale_after` (default 15 minutes) the notice reads "state of
 the reservation unknown since ...", and `enforce` falls back to `warn`: a
