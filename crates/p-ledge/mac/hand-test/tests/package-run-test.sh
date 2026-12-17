@@ -199,9 +199,10 @@ shift 2
 rm -f "$F/forgot" "$F/acted"
 n=\${app##*/}
 "\$app/Contents/MacOS/\${n%.app}-app" "\$@" < /dev/null > /dev/null 2>&1 &
-# Not before the app has done its part: what the person sees and says of it comes after it.
+# Not before the app has done its part: what the person sees and says of it comes after it. An app that pledge drops
+# never does its part, and its case says so with app-dropped: there is nothing to wait for.
 . "\$STANDIN_HELPERS"
-hang_wait '[ -e "$F/acted" ]' 
+hang_wait '[ -e "$F/acted" ] || [ -e "$F/app-dropped" ]'
 S
 # The installer puts the package's files there and loads its four services; preserve serve makes its socket.
 stub installer <<S

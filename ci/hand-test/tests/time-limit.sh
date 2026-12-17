@@ -33,6 +33,17 @@ await() {
   done
 }
 
+# quick_pauses DIR [LINE]: a `sleep` in DIR that takes a tenth of the time it is asked for, after LINE (a line of sh, for a
+# pause it leaves out altogether). A hand script pauses so that a person sees what it did (`sleep 10`, `sleep 1` between
+# two looks); against stand-ins that answer at once nothing depends on the length of such a pause, so the test moves the
+# clock the script's pauses go by, and DIR, on the PATH the script is given, holds it. The script's waits for an event
+# count their pauses, so their ceilings shrink with them (to 12 s for the hang guard of 120). Programs a test starts by
+# their own path, not by the PATH, keep the system's sleep.
+quick_pauses() {
+  printf '%s\n' '#!/bin/sh' "${2-:}" 'exec /bin/sleep "$(awk -v s="$1" '"'"'BEGIN { printf "%.2f", s / 10 }'"'"')"' > "$1/sleep" &&
+    chmod +x "$1/sleep"
+}
+
 # time_limit SECONDS COMMAND...: runs COMMAND in a process group of its own. After SECONDS the group gets TERM, and KILL
 # 5 seconds later; then the status is 124. Otherwise it is COMMAND's own, 128 and the signal's number where a signal ended
 # it. INT, TERM and HUP are passed on to the group. COMMAND cannot read from the terminal.

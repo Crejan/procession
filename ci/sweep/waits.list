@@ -196,3 +196,4 @@ crates/p-reserve-core/examples/mac-probe.rs	*	hand	*	a probe a person runs on a 
 #     the serve socket's 30 s for a line and 10 s for a write, 60 s for the owner and for the ledger's lock.
 # CPU time a program under test may take before the kernel ends it (ulimit -t), a stop for a loop and no wait:
 #   ci/package/tests/run-tests.sh, 10 s; crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh, 120 s.
+ci/hand-test/tests/time-limit.sh	quick_pauses	sleep	printf '%s\n' '#!/bin/sh' "${2-:}" 'exec /bin/sleep "$(awk -v s="$1" '"'"'BEGIN { printf "%.2f", s / 10 }'"'"')"' > "$1/sleep" &&	the test's own clock: a script's pause, which a person watches, goes by a tenth of its time; the stand-ins answer at once and nothing is judged by how long it took (the waits of the script for an event keep their count of pauses)

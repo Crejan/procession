@@ -133,7 +133,8 @@
 #                        for a file nothing names); flow-ci-session also where a hand script of any of them changed.
 #                        The full set runs every flow test.
 #                        They run side by side, three at a time, the three longest first, each under a TMPDIR of its
-#                        own with a short name, which control-run's socket needs; their lines come once all have ended.
+#                        own with a short name, which control-run's socket needs; their lines come once all have ended,
+#                        each with its own time.
 #                        A test that runs beside others matches processes and files by its own directory only, never by
 #                        a name another test or session could carry.
 #
@@ -177,6 +178,11 @@
 # SFTP tests that cannot start an `sshd` say SKIPPED and pass. p-ledge's login test, in the step test, needs the same
 # `sshd`, `ssh`, `ssh-keygen`, a local TCP port and $USER: on Linux it fails without an `sshd`; on a Mac it is not run and says SKIPPED (an `sshd` there would run as the person).
 #
+# The workspace round, the p-reserve engine tests and every `cargo test` of --since run on Linux through ci/sweep/par-test.py:
+# cargo builds the test binaries once, with the arguments it is given (so the features are unified as before), and the
+# binaries then run half as many at a time as there are cpus, each started as cargo starts it (its package's directory,
+# CARGO_MANIFEST_DIR, CARGO_BIN_EXE_*); the doc tests follow. A test binary must not rely on running alone: one that does
+# is red here and is repaired as that. On a Mac cargo runs them, one after the other, as before.
 # The tests run once, under umask 022. ci/linux runs them under 022 (with --full also 002 and 077), and runs the p-act guard
 # (serde_json's preserve_order for the whole build, with pact-tls and toml), which no build here can share.
 cd "$(dirname "$0")/../.." || exit 2
@@ -318,6 +324,16 @@ strict="PLAYER_TESTS_STRICT=1 PLACE_TESTS_STRICT=1 PRESERVE_TESTS_STRICT=1"
 [ "$(uname -s)" != Linux ] || strict="$strict P_ERMIT_REQUIRE_PYTHON=1 PORTER_TESTS_STRICT=1 PRESERVE_REQUIRE_SSHD=1 PLEDGE_REQUIRE_SSHD=1"
 umask 022
 
+# What runs `cargo test`: on Linux ci/sweep/par-test.py, which builds once as cargo does and runs the test binaries side by
+# side, half as many at a time as there are cpus (the time of a binary is mostly waiting); on a Mac cargo itself, one
+# binary after the other, as the person's run of the steps has always had it.
+cargo_test="cargo test"
+if [ "$(uname -s)" = Linux ]; then
+  test_jobs=$(( $(nproc 2> /dev/null || echo 4) / 2 ))
+  [ "$test_jobs" -ge 2 ] || test_jobs=2
+  cargo_test="python3 ci/sweep/par-test.py $test_jobs"
+fi
+
 # p-layer's service and its tests are behind a feature that only adds code: it joins the workspace test round.
 round_features=p-layer/service-tests
 # p-reserve's engine-rustic turns tests off (tests/noengine.rs), so its engine tests are a step of their own; they need
@@ -325,7 +341,7 @@ round_features=p-layer/service-tests
 reserve_skip=
 [ "$(uname -s)" = Darwin ] && reserve_skip="--skip names_that_are_not_utf8"
 reserve_engine() {
-  env $strict cargo test -p p-reserve-core -p p-reserve --offline --no-fail-fast \
+  env $strict $cargo_test -p p-reserve-core -p p-reserve --offline --no-fail-fast \
     --features p-reserve-core/testing,p-reserve/engine-tests -- $reserve_skip $show_output
 }
 reserve_step() {
@@ -469,7 +485,7 @@ step_round() {
     run holder-fakes 'error:' make -C crates/p-ledge/mac fake dialog-scripted
     swift_required=PLEDGE_REQUIRE_SWIFT_HOLDER=1
   fi
-  run test "$tests" env $strict $swift_required cargo test --workspace --offline --locked --no-fail-fast \
+  run test "$tests" env $strict $swift_required $cargo_test --workspace --offline --locked --no-fail-fast \
     --features "$round_features" -- --show-output
 }
 
@@ -480,8 +496,9 @@ flow_name() {
   echo "flow-$owner-${n%-test.sh}"
 }
 
-# flow_tests TEST...: one step for each flow test named, flow_jobs of them at a time. Their time is mostly waiting, so the
-# number is not the number of CPUs; ci/hand-test/README.md has the times it was chosen by.
+# flow_tests TEST...: one step for each flow test named, flow_jobs of them at a time. A flow test runs a script against
+# stand-ins and spends its time in pauses and in waiting for a stand-in, so the number is not the number of CPUs;
+# ci/hand-test/README.md has their times.
 flow_jobs=3
 flow_tests() {
   [ $# -gt 0 ] || return 0
@@ -506,12 +523,15 @@ flow_tests() {
   done | xargs -n 3 -P "$flow_jobs" sh -c '
     mkdir "$1/$3" || exit
     trap "" INT HUP QUIT TERM PIPE
+    started=$(date +%s)
     TMPDIR=$1/$3 sh "$5" > "$2/$4.log" 2>&1 < /dev/null
-    echo "$?" > "$2/$4.rc"' sh "$short" "$out"
+    echo "$? $(( $(date +%s) - started ))" > "$2/$4.rc"' sh "$short" "$out"
   for t in "$@"; do
     name=$(flow_name "$t")
-    rc=$(cat "$out/$name.rc" 2> /dev/null)
+    rc= secs=
+    { read -r rc secs < "$out/$name.rc"; } 2> /dev/null
     echo "$name exit ${rc:-2}"
+    [ -z "$secs" ] || echo "  $name took $secs s, load $(cut -d' ' -f1 /proc/loadavg 2> /dev/null || uptime | sed 's/.*averages*: //; s/[, ].*//')"
     if [ "$rc" != 0 ]; then
       failed=1
       echo "  log: $out/$name.log"
@@ -564,7 +584,7 @@ elif [ -z "$since" ]; then
   shell_settings_check
   run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"
   clock_check
-  run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features "$round_features"
+  run test "$tests" env $strict $cargo_test --workspace --offline --no-fail-fast --features "$round_features"
   reserve_step
   apps_checks
   run clippy "$lints" cargo clippy --workspace --offline --all-targets --features "$round_features" -- -D warnings
@@ -680,13 +700,13 @@ else
     fi
     if [ -n "$tested" ]; then
       if [ -n "$whole" ]; then
-        run test "$tests" env $strict cargo test --workspace --offline --no-fail-fast --features "$round_features"
+        run test "$tests" env $strict $cargo_test --workspace --offline --no-fail-fast --features "$round_features"
       else
         pt=
         for c in $tested; do pt="$pt -p $c"; done
         feats=$(crate_features $tested)
         [ -z "$feats" ] || { echo "features of the crates tested: $feats"; feats="--features $feats"; }
-        run test "$tests" env $strict cargo test $pt --offline --no-fail-fast $feats
+        run test "$tests" env $strict $cargo_test $pt --offline --no-fail-fast $feats
       fi
       case " $tested " in *" p-reserve-core "*|*" p-reserve "*) reserve_step ;; esac
     fi

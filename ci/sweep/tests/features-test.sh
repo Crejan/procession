@@ -37,6 +37,7 @@ echo 'exit 0' > "$d/repo/ci/package/package.sh"
 cp "$sweep" "$d/repo/ci/sweep/sweep.sh" || exit 2
 cp "${sweep%/*}/tmpdir-check.sh" "$d/repo/ci/sweep/tmpdir-check.sh" || exit 2
 cp "${sweep%/*}/dependents.py" "$d/repo/ci/sweep/dependents.py" || exit 2
+cp "${sweep%/*}/par-test.py" "$d/repo/ci/sweep/par-test.py" || exit 2
 # The landing check also holds how tests wait: its script, with a list that names nothing.
 cp "${sweep%/*}/waits.py" "$d/repo/ci/sweep/waits.py" && : > "$d/repo/ci/sweep/waits.list" || exit 2
 # And what a script sets before a function call: its script.

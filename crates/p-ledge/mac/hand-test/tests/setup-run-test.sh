@@ -29,7 +29,6 @@ bad() { printf 'FAILED: %s\n' "$1"; FAILS=$((FAILS + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 REAL_PGREP=$(command -v pgrep) || exit 2
-REAL_SLEEP=$(command -v sleep) || exit 2
 
 # A checkout the scripts can look at, on a commit with a release tag.
 REPO=$T/repo/crates/p-ledge
@@ -211,11 +210,7 @@ if [ "\$*" = "-fl pledge-key-holder" ]; then echo "1 pledge-key-holder asking"; 
 exec $REAL_PGREP "\$@"
 STUB
 # The waits of a VPN connection are not waited for.
-cat > "$T/stubs/sleep" <<STUB
-#!/bin/sh
-[ "\$1" = 20 ] && exit 0
-exec $REAL_SLEEP "\$@"
-STUB
+quick_pauses "$T/stubs" '[ "$1" = 20 ] && exit 0' || exit 2
 printf '#!/bin/sh\necho 0\n' > "$T/stubs/sw_vers"
 cat > "$T/stubs/security" <<'STUB'
 #!/bin/sh

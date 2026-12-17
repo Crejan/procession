@@ -30,6 +30,7 @@ SYS=$T/sys
 F=$T/fake
 TREE=$T/repo/crates/p-ledge
 mkdir -p "$TREE/mac/hand-test" "$TREE/doc" "$T/home/Downloads" "$T/stubs" "$F" "$SYS/usr/local/bin" "$SYS/usr/local/libexec/pledge" "$T/tmp"
+quick_pauses "$T/stubs" || exit 2
 moved() {
   sed -e "s#/usr/local#$SYS/usr/local#g" -e "s#^PATH=/usr/bin:#PATH=$T/stubs:/usr/bin:#" -e "s#^TTY=/dev/tty\$#TTY=$T/answers#" "$1" > "$2"
 }

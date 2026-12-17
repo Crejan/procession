@@ -191,7 +191,7 @@ stand-ins and needs nobody. A time limit in one is `time_limit` of
   which also checks the options and record lines of the real scripts, where a
   hand script in any of those directories changed. A change to `window-run.sh`
   runs `window-run-test.sh` (4 s) and not `setup-run-test.sh` and `run-test.sh`
-  (about 135 s each); a change to `found.sh`, which the scripts source, runs
+  (about 20 s each); a change to `found.sh`, which the scripts source, runs
   eight of them. The selection reads file names only: a file that a script reads
   by a name it builds at run time is not seen, and the full sweep runs every
   test.
@@ -213,26 +213,20 @@ is red where it signals what it starts
 (`a_flow_test_gives_the_same_result_with_signals_ignored_at_its_start`, held by
 `ci/sweep/tests/flow-signals-test.sh`, step `sweep-tests`).
 
-The selected tests run side by side, three at a time, so that the landing check
-of a hand script change fits one foreground run of 10 minutes. Measured on
-2026-12-07 on the Linux guest (12 CPUs, shared by every build there), with a
-built tree and a `--since` change that selects every flow test:
+The selected tests run side by side, three at a time, the three longest first. Since 2026-12-17 the whole set takes
+123 s at a load of about 15 on the Linux guest (24 CPUs, shared by every build there), 254 to 258 s before at a load of
+28 to 32. Each test's own time is in the sweep's output (`flow-<name> took N s`); with the load on 2026-12-17, in
+seconds: `app-run` 54, `package-run` 52, `pty-check` 45, `bound-run` 45, `first-backup-run` 37, `helper-run` 26, `run`
+26, `setup-run` 18, `control-run` 13, `session` 12, `identity-run` 6, `window-run` 4, `sftp-run` 2,
+`preserve-look-run` 1. Nothing was measured on a Mac.
 
-| `--since` sweep | whole run | of it the flow tests |
-|---|---|---|
-| one test after another | 738 s | 676 s |
-| three side by side | 305 s | 231 s |
-
-One after another, in seconds: `session` 188, `setup-run` 153, `run` 86,
-`bound-run` 66, `pty-check` 60, `window-run` 33, `package-run` 29,
-`first-backup-run` 25, `helper-run` 18, `control-run` 12, `identity-run` 6. The
-three longest start first. The tests mostly wait (about 23 s of CPU time in
-about 630 s of running them one after another), so the number of CPUs does not
-set how many run at once. `session` alone takes 188 s, so a fourth slot could
-save at most 43 s of the 231 s. Nothing was measured on a Mac. Since then
-`package-run` has the part `app` and takes 60 s alone; the table is from before.
-So has `session`: on 2026-12-07 it took 221 s alone without its cases of the full
-sweep and 250 s with them (the same guest, load about 2.5).
+Two causes made `run`, `setup-run` and `package-run` take 137, 142 and 176 s, and both are gone. The hand scripts pause so
+that a person sees what they did (`sleep 10`, and `sleep 1` between two looks; 127 s of them in `run` and in
+`setup-run` each), and nothing a stand-in answers depends on the length of such a pause: the two tests put a `sleep` on
+the PATH of the script that takes a tenth of the time (`quick_pauses` of `ci/hand-test/tests/time-limit.sh`). The
+script's waits for an event count their pauses, so their ceilings shrink with them (the hang guard of 120 s is 12 s
+there). `package-run`'s stand-in for `open` waited the whole hang guard for an app that pledge had dropped, which does
+not act: the case that drops it says so (`app-dropped`) and the stand-in does not wait for it.
 
 No test is kept in a serial group. A flow test runs beside others, of this run
 and of other checkouts: it matches processes and files by its own directory
