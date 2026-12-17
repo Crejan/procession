@@ -1244,6 +1244,13 @@ from a closed list (`held`, `full`, `not-allowed`, `retired`,
 reservation), `unknown-person` (a sharee or new holder never seen),
 `invalid`, `adapter-refused`, `adapter-failed`).
 
+Every request other than `GET` carries `Content-Type: application/json`
+(a body of `{}` will do), else 415: a page on another site can make a
+browser send a cross-site `POST` with a simple content type and the
+proxy's cookie, while a cross-site request with `application/json` needs
+a preflight, which place never answers
+([`changes-need-a-json-content-type`](adr/changes-need-a-json-content-type.md)).
+
 Built on `axum` and `tokio`; SSE with `axum::response::sse`.
 
 ### 11.2 Web UI
