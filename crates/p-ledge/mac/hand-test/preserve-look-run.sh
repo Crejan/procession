@@ -8,7 +8,7 @@
 # The operator's, on a Mac, in a terminal of the logged-in session (not over ssh), from the root of the checkout:
 #   sh crates/p-ledge/mac/hand-test/preserve-look-run.sh
 #   sh crates/p-ledge/mac/hand-test/preserve-look-run.sh --undo
-# It needs swift with SwiftPM and a macOS SDK that has SwiftUI (mac/apps/README.md); no identity, no network, no value.
+# It needs swift with SwiftPM and a macOS SDK that has SwiftUI, and iconutil for the app's icon (mac/apps/README.md); no identity, no network, no value.
 # Its app is the bundle that mac/apps/bundle.sh makes, unsigned, started by its program as app-run.sh starts pledge's.
 # preserve serve lets in every program of the user (p_ermit::peer, Policy::OwnUser), so the unsigned app is connected as the
 # installed one is. pledge lets in only the signed app, so the Setup pane says in its first step that pledge did not answer
@@ -58,7 +58,7 @@ mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
 
 if [ "$MODE" = run ]; then
   [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-ledge/mac/hand-test/preserve-look-run.sh --undo"
-  for tool in git swift pgrep awk grep sed tr sleep date mktemp cp perl sample log; do
+  for tool in git swift iconutil pgrep awk grep sed tr sleep date mktemp cp perl sample log; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed (mac/apps/README.md says what the Mac needs)"
   done
   ( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal to answer at: run it in Terminal"
