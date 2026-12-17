@@ -1015,6 +1015,13 @@ Updates, reboots and driver repairs ask: is this resource reserved?
   answers, for resources without `notice` and for a controller that asks
   for many (`place busy --label class=rt`).
 
+| Verb | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| `place busy` | free | refused or failed: the server said no | usage | reserved; for several resources, any of them | unknown: the server cannot be reached |
+| `place host busy` | free, or unknown with `--fail-open` | - | usage | reserved | unknown: no copy, a stale one, or a file or settings it cannot use |
+| `place host gate` | the login may go on, also for a fault of the check (8.2) | the login is refused, the holder printed | - | - | - |
+| `place host notice` | always | - | - | - | - |
+
 For a DCV workstation a lifecycle action asks both: the seat probe of the
 seat protocol (is a desktop in use; it keeps asking the host, never
 place, seat protocol trap 11) and `place host busy` (is it reserved).
