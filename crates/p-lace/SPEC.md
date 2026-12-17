@@ -168,8 +168,10 @@ target's mismatch with the register begins and ends (7.3).
 
 A link's `url` is a `minijinja` template over `id`, `kind`, `name`,
 `labels`, `attributes`; values are inserted percent-encoded, so a label
-cannot break out of its query parameter. The result must be an `http` or `https` URL, else the
-link is dropped and the import reports it. Example:
+cannot break out of its query parameter. A template that does not parse
+refuses the import. The result must be an `http` or `https` URL; a link
+that does not render, or renders to another URL, is not shown, and every
+import lists it in its plan (the definition keeps it as given). Example:
 `https://grafana.example.org/d/node?var-instance={{ id }}.example.org`.
 Server-wide templates per kind (`[links.<kind>]` in the configuration)
 apply to every resource of that kind.
