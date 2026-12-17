@@ -712,7 +712,7 @@ mod tests {
 
     #[test]
     fn an_interface_change_is_on_disk_before_the_write_and_a_replaced_interface_is_gone() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmpdir();
         let dir = tmp.path().join("a");
         let lock = Lock::take(tmp.path()).unwrap();
         let mut k = FakeKnobs::default();

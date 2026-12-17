@@ -38,7 +38,7 @@ fn setup() -> (Host, tempfile::TempDir, Env) {
     fs::create_dir_all(lan1.join("statistics")).unwrap();
     fs::write(lan1.join("address"), "aa:bb:cc:00:11:23\n").unwrap();
     fs::write(lan1.join("ifindex"), "4\n").unwrap();
-    let ledger = tempfile::tempdir().unwrap();
+    let ledger = common::ledger_dir();
     let mut env = host.env(|_| {});
     env.config.probe.ledger_dir = ledger.path().to_path_buf();
     let cfg = &mut env.config.probe.nic_sweep;
