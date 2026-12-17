@@ -881,8 +881,10 @@ refused at create and at import.
 
 **Server down or unreachable:** the file stays as it was and `fetched_at`
 ages. After `stale_after` (default 15 minutes) the notice reads "state of
-the reservation unknown since ...", and `enforce` falls back to `warn`: a
-server outage must not lock people out of hosts. A host whose file was
+the reservation unknown since ..." where the copy then named a holder and
+the login is not one it allows; a stale copy of a free resource prints
+nothing. With a stale copy `enforce` falls back to `warn`: a server outage
+must not lock people out of hosts. A host whose file was
 never written behaves as free. A file whose `fetched_at` is more than
 `stale_after` ahead of the host's clock (the clock was stepped back) is
 stale in the same way, for the gate, the notice and `busy` alike. The
