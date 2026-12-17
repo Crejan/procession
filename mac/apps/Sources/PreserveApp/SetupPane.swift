@@ -101,7 +101,13 @@ struct SetupPane: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onAppear { setup.run() }
+        .onAppear {
+            if WindowVariant.current == .quiet {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { setup.run() }
+            } else {
+                setup.run()
+            }
+        }
     }
 
     @ViewBuilder

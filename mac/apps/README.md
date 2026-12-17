@@ -217,3 +217,14 @@ pledge's strings and a file's own bytes are shown in the escaped form of
 **Not shown on a Mac.** The SwiftUI targets have never been compiled, and nothing
 of this has run on a Mac: not the apps, not their bundles, signatures or places in
 the package, not the hand checks.
+
+preserve's window has one more hand script while its blank window on a Mac is not
+explained: `crates/p-ledge/mac/hand-test/preserve-look-run.sh`, from the root of the
+checkout. It builds preserve's app from the checkout once, with the build flag
+`PRESERVE_WINDOW_VARIANTS`, and opens it four times against the launch agent's
+`preserve serve`: the window as it ships and three variants that
+[`WindowVariant.swift`](Sources/PreserveApp/WindowVariant.swift) switches by the
+environment variable `PRESERVE_APP_VARIANT` (the selection as the window's own state,
+the connection's answers one second late, a quiet window). It asks once for each
+whether the five panes are drawn and ends with a `RESULT` line. The release build has
+no such flag: it reads no variable, and every variant is the window as it ships.
