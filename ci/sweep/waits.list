@@ -132,7 +132,6 @@ crates/p-ermit/src/pty.rs	the_timeout_is_inside_and_what_was_shown_stays	duratio
 crates/p-ledge/mac/hand-test/tests/app-run-test.sh	-	sleep	[ "${left:-0}" -gt 0 ] || exec /bin/sleep "$@"	the stand-in for sleep, the test's clock: a pause it does not count is passed on as it is
 crates/p-ledge/mac/hand-test/tests/bound-run-test.sh	-	sleep	[ "${left:-0}" -gt 0 ] || exec /bin/sleep "$@"	the stand-in for sleep, the test's clock: a pause it does not count is passed on as it is
 crates/p-ledge/mac/hand-test/tests/window-run-test.sh	-	sleep	[ "$1" = 1 ] || exec /bin/sleep "$@"	the stand-in for sleep, the test's clock: a pause it does not count is passed on as it is
-mac/apps/Sources/FrontChecks/WindowChecks.swift	windowChecks	duration	let session = PreserveSession(socketPath: path, retry: 0.1, answerWithin: 0.5) { seen.put($0) }	the session's own limit, set short so that the check ends: a peer that never answers ends at any limit, on any machine
 crates/p-ledge/mac/hand-test/tests/preserve-look-run-test.sh	-	sleep	sleep 600' "$SOCKET" &	how often a stand-in looks or stays; no verdict depends on it
 crates/p-ledge/mac/hand-test/tests/preserve-look-run-test.sh	-	sleep	exec /bin/sleep 600	how often a stand-in looks or stays; no verdict depends on it
 crates/p-ledge/mac/hand-test/tests/preserve-look-run-test.sh	-	sleep	exec /bin/sleep 0.2	the stand-in for sleep, the test's clock: every pause of the script is shortened; no verdict depends on its length
