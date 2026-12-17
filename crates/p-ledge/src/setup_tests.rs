@@ -1609,6 +1609,10 @@ impl Host for FakeMac {
         self.log.lock().expect("log").push(format!("open {}", profile.display()));
         if self.fail_open { Err("no such application".into()) } else { Ok(()) }
     }
+
+    fn macos_major(&self) -> Option<u32> {
+        self.mac.then_some(26)
+    }
 }
 
 /// A pledge set up from a bundle with a VPN, on a machine that is no Mac: its key made, its bundle kept.
@@ -1634,6 +1638,28 @@ mod vpn_take_tests;
 
 const ADMINS: &str = "kim@admins.vpn.harbor.example";
 const USERS: &str = "kim@users.vpn.harbor.example";
+
+#[test]
+fn a_bundle_without_vpn_key_exchange_reads_classical_and_an_unknown_value_refuses_the_bundle() {
+    use crate::vpn::KeyExchange;
+    let pki = Pki::new();
+    let read = |member: Option<Value>| {
+        let mut doc = doc();
+        doc["vpn"] = vpn();
+        doc["vpn"]["client_ca"] = pki.root.clone().into();
+        match member {
+            Some(value) => doc["vpn"]["key_exchange"] = value,
+            None => assert!(doc["vpn"].get("key_exchange").is_none(), "the example has no key_exchange"),
+        }
+        SiteBundle::open(&seal(&doc), &code()).map(|bundle| bundle.content().vpn.as_ref().map(|vpn| vpn.key_exchange))
+    };
+    assert_eq!(read(None).expect("a bundle of today"), Some(KeyExchange::Classical));
+    assert_eq!(read(Some("classical".into())).expect("classical"), Some(KeyExchange::Classical));
+    assert_eq!(read(Some("hybrid".into())).expect("hybrid"), Some(KeyExchange::Hybrid));
+    for unknown in [json!("Hybrid"), json!("hybrid-required"), json!(""), json!(1), json!(null), json!(true)] {
+        assert!(read(Some(unknown.clone())).is_err(), "{unknown} is read");
+    }
+}
 
 #[test]
 fn a_vpn_certificate_that_passes_the_checks_is_kept_recorded_and_answered_without_profiles() {
@@ -1929,8 +1955,15 @@ fn on_a_mac_the_certificate_gets_one_profile_with_a_payload_per_identity_and_is_
             ]
         );
         assert_eq!(ike.get("ExtendedAuthEnabled"), &Plist::Integer(0));
-        // The gateway's proposals are macOS's own, and no root is made trusted for everything.
-        assert!(!ike.has("IKESecurityAssociationParameters") && !ike.has("ChildSecurityAssociationParameters"));
+        // A bundle that says nothing of the key exchange is classical: X25519 and AES-256-GCM, no post-quantum key.
+        for name in ["IKESecurityAssociationParameters", "ChildSecurityAssociationParameters"] {
+            let parameters = ike.get(name);
+            assert_eq!(parameters.get("DiffieHellmanGroup"), &Plist::Integer(31));
+            assert_eq!(parameters.get("EncryptionAlgorithm").text(), "AES-256-GCM");
+            assert!(!parameters.has("PostQuantumKeyExchangeMethods"));
+        }
+        assert!(!ike.has("AllowPostQuantumKeyExchangeFallback"));
+        // No root is made trusted for everything.
         assert!(!ike.has("ServerCertificateCommonName"));
         uuids.push(service.get("PayloadUUID").text().to_owned());
     }

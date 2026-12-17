@@ -483,6 +483,7 @@ checks the tag first and reads the document only then. The document:
 | `vpn.client_ca` | string | the root of the VPN's own CA, under which persons' VPN certificates are issued: exactly one PEM certificate, with basic constraints that say it is a CA's. Not `tls_root` |
 | `vpn.domain` | string | the DNS name under which the site names its segments' identities, `vpn.<base domain>`: a segment's identity is `<person>@<segment>.<vpn.domain>` (section 14) |
 | `vpn.signer` | string | where pledge renews the VPN certificate (section 14): the online signer's address, `https://<DNS name>` or `https://<DNS name>:<port>`, no path, no credentials |
+| `vpn.key_exchange` | string, optional | the key exchange the site's responder takes for a profile pledge writes on a Mac: `"classical"` (X25519) or `"hybrid"` (X25519 and ML-KEM-768 added, which a Mac takes from macOS 26). Left out, it means `classical`: a bundle of before this member is read as it was. Any other value, `null` included, makes the bundle refused (see below) |
 | `backup` | object, optional | where this person's Mac backs up. It holds no key of the person and no password |
 | `backup.host` | string | the provider's DNS name |
 | `backup.port` | number | the SSH port, 1 to 65535 |
@@ -540,6 +541,22 @@ checks the tag first and reads the document only then. The document:
   `person enrol` refuses a request without `backup_key` where the bundle had
   `backup` (ADR
   `a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup`).
+- **`vpn.key_exchange`** (the record `vpn-key-exchange-hybrid-post-quantum` of p-ledge, proposed; the mayor's
+  decision of 2026-12-17, which the operator can object to): the site project writes `hybrid` only where its
+  responder lists the hybrid proposal, so that the profile never names a key exchange the responder does not
+  take. pledge writes ML-KEM-768 into the profile only where the member is `hybrid` and the Mac runs macOS 26 or
+  later, always with no fallback to the classical exchange (`AllowPostQuantumKeyExchangeFallback` 0), so that a
+  forged refusal cannot take the Mac down to X25519. The member is read at setup and kept with the rest of `vpn`;
+  a responder that gains the hybrid reaches a profile at the person's next setup from a new bundle.
+  - **An unknown value refuses the whole bundle**, as an unknown member does: a bundle is one document under one
+    tag and pledge reads all of it or none, and a value read as `classical` would be a silent downgrade. The site
+    project writes the member only as `hybrid`, and leaves it out for `classical`, so that a site whose pinned
+    release does not read it keeps a bundle that release reads: **a pledge that does not know the member refuses
+    the bundle that has it**, as for `backup`; a site that says `hybrid` pins a release that reads it (the site
+    project's finding names the first, as for `backup`). `"classical"` is read all the same.
+  - Where the site requires the hybrid, its responder refuses the classical exchange and the bundle still says
+    `hybrid`: a Mac before macOS 26 gets the classical profile, does not connect, and pledge tells the person why.
+    The bundle has no value for "required": the site's own word is the responder's.
 - **Why `vpn.domain` is in the bundle** (2026-12-06): pledge makes a profile
   per segment from the names in the certificate (section 14), and has to tell
   a segment's identity from the person's mail, which stands beside it. The

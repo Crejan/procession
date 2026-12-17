@@ -7,6 +7,7 @@ use p_act::sign::PublicKey;
 use p_act::url_rule::is_dns_name;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1, EcdsaKeyPair, UnparsedPublicKey};
+use serde::{Deserialize, Serialize};
 
 use crate::strict::{FormatError, Members, wrong};
 use crate::x509::{
@@ -18,6 +19,28 @@ use crate::x509::{
 pub const MAX_REQUEST_BYTES: usize = 1024;
 
 const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+
+/// The key exchange the site's responder takes for a profile pledge writes (`vpn.key_exchange`,
+/// `doc/approval-formats.md`, section 10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyExchange {
+    /// X25519 alone. What a bundle without the member says, and what a bundle of before the member means.
+    #[default]
+    Classical,
+    /// X25519 with ML-KEM-768 added, on a Mac that takes it.
+    Hybrid,
+}
+
+impl KeyExchange {
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "classical" => Some(Self::Classical),
+            "hybrid" => Some(Self::Hybrid),
+            _ => None,
+        }
+    }
+}
 
 /// What a bundle says of the site's VPN. It holds no key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +55,8 @@ pub struct Vpn {
     pub domain: String,
     /// Where pledge renews the VPN certificate: `https://<DNS name>` or `https://<DNS name>:<port>`.
     pub signer: String,
+    /// The key exchange the site's responder takes: `classical` where the bundle says nothing.
+    pub key_exchange: KeyExchange,
 }
 
 impl Vpn {
@@ -47,6 +72,11 @@ impl Vpn {
         let client_ca = m.pem("client_ca")?;
         let domain = m.name("domain", "a DNS name", is_dns_name)?;
         let signer = m.name("signer", "https://<DNS name> or https://<DNS name>:<port>", is_signer)?;
+        let key_exchange = if m.has("key_exchange") {
+            m.parsed("key_exchange", "\"classical\" or \"hybrid\"", KeyExchange::parse)?
+        } else {
+            KeyExchange::Classical
+        };
         m.finish()?;
         let one = || wrong("client_ca", "one PEM certificate");
         let der = pem_certificate(&client_ca).ok_or_else(one)?;
@@ -60,7 +90,7 @@ impl Vpn {
         if ca.key_info == root.key_info || same(approvals_ca) || same(ssh_ca) {
             return Err(wrong("client_ca", "another key than the TLS root's, the approvals CA's and the SSH CA's"));
         }
-        Ok(Self { server, remote_id, client_ca, domain, signer })
+        Ok(Self { server, remote_id, client_ca, domain, signer, key_exchange })
     }
 }
 

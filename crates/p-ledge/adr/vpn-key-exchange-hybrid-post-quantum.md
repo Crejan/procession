@@ -293,6 +293,15 @@ change of segments, setup again). This replaces the point "No proposals" of
 1 to 3 land before 5 reaches a person: a profile that names group 31 needs
 a responder that lists it.
 
+### Decided by the mayor, 2026-12-17
+
+As working out the operator's direction of 2026-12-09, and so that the operator can object: **Q1 A**
+(hybrid preferred, classical X25519 accepted, a site may state `required`), **Q2 A** (no strongSwan
+build of our own; a responder that cannot take ML-KEM stays on X25519), **Q3 A** (`vpn.key_exchange` in
+the bundle, fallback 0, no silent downgrade). The record stays proposed. The field's form is in
+`doc/approval-formats.md`, section 10: `"classical"` or `"hybrid"`, left out meaning `classical`, any other
+value refusing the whole bundle.
+
 ## Consequences
 
 The responders admit only suites fundament writes down. A Mac with a

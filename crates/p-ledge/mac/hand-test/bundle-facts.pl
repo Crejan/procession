@@ -50,6 +50,7 @@ fact('approvals_ca', of_key($doc->{approvals_ca}));
 fact('ssh_ca', of_key($doc->{ssh_ca}));
 if (my $vpn = $doc->{vpn}) {
   fact('vpn_domain', $vpn->{domain});
+  fact('vpn_key_exchange', $vpn->{key_exchange} // 'classical');
   fact('vpn_client_ca', of_certificate($vpn->{client_ca}));
 }
 if (my $backup = $doc->{backup}) {

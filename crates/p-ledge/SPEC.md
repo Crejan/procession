@@ -1181,7 +1181,8 @@ certificate need `client_ca` and `domain`. A setup again from a bundle that says
 the same writes nothing new; one whose `vpn.client_ca` is another certificate
 than the kept one, compared as the certificate it is, is refused
 (`other-anchor`) and nothing is written; one that says another `server`,
-`remote_id`, `domain` or `signer` replaces the file. A bundle without `vpn`
+`remote_id`, `domain`, `signer` or `key_exchange` (left out in a bundle, `classical`, and so in a
+file of before the member) replaces the file. A bundle without `vpn`
 compares nothing and leaves the file as it is, and a first setup compares
 nothing. Both files of `vpn/`
 are exactly 0600 in a directory of mode 0700, written atomically and synced; a
@@ -1414,6 +1415,14 @@ write (`src/vpn_profile.rs`, `src/pkcs12.rs`; ADR `vpn-profiles-on-a-mac`,
 "The profile (P4)"): an unsigned property list with the profile, the identity as
 a PKCS#12 payload and one IKEv2 payload per identity of the certificate, in its
 order, whose `LocalIdentifier` is the identity, with new UUIDs at each write.
+Each payload names its key exchange (record `vpn-key-exchange-hybrid-post-quantum`, proposed): in the IKE SA's
+and the child SAs' parameters `AES-256-GCM`, `SHA2-256`, group 31 (X25519) and a lifetime of 1440 minutes, no
+other proposal. Only where the bundle's `vpn.key_exchange` is `hybrid` and the Mac's macOS is 26 or later
+(`sw_vers -productVersion`) the IKE SA's parameters also hold `PostQuantumKeyExchangeMethods` `[36]` (ML-KEM-768)
+and the payload `AllowPostQuantumKeyExchangeFallback` `0`; the child SAs name none, for the IKE SA's covers them.
+Where the bundle says `hybrid` and the Mac is older or its version cannot be read, the profile is the classical
+one and the words of `vpn take` say why. A profile written before this change stays as it is until the next
+certificate pledge takes writes another.
 The PKCS#12 holds the VPN key (read from `vpn/key.pk8`, with its mode checked as
 every read of it) and the person's certificate, with the intermediate beside
 them; both bags are `pbeWithSHAAnd3-KeyTripleDES-CBC`, the MAC SHA-1, 2048

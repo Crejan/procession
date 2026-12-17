@@ -65,6 +65,7 @@ tls_root CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC
 approvals_ca SHA256:9yZrV32hcySsDjcxxPflrjN+dSVFdX4OJY4BRi1xCXM
 ssh_ca SHA256:y1054pQV/92oJHyxC0+CV/lY6ubjfeAiSN0ItuUgNtQ
 vpn_domain vpn.lab.example
+vpn_key_exchange classical
 vpn_client_ca E6:F1:E1:24:04:73:0C:29:D2:00:54:28:21:6E:40:9A:9D:44:13:F3:75:04:03:47:B4:08:3B:65:AB:A3:53:78
 backup_login mac-noa on backup.lab.example
 backup_host_key SHA256:MSSpFYSXmXl/cyNplk8OGojGIpTO4M3K4Fqaih4OjDg

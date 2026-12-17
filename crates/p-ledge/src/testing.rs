@@ -254,6 +254,10 @@ mod rig {
         fn open(&self, _: &std::path::Path) -> Result<(), String> {
             Err("a test's machine is no Mac".into())
         }
+
+        fn macos_major(&self) -> Option<u32> {
+            None
+        }
     }
 
     pub struct Rig {

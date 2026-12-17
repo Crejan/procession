@@ -17,7 +17,7 @@ use p_ermit::spawn::StdioOnly as _;
 use ring::rand::{SecureRandom as _, SystemRandom};
 
 use crate::error::{Error, Result};
-use crate::vpn::Vpn;
+use crate::vpn::{KeyExchange, Vpn};
 use crate::vpn_certificate::Identity;
 
 /// The password of the PKCS#12 is this many characters of `[A-Za-z0-9]`.
@@ -27,6 +27,13 @@ const ALPHABET: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 const TRUST_WAIT: Duration = Duration::from_secs(300);
 const VERIFY_WAIT: Duration = Duration::from_secs(30);
 const OPEN_WAIT: Duration = Duration::from_secs(30);
+const VERSION_WAIT: Duration = Duration::from_secs(10);
+/// The first macOS that takes a post-quantum key exchange in an IKEv2 payload (`PostQuantumKeyExchangeMethods`).
+const FIRST_POST_QUANTUM_MACOS: u32 = 26;
+/// IANA's IKEv2 transform number of ML-KEM-768 (Transform Type 4).
+const ML_KEM_768: i64 = 36;
+/// IANA's IKEv2 transform number of Curve25519, the classical group of every profile.
+const CURVE25519: i64 = 31;
 /// The IPsec policy as `security` names it. It compares the name byte for byte: another spelling is not the policy,
 /// and `add-trusted-cert` answers it with its usage text.
 const IPSEC_POLICY: &str = "IPSec";
@@ -55,6 +62,8 @@ pub trait Host: Send + Sync {
     ///
     /// Why it was not done.
     fn open(&self, profile: &Path) -> std::result::Result<(), String>;
+    /// The major version of macOS this runs on; `None` where it is no Mac or the version cannot be read.
+    fn macos_major(&self) -> Option<u32>;
 }
 
 /// The machine pledge runs on.
@@ -100,10 +109,25 @@ impl Host for System {
         let out = run("/usr/bin/open", &[profile.as_os_str()], OPEN_WAIT)?;
         if out.success { Ok(()) } else { Err(out.said) }
     }
+
+    fn macos_major(&self) -> Option<u32> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let out = run("/usr/bin/sw_vers", &[OsStr::new("-productVersion")], VERSION_WAIT).ok()?;
+        out.success.then(|| major_of(&out.printed)).flatten()
+    }
+}
+
+/// The major version in what `sw_vers -productVersion` prints: `26.0.1` is 26.
+fn major_of(printed: &str) -> Option<u32> {
+    printed.trim().split('.').next()?.parse().ok()
 }
 
 struct Ran {
     success: bool,
+    /// What it wrote on standard output, the first line or so.
+    printed: String,
     /// What it wrote on standard error, a few lines.
     said: String,
 }
@@ -114,7 +138,7 @@ fn run(program: &str, args: &[&OsStr], wait: Duration) -> std::result::Result<Ra
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdio_only()
         .spawn()
@@ -132,12 +156,21 @@ fn run(program: &str, args: &[&OsStr], wait: Duration) -> std::result::Result<Ra
             Err(e) => return Err(format!("{program} cannot be waited for: {e}")),
         }
     };
+    let mut printed = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        drop(std::io::Read::read_to_end(&mut std::io::Read::take(stdout, 200), &mut printed));
+    }
+    let printed = String::from_utf8_lossy(&printed).trim().to_owned();
     let mut said = Vec::new();
     if let Some(stderr) = child.stderr.take() {
         drop(std::io::Read::read_to_end(&mut std::io::Read::take(stderr, 2000), &mut said));
     }
     let said = String::from_utf8_lossy(&said).trim().to_owned();
-    Ok(Ran { success: status.success(), said: if said.is_empty() { format!("{program} {status}") } else { said } })
+    Ok(Ran {
+        success: status.success(),
+        printed,
+        said: if said.is_empty() { format!("{program} {status}") } else { said },
+    })
 }
 
 /// A random password for the PKCS#12: [`PASSWORD_CHARS`] characters of `[A-Za-z0-9]`, from the system's random source.
@@ -240,6 +273,44 @@ impl Plist {
     }
 }
 
+/// The key exchange a profile asks for (`adr/vpn-key-exchange-hybrid-post-quantum.md`, "The profile on a Mac").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Exchange {
+    /// X25519, because the site's responder takes no hybrid.
+    Classical,
+    /// X25519 and ML-KEM-768, with no fallback to the classical exchange.
+    Hybrid,
+    /// X25519 although the site's responder takes the hybrid: this Mac is before macOS 26, or its version cannot be
+    /// read (`None`). A hybrid profile on such a Mac would name keys it does not take.
+    MacWithout(Option<u32>),
+}
+
+impl Exchange {
+    /// What a profile for a site that says `site` asks of a Mac whose macOS is `macos`.
+    pub(crate) fn of(site: KeyExchange, macos: Option<u32>) -> Self {
+        match (site, macos) {
+            (KeyExchange::Classical, _) => Self::Classical,
+            (KeyExchange::Hybrid, Some(major)) if major >= FIRST_POST_QUANTUM_MACOS => Self::Hybrid,
+            (KeyExchange::Hybrid, other) => Self::MacWithout(other),
+        }
+    }
+
+    /// The line the person is told where the profile is classical although the site takes the hybrid.
+    pub(crate) fn note(self) -> Option<String> {
+        let Self::MacWithout(macos) = self else { return None };
+        let this = macos.map_or_else(
+            || "pledge could not read this Mac's macOS version".to_owned(),
+            |major| format!("this Mac runs macOS {major}"),
+        );
+        Some(format!(
+            "The site's VPN takes the hybrid post-quantum key exchange, which needs macOS {FIRST_POST_QUANTUM_MACOS} or \
+             later; {this}, so the profile asks for the classical exchange only. If the site requires the hybrid, the \
+             VPN does not connect until macOS is updated and `pledge vpn profile` or the next certificate writes a new \
+             profile."
+        ))
+    }
+}
+
 /// What a profile is made from.
 pub(crate) struct Input<'a> {
     pub(crate) site: &'a str,
@@ -251,6 +322,23 @@ pub(crate) struct Input<'a> {
     pub(crate) pkcs12: &'a [u8],
     /// Its password, written in the file.
     pub(crate) password: &'a str,
+    /// The key exchange the profile asks for.
+    pub(crate) exchange: Exchange,
+}
+
+/// The security association's parameters: AES-256-GCM, SHA2-256 for the PRF, X25519, a day. The IKE SA's also name
+/// ML-KEM-768 where the profile is hybrid; the child SAs' never do, because the IKE SA's hybrid covers their keys.
+fn parameters(post_quantum: bool) -> Plist {
+    let mut members = vec![
+        ("DiffieHellmanGroup", Plist::Integer(CURVE25519)),
+        ("EncryptionAlgorithm", text("AES-256-GCM")),
+        ("IntegrityAlgorithm", text("SHA2-256")),
+        ("LifeTimeInMinutes", Plist::Integer(1440)),
+    ];
+    if post_quantum {
+        members.push(("PostQuantumKeyExchangeMethods", Plist::Array(vec![Plist::Integer(ML_KEM_768)])));
+    }
+    Plist::Dict(members)
 }
 
 /// The profile's identifier, which is the site's: a new write replaces the profile of this site and no other.
@@ -265,6 +353,27 @@ pub(crate) fn p12_name(person: &str, site: &str) -> String {
     format!("{person}-{site}.p12")
 }
 
+/// The members of one payload's `IKEv2` dictionary, in the order of the keys' names.
+fn ikev2(identity: &Identity, identity_uuid: &str, vpn: &Vpn, hybrid: bool) -> Vec<(&'static str, Plist)> {
+    let mut members = vec![
+        ("AuthenticationMethod", text("Certificate")),
+        ("CertificateType", text("ECDSA256")),
+        ("ChildSecurityAssociationParameters", parameters(false)),
+        ("ExtendedAuthEnabled", Plist::Integer(0)),
+        ("IKESecurityAssociationParameters", parameters(hybrid)),
+        ("LocalIdentifier", text(identity.name.clone())),
+        ("PayloadCertificateUUID", text(identity_uuid)),
+        ("RemoteAddress", text(vpn.server.clone())),
+        ("RemoteIdentifier", text(vpn.remote_id.clone())),
+    ];
+    if hybrid {
+        // The VPN does not connect where the responder refuses the hybrid: a forged refusal cannot take the Mac down to
+        // the classical exchange. The key sorts before `AuthenticationMethod`.
+        members.insert(0, ("AllowPostQuantumKeyExchangeFallback", Plist::Integer(0)));
+    }
+    members
+}
+
 /// The `.mobileconfig` for `input`, with new UUIDs.
 ///
 /// # Errors
@@ -272,7 +381,8 @@ pub(crate) fn p12_name(person: &str, site: &str) -> String {
 /// [`Error::Refused`] if the random source gives no UUID or a name holds a control character.
 pub(crate) fn mobileconfig(input: &Input<'_>) -> Result<Vec<u8>> {
     let rng = SystemRandom::new();
-    let Input { site, person, vpn, identities, pkcs12, password } = input;
+    let Input { site, person, vpn, identities, pkcs12, password, exchange } = input;
+    let hybrid = *exchange == Exchange::Hybrid;
     let base = identifier(site);
     let identity_uuid = uuid(&rng)?;
     let mut content = vec![Plist::Dict(vec![
@@ -288,18 +398,7 @@ pub(crate) fn mobileconfig(input: &Input<'_>) -> Result<Vec<u8>> {
     for identity in *identities {
         let name = format!("{site} {}", identity.segment);
         content.push(Plist::Dict(vec![
-            (
-                "IKEv2",
-                Plist::Dict(vec![
-                    ("AuthenticationMethod", text("Certificate")),
-                    ("CertificateType", text("ECDSA256")),
-                    ("ExtendedAuthEnabled", Plist::Integer(0)),
-                    ("LocalIdentifier", text(identity.name.clone())),
-                    ("PayloadCertificateUUID", text(identity_uuid.clone())),
-                    ("RemoteAddress", text(vpn.server.clone())),
-                    ("RemoteIdentifier", text(vpn.remote_id.clone())),
-                ]),
-            ),
+            ("IKEv2", Plist::Dict(ikev2(identity, &identity_uuid, vpn, hybrid))),
             ("PayloadDisplayName", text(name.clone())),
             ("PayloadIdentifier", text(format!("{base}.segment.{}", identity.segment))),
             ("PayloadType", text("com.apple.vpn.managed")),
@@ -330,9 +429,16 @@ pub(crate) fn mobileconfig(input: &Input<'_>) -> Result<Vec<u8>> {
 }
 
 /// What the person is told after the profile is written, one line each. `trust` is why the server is not trusted for
-/// the VPN yet, if it is not; `opened` is why `open` did not list the profile, if it did not.
+/// the VPN yet, if it is not; `opened` is why `open` did not list the profile, if it did not; `exchange` is what the
+/// profile just written asks for, where it was just written.
 #[must_use]
-pub(crate) fn words(site: &str, file: &Path, trust: Option<&str>, opened: Option<&str>) -> Vec<String> {
+pub(crate) fn words(
+    site: &str,
+    file: &Path,
+    trust: Option<&str>,
+    opened: Option<&str>,
+    exchange: Option<Exchange>,
+) -> Vec<String> {
     let mut told = Vec::new();
     match opened {
         None => told.push(format!("The profile `{site} VPN` waits in System Settings.")),
@@ -348,6 +454,9 @@ pub(crate) fn words(site: &str, file: &Path, trust: Option<&str>, opened: Option
     );
     told.push("It shows as not verified: that is expected, pledge wrote it and does not sign it.".into());
     told.push(format!("It replaces the earlier `{site} VPN` profile, with the VPN services it made."));
+    if let Some(note) = exchange.and_then(Exchange::note) {
+        told.push(note);
+    }
     if let Some(why) = trust {
         told.push(format!(
             "The VPN server is not trusted yet ({why}). The VPN does not connect until macOS trusts the site's root \

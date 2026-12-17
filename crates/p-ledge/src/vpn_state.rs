@@ -28,7 +28,7 @@ use crate::error::{Error, Result};
 use crate::pkcs12;
 use crate::setup_code::wipe;
 use crate::shared::Shared;
-use crate::vpn::Vpn;
+use crate::vpn::{KeyExchange, Vpn};
 use crate::vpn_certificate::{Held, POINT_BYTES, Refused, VpnCertificate};
 use crate::vpn_key::{DIR_NAME, FILE_NAME as KEY_FILE, VpnKey, put, read};
 use crate::vpn_profile;
@@ -67,6 +67,9 @@ struct VpnMembers {
     client_ca: String,
     domain: String,
     signer: String,
+    /// Left out by a pledge that did not know it: `classical`.
+    #[serde(default)]
+    key_exchange: KeyExchange,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -127,6 +130,7 @@ pub(crate) fn keep_site(state: &Path, site: &str, person: &str, vpn: &Vpn) -> Re
             client_ca: vpn.client_ca.clone(),
             domain: vpn.domain.clone(),
             signer: vpn.signer.clone(),
+            key_exchange: vpn.key_exchange,
         },
     };
     if matches!(site_of(state), Ok(Some(held)) if held.site == site && held.person == person && held.vpn == *vpn) {
@@ -174,11 +178,15 @@ pub(crate) fn site_of(state: &Path) -> Result<Option<Site>> {
     if file.v != 1 || !crate::strict::is_site_name(&file.site) || !p_ermit::text::is_login(&file.person) {
         return Err(corrupt("is not what pledge writes"));
     }
-    let VpnMembers { server, remote_id, client_ca, domain, signer } = file.vpn;
+    let VpnMembers { server, remote_id, client_ca, domain, signer, key_exchange } = file.vpn;
     if !is_dns_name(&domain) {
         return Err(corrupt("names no domain"));
     }
-    Ok(Some(Site { site: file.site, person: file.person, vpn: Vpn { server, remote_id, client_ca, domain, signer } }))
+    Ok(Some(Site {
+        site: file.site,
+        person: file.person,
+        vpn: Vpn { server, remote_id, client_ca, domain, signer, key_exchange },
+    }))
 }
 
 /// The certificate pledge holds; `None` if it holds none.
@@ -273,7 +281,12 @@ fn code_of(refused: &Refused) -> Code {
 /// The profile for `taken`, built and written: the PKCS#12 of the VPN key and the certificate, the `.mobileconfig`
 /// around it, and the file `vpn/<site>.mobileconfig`, replaced whole. Nothing of the key or the password is kept
 /// beside that file.
-fn write_profile(state: &Path, site: &Site, taken: &VpnCertificate) -> Result<std::path::PathBuf> {
+fn write_profile(
+    state: &Path,
+    site: &Site,
+    taken: &VpnCertificate,
+    exchange: vpn_profile::Exchange,
+) -> Result<std::path::PathBuf> {
     let dir = state.join(DIR_NAME);
     let mut key = read(&dir.join(KEY_FILE), 1024)?;
     let password = vpn_profile::password(&ring::rand::SystemRandom::new());
@@ -289,6 +302,7 @@ fn write_profile(state: &Path, site: &Site, taken: &VpnCertificate) -> Result<st
             identities: &taken.identities,
             pkcs12: &pkcs12,
             password: &password,
+            exchange,
         };
         let file = vpn_profile::mobileconfig(&input);
         wipe(&mut password.into_bytes());
@@ -357,8 +371,10 @@ impl Via {
 
 /// What [`keep`] did.
 pub(crate) struct Put {
-    /// The profile file, where one was written: on a Mac.
+    /// The profile file, where one was written: on a Mac, and what it asks for.
     pub(crate) profile: Option<std::path::PathBuf>,
+    /// The key exchange the profile asks for, where one was written.
+    pub(crate) exchange: Option<vpn_profile::Exchange>,
     pub(crate) identities: Vec<String>,
 }
 
@@ -383,10 +399,12 @@ pub(crate) fn keep(
     };
     // The profile first: a failure to write it leaves the certificate untaken, so that the same file can be taken
     // again. A profile written for a certificate that is then not kept is replaced by the next one.
-    let profile = shared
+    let exchange = shared
         .host
         .writes_profiles()
-        .then(|| write_profile(state, site, taken))
+        .then(|| vpn_profile::Exchange::of(site.vpn.key_exchange, shared.host.macos_major()));
+    let profile = exchange
+        .map(|exchange| write_profile(state, site, taken, exchange))
         .transpose()
         .map_err(|e| unavailable("the profile could not be written", &e))?;
     write_certificate(state, site, point, taken).map_err(|e| unavailable("the certificate could not be kept", &e))?;
@@ -427,7 +445,7 @@ pub(crate) fn keep(
             }),
         );
     }
-    Ok(Put { profile, identities })
+    Ok(Put { profile, exchange, identities })
 }
 
 /// The command: takes the certificate's file for the VPN key pledge holds, against the VPN the bundle named.
@@ -486,7 +504,7 @@ pub fn take(shared: &Shared, args: TakeArgs) -> std::result::Result<Value, Code>
     };
     drop(making);
     let handed = hand_over(shared, &path);
-    let told = vpn_profile::words(&site.site, &path, handed.trust.as_deref(), handed.opened.as_deref());
+    let told = vpn_profile::words(&site.site, &path, handed.trust.as_deref(), handed.opened.as_deref(), put.exchange);
     for line in &told {
         say(line);
     }
@@ -545,7 +563,7 @@ pub fn profile(shared: &Shared) -> std::result::Result<Value, Code> {
             }
         }
     }
-    let told = vpn_profile::words(&site.site, &path, handed.trust.as_deref(), handed.opened.as_deref());
+    let told = vpn_profile::words(&site.site, &path, handed.trust.as_deref(), handed.opened.as_deref(), None);
     for line in &told {
         say_as("vpn.profile", line);
     }

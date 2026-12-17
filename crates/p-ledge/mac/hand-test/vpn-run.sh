@@ -101,6 +101,13 @@ words() {
 14.identity plutil -extract PayloadContent.0.PayloadUUID raw -o - $R/state/vpn/$SITE.mobileconfig
 14.cert1 plutil -extract PayloadContent.1.IKEv2.PayloadCertificateUUID raw -o - $R/state/vpn/$SITE.mobileconfig
 14.cert2 plutil -extract PayloadContent.2.IKEv2.PayloadCertificateUUID raw -o - $R/state/vpn/$SITE.mobileconfig
+14.group plutil -extract PayloadContent.1.IKEv2.IKESecurityAssociationParameters.DiffieHellmanGroup raw -o - $R/state/vpn/$SITE.mobileconfig
+14.childgroup plutil -extract PayloadContent.1.IKEv2.ChildSecurityAssociationParameters.DiffieHellmanGroup raw -o - $R/state/vpn/$SITE.mobileconfig
+14.cipher plutil -extract PayloadContent.1.IKEv2.IKESecurityAssociationParameters.EncryptionAlgorithm raw -o - $R/state/vpn/$SITE.mobileconfig
+14.pq plutil -extract PayloadContent.1.IKEv2.IKESecurityAssociationParameters.PostQuantumKeyExchangeMethods raw -o - $R/state/vpn/$SITE.mobileconfig
+14.pqfirst plutil -extract PayloadContent.1.IKEv2.IKESecurityAssociationParameters.PostQuantumKeyExchangeMethods.0 raw -o - $R/state/vpn/$SITE.mobileconfig
+14.childpq plutil -extract PayloadContent.1.IKEv2.ChildSecurityAssociationParameters.PostQuantumKeyExchangeMethods raw -o - $R/state/vpn/$SITE.mobileconfig
+14.fallback plutil -extract PayloadContent.1.IKEv2.AllowPostQuantumKeyExchangeFallback raw -o - $R/state/vpn/$SITE.mobileconfig
 15.run $PLEDGE status --state-dir $R/state --socket-dir $R/run
 15.vpn vpn: $SITE: profile written
 15.renewal vpn: renewal at
@@ -691,6 +698,24 @@ s_14() {
   run "$(wv 14.cert1)"; c1=$(head -n 1 "$WORK/out")
   run "$(wv 14.cert2)"; c2=$(head -n 1 "$WORK/out")
   [ -n "$i0" ] && [ "$i0" = "$c1" ] && [ "$i0" = "$c2" ] || differ "the two services do not name the one identity of the profile: $i0, $c1, $c2"
+  # The key exchange the profile asks for (adr/vpn-key-exchange-hybrid-post-quantum.md): X25519 and AES-256-GCM always;
+  # ML-KEM-768 and no fallback only where the bundle says hybrid and this Mac is macOS 26 or later.
+  run "$(wv 14.group)"; [ "$(head -n 1 "$WORK/out")" = 31 ] || differ "the IKE group is not 31 (X25519): $(said)"
+  run "$(wv 14.childgroup)"; [ "$(head -n 1 "$WORK/out")" = 31 ] || differ "the child group is not 31 (X25519): $(said)"
+  run "$(wv 14.cipher)"; [ "$(head -n 1 "$WORK/out")" = AES-256-GCM ] || differ "the IKE cipher is not AES-256-GCM: $(said)"
+  run "$(wv 14.childpq)"; [ "$RC" != 0 ] || differ "the child SAs name a post-quantum key exchange: the IKE SA's covers them"
+  KX=$(fact "$WORK/facts" vpn_key_exchange)
+  MACOS=$(sw_vers -productVersion 2> /dev/null | cut -d . -f 1)
+  case "$MACOS" in ''|*[!0-9]*) MACOS=0 ;; esac
+  if [ "${KX:-}" = hybrid ] && [ "${MACOS:-0}" -ge 26 ]; then
+    see "the bundle says hybrid and this Mac is macOS $MACOS: the profile names ML-KEM-768 and no fallback"
+    run "$(wv 14.pqfirst)"; [ "$(head -n 1 "$WORK/out")" = 36 ] || differ "the IKE SA's first additional key exchange is not 36 (ML-KEM-768): $(said)"
+    run "$(wv 14.fallback)"; [ "$(head -n 1 "$WORK/out")" = 0 ] || differ "the fallback to the classical exchange is not 0: $(said)"
+  else
+    see "the bundle says ${KX:-classical} on macOS $MACOS: the profile names no post-quantum key exchange"
+    run "$(wv 14.pq)"; [ "$RC" != 0 ] || differ "the profile names a post-quantum key exchange where it should not"
+    run "$(wv 14.fallback)"; [ "$RC" != 0 ] || differ "the profile names a fallback where it names no post-quantum key exchange"
+  fi
   finish
 }
 s_15() {
@@ -767,7 +792,11 @@ gateway() {
   put "Type the remote identity the gateway shows for this session:"
   case "$ANSWER" in *"$PERSON@$1."*) say "as expected: the identity of the segment $1" ;; *) differ "the gateway shows \"$ANSWER\", expected the identity $PERSON@$1.<the VPN domain>" ;; esac
   tell "the name of the connection the gateway put this session on (swanctl: the line before ESTABLISHED; the appliance: IKEv2 and a segment)."
-  tell "the IKE proposal it shows for this session, the algorithms the two agreed (M4: macOS's defaults, which the gateway accepts)."
+  put "Type the algorithms the gateway shows for this session's IKE SA (swanctl: the line with the encryption, the PRF and the key exchange):"
+  case "$ANSWER" in *AES_GCM_16_256*PRF_HMAC_SHA2_256*CURVE_25519*|*AES_GCM_16_256*CURVE_25519*PRF_HMAC_SHA2_256*) say "as expected: AES-GCM-256, SHA2-256 as the PRF, X25519" ;; *) differ "the gateway shows \"$ANSWER\", expected AES_GCM_16_256, PRF_HMAC_SHA2_256 and CURVE_25519 (M4)" ;; esac
+  if [ "${KX:-}" = hybrid ] && [ "${MACOS:-0}" -ge 26 ]; then
+    tell "whether the gateway names ML_KEM_768 as the additional key exchange of the IKE SA (V2): it does where its responder takes ML-KEM. Where it does not, the service must not have connected."
+  fi
 }
 # connect START STOP SEGMENT: starts the service of the segment, waits, and where it is connected asks what the gateway shows.
 connect() {
