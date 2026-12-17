@@ -15,18 +15,24 @@
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, Transport, TransportAdapter,
+};
 
 /// Why a TLS configuration could not be made. Never holds the certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsConfigError {
     /// The root is not one certificate in PEM.
     RootNotACertificate,
+    /// `rustls` does not take the revocation list.
+    BadRevocationList,
 }
 
 impl fmt::Display for TlsConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TlsConfigError::RootNotACertificate => f.write_str("the TLS root is not a certificate in PEM"),
+            TlsConfigError::BadRevocationList => f.write_str("the TLS revocation list is not one the verifier takes"),
         }
     }
 }
@@ -53,6 +59,128 @@ pub fn tls_config(root_pem: &str) -> Result<ureq::tls::TlsConfig, TlsConfigError
         .root_certs(ureq::tls::RootCerts::new_with_certs(&[cert]))
         .unversioned_rustls_crypto_provider(tls13_only_provider())
         .build())
+}
+
+/// The TLS client configuration of a connection that checks the server's certificate against a revocation list: TLS 1.3 only,
+/// `root_pem` (one certificate) the only trust, and `crl_der` the one list, for the end entity only. **A list past its
+/// `nextUpdate` is still used** (`rustls` ignores the date unless told to enforce it; the operator's rule of 2026-11-20: nothing here is fail-closed), and a certificate whose
+/// issuer has no list is allowed (the site has one issuer). A certificate on the list is a refused handshake.
+///
+/// `ureq`'s `TlsConfig` has no place for a list, so a connection that checks one is made with [`CrlTlsConnector`].
+///
+/// # Errors
+/// [`TlsConfigError::RootNotACertificate`]; [`TlsConfigError::BadRevocationList`] if `rustls` does not take the list.
+pub fn client_config_with_crl(root_pem: &str, crl_der: &[u8]) -> Result<Arc<rustls::ClientConfig>, TlsConfigError> {
+    use rustls::client::WebPkiServerVerifier;
+    use rustls::pki_types::{CertificateDer, CertificateRevocationListDer};
+    let cert =
+        ureq::tls::Certificate::from_pem(root_pem.as_bytes()).map_err(|_| TlsConfigError::RootNotACertificate)?;
+    let mut roots = rustls::RootCertStore::empty();
+    if roots.add(CertificateDer::from(cert.der().to_vec())).is_err() {
+        return Err(TlsConfigError::RootNotACertificate);
+    }
+    let provider = tls13_only_provider();
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+        .with_crls([CertificateRevocationListDer::from(crl_der.to_vec())])
+        .only_check_end_entity_revocation()
+        .allow_unknown_revocation_status()
+        .build()
+        .map_err(|_| TlsConfigError::BadRevocationList)?;
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| TlsConfigError::BadRevocationList)?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+/// `ureq`'s own TLS connector, with a `rustls` configuration that is given instead of one it makes from its `TlsConfig`
+/// ([`client_config_with_crl`]). It is `ureq`'s `RustlsConnector` otherwise: the same chain position (after the transport that
+/// reaches the server), the same name taken from the URL, the same handshake and the same buffers. It rests on `ureq`'s
+/// `unversioned` API, which is why `ureq` is pinned; an upgrade is checked against the tests of `pact`'s https.
+pub struct CrlTlsConnector {
+    config: Arc<rustls::ClientConfig>,
+}
+
+impl CrlTlsConnector {
+    #[must_use]
+    pub fn new(config: Arc<rustls::ClientConfig>) -> CrlTlsConnector {
+        CrlTlsConnector { config }
+    }
+}
+
+impl fmt::Debug for CrlTlsConnector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CrlTlsConnector")
+    }
+}
+
+impl<In: Transport> Connector<In> for CrlTlsConnector {
+    type Out = Either<In, CrlTlsTransport>;
+
+    fn connect(&self, details: &ConnectionDetails, chained: Option<In>) -> Result<Option<Self::Out>, ureq::Error> {
+        let Some(transport) = chained else {
+            return Err(ureq::Error::Tls("the TLS connector has no transport to wrap"));
+        };
+        if !details.needs_tls() || transport.is_tls() {
+            return Ok(Some(Either::A(transport)));
+        }
+        let host = details.uri.host().ok_or(ureq::Error::Tls("the url has no host"))?;
+        let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+        let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+            .map_err(|_| ureq::Error::Tls("the url's host is not a valid name"))?;
+        let mut conn = rustls::ClientConnection::new(Arc::clone(&self.config), name)?;
+        let mut sock = TransportAdapter::new(transport.boxed(), details.current_time.clone());
+        sock.set_timeout(details.timeout);
+        conn.complete_io(&mut sock)?;
+        let stream = rustls::StreamOwned { conn, sock };
+        let buffers = LazyBuffers::new(details.config.input_buffer_size(), details.config.output_buffer_size());
+        Ok(Some(Either::B(CrlTlsTransport { buffers, stream })))
+    }
+}
+
+/// The connection [`CrlTlsConnector`] makes.
+pub struct CrlTlsTransport {
+    buffers: LazyBuffers,
+    stream: rustls::StreamOwned<rustls::ClientConnection, TransportAdapter>,
+}
+
+impl fmt::Debug for CrlTlsTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CrlTlsTransport")
+    }
+}
+
+impl Transport for CrlTlsTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        use std::io::Write as _;
+        self.stream.sock.set_timeout(timeout);
+        let output = &self.buffers.output()[..amount];
+        self.stream.write_all(output)?;
+        Ok(())
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        use std::io::Read as _;
+        self.stream.sock.set_timeout(timeout);
+        let input = self.buffers.input_append_buf();
+        let amount = self.stream.read(input)?;
+        self.buffers.input_appended(amount);
+        Ok(amount > 0)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.stream.sock.get_mut().is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        true
+    }
 }
 
 /// A `ureq` agent for https only, made from [`tls_config`]: no redirect is followed (a 3xx is the caller's to see, not to

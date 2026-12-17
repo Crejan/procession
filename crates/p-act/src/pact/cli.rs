@@ -142,7 +142,14 @@ fn context(options: &Options) -> Result<Arc<Context>, String> {
             s.name, s.host
         ));
     }
-    let transport: Box<dyn Transport> = Box::new(HttpTransport::new(bundle.config.tls_root.clone()));
+    // A list past its time is used and said so, once, here: nothing stops because of it.
+    if let Some(list) = &bundle.config.tls_crl
+        && crate::Timestamp::now().is_some_and(|t| list.is_past(t))
+    {
+        log(&format!("the TLS revocation list (number {}) is past its next update, and is used", list.number()));
+    }
+    let transport: Box<dyn Transport> =
+        Box::new(HttpTransport::new(bundle.config.tls_root.clone()).with_tls_crl(bundle.config.tls_crl.clone()));
     let (catalogue, dropped) = Catalogue::build(&bundle.config.services, &settings, &*transport);
     dropped.iter().for_each(|d| log(d));
     log(&format!(

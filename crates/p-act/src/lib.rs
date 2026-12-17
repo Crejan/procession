@@ -63,6 +63,10 @@ pub mod service;
 /// Who is on the other end of a Unix socket: `p_ermit::peer`, re-exported.
 #[cfg(unix)]
 pub use p_ermit::peer;
+/// A site CA that issues certificates and revocation lists, for tests: not part of the API.
+#[cfg(any(all(test, feature = "tls-crl"), all(feature = "broker-test-support", feature = "tls-crl")))]
+#[doc(hidden)]
+pub mod crl_testkit;
 #[cfg(unix)]
 pub mod keygen;
 #[cfg(feature = "formats")]
@@ -77,6 +81,8 @@ pub mod sshsig;
 #[cfg(any(test, feature = "broker-test-support"))]
 #[doc(hidden)]
 pub mod testing;
+#[cfg(feature = "tls-crl")]
+pub mod tls_crl;
 
 #[cfg(feature = "formats")]
 pub use call::{Call, CallContent, CallId, NotShowable, ServiceId};

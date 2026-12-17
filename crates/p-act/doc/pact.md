@@ -58,11 +58,19 @@ the parser and the writer are `p_act::pact::bundle` (`Bundle::parse`,
   line ends in exactly one `\n` and nothing follows.
 - The size bound counts everything read, all three parts; `pact` reads one byte
   past it, so it never reads without end.
-- The configuration has `v`, `services`, `deadline_seconds` and `tls_root`
-  (required if any service is `https`); members in any order, unknown members
-  refused. `services` are the only services `pact` talks to; their `host` and
+- The configuration has `v`, `services`, `deadline_seconds`, `tls_root`
+  (required if any service is `https`) and `tls_crl`; members in any order,
+  unknown members refused. `services` are the only services `pact` talks to; their `host` and
   `name` go into each call's `service`, their `url` is where it is sent. Nothing
   in the bundle comes from the model.
+- `tls_crl` is optional: the site CA's revocation list, exactly one PEM block
+  `X509 CRL` of at most 16 KiB of DER, version 2, with a `CRLNumber` that fits
+  64 bits (`p_act::tls_crl`; the record is
+  [a-hosts-revoked-tls-certificates-reach-pact-in-the-agents-bundle](../../../doc/adr/a-hosts-revoked-tls-certificates-reach-pact-in-the-agents-bundle.md)).
+  It needs `tls_root`: its issuer must be that certificate's subject and its
+  signature must verify under that certificate's key, and a bundle whose list
+  does not is refused whole. An older `pact` refuses a bundle with this member
+  as one with an unknown member.
 - A service URL obeys `p_act::url_rule::check_url`: `https` to a DNS name, or
   plain `http` to a loopback literal only. A bundle with one bad URL is refused
   whole, and the URL is never echoed.
@@ -178,7 +186,12 @@ configured URL; a redirect is `unavailable`, not followed. `pact` does not call
 `initialize`: a service takes `tools/list` and `tools/call` without it. For
 `https`, the name verified is the URL's host, under the bundle's one root, TLS
 1.3 only (`doc/approvals.md`, section 10); every TLS refusal is `unavailable`,
-nothing sent.
+nothing sent. With the bundle's `tls_crl`, a service whose certificate is on the
+list is such a refusal, for the service's certificate only (the site has one
+issuer, so a certificate without an entry for its issuer is allowed). **A list
+past its `nextUpdate` is used, and never stops anything by being old**: `pact`
+says once, on standard error at start, that the list is past its time, and goes
+on. Nothing here is fail-closed (`doc/approvals.md`, "decided in principle").
 
 **A running verb is not a lost answer.** A deadline bounds the start of an
 action, not its run (R7). So every call carries a `progressToken`, the service

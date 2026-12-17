@@ -157,6 +157,8 @@ pub(crate) fn interpret(
 #[derive(Debug, Clone)]
 pub struct HttpTransport {
     tls_root: Option<String>,
+    /// The site CA's revocation list: `https` services whose certificate it revokes are `unavailable`, nothing sent.
+    tls_crl: Option<crate::tls_crl::TlsCrl>,
     idle: Duration,
     connect: Duration,
     /// Tests only: where the bytes go instead of a TCP connection (`testnet`).
@@ -170,11 +172,20 @@ impl HttpTransport {
     pub fn new(tls_root: Option<String>) -> HttpTransport {
         HttpTransport {
             tls_root,
+            tls_crl: None,
             idle: IDLE_TIMEOUT,
             connect: CONNECT_TIMEOUT,
             #[cfg(all(test, feature = "pact-tls"))]
             dial: None,
         }
+    }
+
+    /// The revocation list the certificates of `https` services are checked against (its signature under the root is the
+    /// caller's to have checked, as the bundle does). It is used also past its `nextUpdate`.
+    #[must_use]
+    pub fn with_tls_crl(mut self, list: Option<crate::tls_crl::TlsCrl>) -> HttpTransport {
+        self.tls_crl = list;
+        self
     }
 
     /// Tests only: the same transport, its bytes going over `dial` (a Unix socket) under the real TLS layer.
@@ -217,15 +228,41 @@ impl HttpTransport {
                 return Err(TransportError::NotSent("this pact was built without TLS (feature pact-tls)".into()));
             }
         }
+        #[cfg(feature = "pact-tls")]
+        let crl = self.crl_connector(https)?;
         #[cfg(all(test, feature = "pact-tls"))]
         if let Some(dial) = &self.dial {
+            return Ok(match crl {
+                Some(tls) => ureq::Agent::with_parts(
+                    config.build(),
+                    super::testnet::connector_with_crl(dial, tls),
+                    super::testnet::resolver(),
+                ),
+                None => {
+                    ureq::Agent::with_parts(config.build(), super::testnet::connector(dial), super::testnet::resolver())
+                }
+            });
+        }
+        #[cfg(feature = "pact-tls")]
+        if let Some(connector) = crl {
+            use ureq::unversioned::transport::{Connector as _, TcpConnector};
             return Ok(ureq::Agent::with_parts(
                 config.build(),
-                super::testnet::connector(dial),
-                super::testnet::resolver(),
+                TcpConnector::default().chain(connector),
+                ureq::unversioned::resolver::DefaultResolver::default(),
             ));
         }
         Ok(ureq::Agent::new_with_config(config.build()))
+    }
+
+    /// The TLS layer that checks the list, for a call to an `https` service when the bundle has one. `ureq`'s own TLS layer has
+    /// no place for a list (`p_act::https::CrlTlsConnector`).
+    #[cfg(feature = "pact-tls")]
+    fn crl_connector(&self, https: bool) -> Result<Option<crate::https::CrlTlsConnector>, TransportError> {
+        let (true, Some(list), Some(root)) = (https, &self.tls_crl, &self.tls_root) else { return Ok(None) };
+        let config = crate::https::client_config_with_crl(root, list.der())
+            .map_err(|e| TransportError::NotSent(e.to_string()))?;
+        Ok(Some(crate::https::CrlTlsConnector::new(config)))
     }
 
     #[cfg(feature = "pact-tls")]
@@ -1152,6 +1189,36 @@ mod tests {
                 recv("the server is done with the connection", &fake.ended);
             }
             assert!(fake.requests.try_recv().is_err(), "no request reached the server");
+        }
+
+        /// A service whose certificate the site CA has revoked is not reached: `unavailable`, nothing sent, with the list
+        /// current and with the list past its `nextUpdate` (a late list is used, never a reason to stop). The same server
+        /// answers a pact whose list does not name its certificate, and a pact that has no list.
+        #[test]
+        fn revoked_host_certificate_is_unavailable_to_an_agent() {
+            use crate::crl_testkit::{Life, SiteCa};
+            use crate::tls_crl::TlsCrl;
+            let ca = SiteCa::new();
+            let (cert_pem, key_pem) = ca.issue(&["a.host.test"], 41);
+            let p = Pki { root_pem: ca.root_pem().to_owned(), cert_pem, key_pem };
+            let get = |list: Option<TlsCrl>| {
+                let fake = fake_unix(server_config_for(&p, &[&rustls::version::TLS13]), json_ok());
+                let r = with_root(&p.root_pem).with_tls_crl(list).with_dial(fake.dial.clone()).post(
+                    &service("https://a.host.test/mcp"),
+                    &request(),
+                    &CancelToken::default(),
+                );
+                (r, fake)
+            };
+            for life in [Life::Current, Life::Past] {
+                let (r, fake) = get(Some(TlsCrl::parse(&ca.crl(5, life, &[40, 41])).unwrap()));
+                assert!(matches!(r, Err(TransportError::NotSent(_))), "{life:?}: {r:?}");
+                nothing_was_sent(&fake);
+            }
+            let (r, _) = get(Some(TlsCrl::parse(&ca.crl(5, Life::Current, &[40, 42])).unwrap()));
+            assert_eq!(r.unwrap()["id"], 7);
+            let (r, _) = get(None);
+            assert_eq!(r.unwrap()["id"], 7);
         }
 
         /// The limit on silence is each read's own and the exchange has none as a whole, so a verb that takes longer than

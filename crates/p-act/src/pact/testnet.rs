@@ -50,6 +50,11 @@ pub(crate) fn connector(dial: &Dial) -> impl Connector + use<> {
     UnixConnector(dial.clone()).chain(RustlsConnector::default())
 }
 
+/// The same, with our own TLS layer that checks a revocation list (`https::CrlTlsConnector`) in place of `ureq`'s.
+pub(crate) fn connector_with_crl(dial: &Dial, tls: crate::https::CrlTlsConnector) -> impl Connector + use<> {
+    UnixConnector(dial.clone()).chain(tls)
+}
+
 pub(crate) fn resolver() -> impl Resolver {
     AnyName
 }

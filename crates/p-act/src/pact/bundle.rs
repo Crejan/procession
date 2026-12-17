@@ -62,6 +62,10 @@ pub enum BundleError {
     BadDeadline,
     #[error("configuration: an https service needs tls_root, and tls_root must be a certificate in PEM")]
     TlsRoot,
+    #[error("configuration: tls_crl: {0}")]
+    TlsCrl(crate::tls_crl::TlsCrlError),
+    #[error("configuration: tls_crl needs tls_root")]
+    TlsCrlWithoutRoot,
     #[error("the key block is missing or malformed")]
     KeyMalformed,
     #[error("the key is encrypted; a key with a passphrase cannot be used")]
@@ -95,6 +99,9 @@ pub struct Config {
     pub deadline_seconds: u32,
     /// A PEM certificate: the root for `https` services.
     pub tls_root: Option<String>,
+    /// The site CA's revocation list, one PEM block, signed under `tls_root` (checked when the bundle is read). `https`
+    /// services are verified against it; a list past its time is used.
+    pub tls_crl: Option<crate::tls_crl::TlsCrl>,
 }
 
 /// The agent's key and certificate, ready to sign calls. It cannot be printed or copied out.
@@ -239,6 +246,8 @@ impl Bundle {
             deadline_seconds: u32,
             #[serde(skip_serializing_if = "Option::is_none")]
             tls_root: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tls_crl: Option<String>,
         }
         let wire = ConfigWire {
             v: 1,
@@ -249,6 +258,7 @@ impl Bundle {
                 .collect(),
             deadline_seconds: config.deadline_seconds,
             tls_root: config.tls_root.as_deref(),
+            tls_crl: config.tls_crl.as_ref().map(crate::tls_crl::TlsCrl::to_pem),
         };
         let line = serde_json::to_string(&wire).map_err(|_| BundleError::Write(Box::new(BundleError::NoServices)))?;
         let mut bytes = Wiped(Vec::new());
@@ -303,13 +313,24 @@ fn parse_config(line: &str) -> Result<Config, BundleError> {
         Settings::DEFAULT_DEADLINE_SECONDS
     };
     let tls_root = if o.has("tls_root") { Some(o.take_multiline("tls_root")?) } else { None };
+    let tls_crl = if o.has("tls_crl") { Some(o.take_multiline("tls_crl")?) } else { None };
     o.finish()?;
     let https = services.iter().any(|s| s.url.starts_with("https://"));
     let root_ok = tls_root.as_ref().is_none_or(|r| r.starts_with("-----BEGIN CERTIFICATE-----"));
     if !root_ok || (https && tls_root.is_none()) {
         return Err(BundleError::TlsRoot);
     }
-    Ok(Config { services, deadline_seconds, tls_root })
+    // The list is the site's only if its root signed it: one that is not is no list, and the bundle is refused whole.
+    let tls_crl = match (tls_crl, &tls_root) {
+        (None, _) => None,
+        (Some(_), None) => return Err(BundleError::TlsCrlWithoutRoot),
+        (Some(pem), Some(root)) => {
+            let list = crate::tls_crl::TlsCrl::parse(&pem).map_err(BundleError::TlsCrl)?;
+            list.verify_under(root).map_err(BundleError::TlsCrl)?;
+            Some(list)
+        }
+    };
+    Ok(Config { services, deadline_seconds, tls_root, tls_crl })
 }
 
 pub use crate::url_rule::check_url;
@@ -856,7 +877,39 @@ mod tests {
             }],
             deadline_seconds: 90,
             tls_root: None,
+            tls_crl: None,
         }
+    }
+
+    #[test]
+    fn a_list_the_root_did_not_sign_refuses_the_bundle_and_one_it_signed_is_carried_whole() {
+        use crate::crl_testkit::{Life, SiteCa};
+        let f = Fixture::new("alice", &["extension:groups@procession=admins"]);
+        let key = KeyBlock::new(f.key_file_text().into_bytes()).unwrap();
+        let (ca, other) = (SiteCa::new(), SiteCa::new());
+        let https = serde_json::json!([{"host":"a","name":"p","url":"https://a.example/mcp"}]);
+        let line = |root: Option<&str>, crl: &str| {
+            let mut c = serde_json::json!({"v":1,"services":https,"tls_crl":crl});
+            if let Some(root) = root {
+                c["tls_root"] = root.into();
+            }
+            c.to_string()
+        };
+        let parse_line = |l: &str| Bundle::parse(&f.bundle(l), now());
+        // The root's own list, also one past its time: read, and handed on as it is.
+        for life in [Life::Current, Life::Past] {
+            let list = ca.crl(3, life, &[9]);
+            let read = parse_line(&line(Some(ca.root_pem()), &list)).unwrap();
+            assert_eq!(read.config.tls_crl.as_ref().map(|l| l.number()), Some(3));
+            let bytes = Bundle::write(&read.config, &key, &f.cert_line(), now()).unwrap();
+            assert_eq!(Bundle::parse(bytes.as_bytes(), now()).unwrap().config, read.config);
+        }
+        // A list of another root, a form that is not a list, and a list with no root to check it under.
+        let list = ca.crl(3, Life::Current, &[9]);
+        assert!(matches!(parse_line(&line(Some(other.root_pem()), &list)), Err(BundleError::TlsCrl(_))));
+        assert!(matches!(parse_line(&line(Some(ca.root_pem()), "nope")), Err(BundleError::TlsCrl(_))));
+        let http = serde_json::json!({"v":1,"services":[{"host":"a","name":"p","url":"http://127.0.0.1:1/mcp"}],"tls_crl":list});
+        assert!(matches!(parse_line(&http.to_string()), Err(BundleError::TlsCrlWithoutRoot)));
     }
 
     #[test]

@@ -227,6 +227,7 @@ pub fn start(shared: &Shared, args: StartArgs) -> Result<(Value, Delegation), Co
             .collect(),
         deadline_seconds: args.deadline_seconds.unwrap_or(DEFAULT_DEADLINE_SECONDS),
         tls_root,
+        tls_crl: None,
     };
     // Where a service of the site is reached is the service's word, not the person's: shown.
     let reached: Vec<String> = match &args.entries {
