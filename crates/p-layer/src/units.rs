@@ -1609,24 +1609,24 @@ fn linger_parties(
     uid: u32,
     target: &str,
     enable: bool,
-) -> Result<(String, u32), Response> {
+) -> Result<(String, u32), Box<Response>> {
     let line = |who: &str, to: &str, result: &str| linger_line(uid, who, target, to, enable, result);
-    let login = engine.login_of(uid).map_err(refused)?;
+    let login = engine.login_of(uid).map_err(|r| Box::new(refused(r)))?;
     match engine.is_admin(uid) {
         Ok(true) => {}
         Ok(false) => {
             line(&login, "-", "refused:not_admin");
-            return Err(refused(Refusal::NotAdmin));
+            return Err(Box::new(refused(Refusal::NotAdmin)));
         }
-        Err(r) => return Err(refused(r)),
+        Err(r) => return Err(Box::new(refused(r))),
     }
     match p_ermit::peer::account_id(target) {
         Ok(Some(id)) => Ok((login, id)),
         Ok(None) => {
             line(&login, "-", "refused:person_unknown");
-            Err(refused(Refusal::PersonUnknown))
+            Err(Box::new(refused(Refusal::PersonUnknown)))
         }
-        Err(_) => Err(refused(Refusal::AccountDatabaseUnavailable)),
+        Err(_) => Err(Box::new(refused(Refusal::AccountDatabaseUnavailable))),
     }
 }
 
@@ -1636,7 +1636,7 @@ async fn linger(engine: Arc<Engine<person::System>>, uid: u32, target: &str, ena
     let parties = tokio::task::spawn_blocking(move || linger_parties(&engine, uid, &owned, enable)).await;
     let (login, target_uid) = match parties {
         Ok(Ok(parties)) => parties,
-        Ok(Err(response)) => return response,
+        Ok(Err(response)) => return *response,
         Err(_) => {
             let reply = crate::act::failed();
             return json(reply.status, reply.body);
