@@ -84,6 +84,18 @@ impl SiteBundle {
         Ok(Self { doc, content })
     }
 
+    /// The release a bundle names, read without the format's rules from a bundle whose tag verified under `code`: for
+    /// the words of a refusal, which say what the bundle was made for. Nothing of the bundle is taken by it.
+    #[must_use]
+    pub fn named_release(file: &[u8], code: &SetupCode) -> Option<String> {
+        let mut envelope = Members::parse_line(file, MAX_FILE_BYTES).ok()?;
+        let doc = envelope.base64("doc").ok()?;
+        let mac = envelope.base64("mac").ok()?;
+        code.check(Tagged::PledgeSetup, &doc, &mac).ok()?;
+        let mut document = Members::parse(&doc, MAX_DOC_BYTES).ok()?;
+        document.object("release").ok()?.name("tag", "a release's tag", is_release_tag).ok()
+    }
+
     /// What it says.
     #[must_use]
     pub fn content(&self) -> &Content {

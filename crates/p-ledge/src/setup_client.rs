@@ -22,6 +22,7 @@ use crate::paths::Paths;
 use crate::setup::PURPOSES;
 use crate::setup_code::SetupCode;
 use crate::site_bundle::{MAX_FILE_BYTES, SiteBundle};
+use crate::strict::FormatError;
 use crate::terminal::{NoAnswer, Typed, ask_hidden};
 use crate::version;
 
@@ -193,9 +194,13 @@ pub(crate) fn with_code(
     out: &mut dyn std::io::Write,
 ) -> Done {
     let text = typed.text().map_err(|_| refused(Code::BadCode.as_str()))?;
-    let bundle = SetupCode::parse(text)
-        .and_then(|code| SiteBundle::open(file, &code))
-        .map_err(|e| refused(crate::setup::code_of(&e).as_str()))?;
+    let code = SetupCode::parse(text).map_err(|e| refused(crate::setup::code_of(&e).as_str()))?;
+    let bundle = SiteBundle::open(file, &code).map_err(|e| match &e {
+        FormatError::Unknown(member) => {
+            unknown_member(member, SiteBundle::named_release(file, &code), version::release())
+        }
+        _ => refused(crate::setup::code_of(&e).as_str()),
+    })?;
     let content = bundle.content();
     let encoded = STANDARD.encode(file);
     // What is around it in the line is far below a kilobyte.
@@ -262,6 +267,25 @@ pub(crate) fn with_code(
         register_mcp(around, &mut say);
     }
     Ok(0)
+}
+
+/// The refusal of a bundle with a member this pledge does not know, as the person is told it: the member, and whether
+/// the bundle is made for another release (`made_for`, read from a bundle whose tag verified) than this pledge's
+/// (`own`). Exit status and strictness are those of every other refusal of a bundle.
+fn unknown_member(member: &str, made_for: Option<String>, own: Option<&str>) -> Failure {
+    let ending = "Nothing was made.";
+    Failure::Refused(match made_for {
+        Some(tag) if own != Some(tag.as_str()) => format!(
+            "the bundle has a member `{member}` that this pledge does not know. It is made for the release {tag}; this pledge is {}. {ending} Install that release (ask the administrator), then run the command again",
+            own.map_or_else(|| "no release".to_owned(), |own| format!("the release {own}")),
+        ),
+        Some(_) => format!(
+            "the bundle has a member `{member}` that this pledge does not know, though it is made for this pledge's release. {ending} Ask the administrator for a new bundle"
+        ),
+        None => format!(
+            "the bundle has a member `{member}` that this pledge does not know. {ending} Ask the administrator for a new bundle"
+        ),
+    })
 }
 
 /// What to say when the site has pinned another release than this one.

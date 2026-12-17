@@ -1126,7 +1126,13 @@ one-time code on the terminal without showing it, and from nowhere else: with
 a standard input that is no terminal it is refused, and no argument and no
 variable carries it. It opens the bundle itself, for the names of the file it
 will write and for the pinned release; what it finds there decides nothing
-that `pledge serve` does not decide again. It makes the file
+that `pledge serve` does not decide again. A bundle with a member this pledge
+does not know is refused whole, as before (exit 4, nothing made), but the
+refusal says why: it names the member, and where the bundle's `release.tag`
+(read once the tag verified) is not this pledge's own release, that the bundle
+is made for that release, naming both, and that the release is to be installed.
+A person told so can tell a bundle made for a newer pledge from a damaged one.
+It makes the file
 `<person>-<site>.enrolment` beside the bundle (exactly 0600, never in the
 place of a file that is there) before it sends anything, and removes it again
 if nothing comes of the setup. It sends the bundle's bytes and the code; no
