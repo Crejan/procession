@@ -308,6 +308,11 @@ command line with exit 1. A group whose name the register cannot carry is
 left out
 ([`a-group-lookup-that-fails-refuses-the-request`](adr/a-group-lookup-that-fails-refuses-the-request.md)).
 
+The socket takes the kernel's identity only: a request on it with an
+`Authorization` header or any identity header is refused (400). On the
+TCP listener identity headers together with a bearer token are refused
+(400).
+
 ### 5.3 Tokens
 
 A token is for what has no browser. Stored as SHA-256 (`sha2`) of 32
@@ -318,7 +323,7 @@ random bytes (`getrandom`), shown once, compared in constant time
 |---|---|---|
 | `read` | administrator | every `GET` of the API: scripts, lifecycle tooling on a controller |
 | `host:<resource>` | administrator, or provisioning through `place token create --host <id>` | read the notice and `busy` of that one resource; reserve for the login the request names and release only where that login is the holder, on **that resource only**. It is never an administrator, whatever groups the request names; those groups count for `reserve_groups` only (8.4) |
-| `person` | a person for themselves in the web UI | the API as that person; never the token, import and resource-administration routes. A person token never satisfies `admin_groups`. For `reserve_groups` and an action's `requires` it uses the person's cached groups (5.4) if they were asserted at most `token_groups_max_age` ago (default 7 days); older, it acts as a person in no group. `place token list` shows "groups as of" |
+| `person` | a person for themselves, in the web UI or on the local socket | the API as that person; never the token, import and resource-administration routes. A person token never satisfies `admin_groups`. For `reserve_groups` and an action's `requires` it uses the person's cached groups (5.4) if they were asserted at most `token_groups_max_age` ago (default 7 days); older, it acts as a person in no group. `place token list` shows "groups as of" |
 
 The auth proxy must let requests with `Authorization: Bearer place_...`
 through to place without its own login. That is proxy configuration; a
