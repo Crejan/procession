@@ -1283,7 +1283,7 @@ reservation), `unknown-person` (a sharee or new holder never seen),
 `unauthenticated` 401, `not-allowed` 403, `unknown-*` and `not-found`
 404, `held`, `full` and `retired` 409, `adapter-refused` 422,
 `adapter-failed` 502, `unavailable` 503 (a store or a group lookup that
-failed; 500 where the request's own task failed), a body too large 413, a
+failed, and a request whose own task failed), a body too large 413, a
 wrong content type 415; 304 for a `notice` with a matching
 `If-None-Match`. A query string with an unknown or repeated parameter,
 and a body with an unknown member, a repeated key or text that fails the
@@ -1456,7 +1456,7 @@ pam_services = ["sshd", "gdm-password", "gdm-fingerprint", "gdm-smartcard", "gdm
 
 - Database: SQLite through `rusqlite` (feature `bundled`), WAL mode, one
   writer task, migrations written by hand. Backups are the
-  site's (the file, or `place export`); losing it loses the register and
+  site's (the file); losing it loses the register and
   the history; hosts keep their last copy and fall back to `warn`.
 - The server runs as its own account under systemd
   (`contrib/p-lace.service`: `StateDirectory`, `RuntimeDirectory`,

@@ -792,7 +792,7 @@ async fn dispatch<S: Store + 'static>(
     let done = match tokio::task::spawn_blocking(move || process(&st2, &en, &list, op)).await {
         Ok(Ok(d)) => d,
         Ok(Err(f)) => return f.into_response(),
-        Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "unavailable", "the request failed").into_response(),
+        Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "the request failed").into_response(),
     };
     match done {
         Done::Answer(a) => {
@@ -829,7 +829,7 @@ async fn ui_response<S: Store + 'static>(
     .await
     {
         Ok(a) => a,
-        Err(_) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "unavailable", "the request failed").into_response(),
+        Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "the request failed").into_response(),
     };
     let mut r = (a.status, a.body).into_response();
     let h = r.headers_mut();
