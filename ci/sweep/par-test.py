@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 
 def split(argv):
@@ -66,18 +67,48 @@ def main(argv):
         env = dict(os.environ, CARGO=cargo, CARGO_MANIFEST_DIR=manifest, CARGO_PKG_NAME=name, CARGO_PKG_VERSION=version)
         for prog, path in programs.get(package, {}).items():
             env["CARGO_BIN_EXE_" + prog] = path
+        t0 = time.monotonic()
         done = subprocess.run([m["executable"], *harness], cwd=manifest, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        took[m["executable"]] = time.monotonic() - t0
         return done.returncode, done.stdout
 
-    # The largest binaries first: they hold the most tests, so none is left to run alone at the end.
-    order = sorted(range(len(tests)), key=lambda i: -os.path.getsize(tests[i]["executable"]))
+    # The slowest binaries first, so that none is left to run alone at the end: by the time it took when it last ran
+    # (`sweep-times.json` beside the build, not in the repository), else the largest first (the most tests). A binary
+    # is known by its file name without the hash cargo adds.
+    took = {}
+    times_path = ""
+    if tests:
+        times_path = os.path.join(os.path.dirname(os.path.dirname(tests[0]["executable"])), "sweep-times.json")
+    try:
+        with open(times_path) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+
+    def key(m):
+        crate = os.path.basename(os.path.dirname(m["manifest_path"]))
+        return crate + "/" + os.path.basename(m["executable"]).rpartition("-")[0]
+
+    order = sorted(range(len(tests)),
+                   key=lambda i: (-known.get(key(tests[i]), 0), -os.path.getsize(tests[i]["executable"])))
     results = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         futures = {i: pool.submit(run, tests[i]) for i in order}
         for i in order:
             results[i] = futures[i].result()
     failed = False
+    if tests:
+        # What the next run starts first; a binary that was not run keeps its old time.
+        known.update({key(m): round(took[m["executable"]], 1) for m in tests if m["executable"] in took})
+        try:
+            with open(times_path, "w") as f:
+                json.dump(known, f)
+        except OSError:
+            pass
+        slowest = sorted(tests, key=lambda m: -took.get(m["executable"], 0))[:5]
+        print("par-test: slowest binaries: " + ", ".join(
+            f"{os.path.basename(m['executable']).rpartition('-')[0]} {took.get(m['executable'], 0):.0f} s" for m in slowest))
     for i, m in sorted(enumerate(tests), key=lambda p: p[1]["executable"]):
         rc, out = results[i]
         exe = os.path.relpath(m["executable"])

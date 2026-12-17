@@ -5,6 +5,7 @@
 # `ok` or `FAIL` for each, exit 1 if any failed. Needs git, cargo and clippy; nothing is fetched.
 cd "$(dirname "$0")/../../.." || exit 2
 sweep="$PWD/ci/sweep/sweep.sh"
+sweep_dir=${sweep%/*}
 d=$(mktemp -d "${TMPDIR:-/tmp}/dependents-test.XXXXXX") || exit 2
 trap 'rm -rf "${d:?}"' EXIT
 trap 'exit 130' HUP INT TERM
@@ -60,5 +61,31 @@ expect "the test of a crate that depends on it runs" grep -qx 'test tests::in_mi
 expect "the test of a crate that depends on it through another, as a dev-dependency, runs" \
   grep -qx 'test tests::in_leaf ... ok' "$log"
 expect "the test of a crate that does not depend on it does not run" sh -c '! grep -q in_alone "$1"' sh "$log"
+
+# a_lock_change_tests_only_the_crates_that_reach_a_changed_package: `dependents.py --lock-since` on lock files made here. `app`
+# reaches `deep` through `mid`, `tool` only `leaf`, `alone` nothing. The lock then has deep at another version: app only. Then
+# tool's own entry has one more dependency: tool only. Then nothing changed: none.
+mkdir -p "$d/lock" || exit 2
+lock() {
+  deep=$1 extra=$2
+  printf '%s\n' 'version = 4' '' \
+    '[[package]]' 'name = "alone"' 'version = "0.0.0"' '' \
+    '[[package]]' 'name = "app"' 'version = "0.0.0"' 'dependencies = [' ' "mid",' ']' '' \
+    '[[package]]' 'name = "deep"' "version = \"$deep\"" 'source = "registry+https://example.invalid/index"' '' \
+    '[[package]]' 'name = "leaf"' 'version = "1.0.0"' 'source = "registry+https://example.invalid/index"' '' \
+    '[[package]]' 'name = "mid"' 'version = "1.0.0"' 'source = "registry+https://example.invalid/index"' 'dependencies = [' ' "deep",' ']' '' \
+    '[[package]]' 'name = "tool"' 'version = "0.0.0"' 'dependencies = [' ' "leaf",' $extra ']' > "$d/lock/Cargo.lock"
+}
+lg() { git -C "$d/lock" -c user.name=test -c user.email=test@example.invalid -c core.hooksPath=/dev/null "$@"; }
+lock 1.0.0 && lg init -q && lg add . && lg commit -qm start || exit 2
+lock 1.0.1
+got=$(cd "$d/lock" && python3 "$sweep_dir/dependents.py" --lock-since HEAD)
+expect "a package of the lock at another version: the crate that reaches it, and no other" [ "$got" = app ]
+lock 1.0.0 '"mid",'
+got=$(cd "$d/lock" && python3 "$sweep_dir/dependents.py" --lock-since HEAD)
+expect "a crate whose own entry in the lock changed: that crate" [ "$got" = tool ]
+lock 1.0.0
+got=$(cd "$d/lock" && python3 "$sweep_dir/dependents.py" --lock-since HEAD)
+expect "an unchanged lock: no crate" [ -z "$got" ]
 [ "$failed" -eq 0 ] || cat "$d/sweep.log"
 exit $failed

@@ -43,8 +43,10 @@
 # What the tests of --since cover (the step test; ci/sweep/dependents.py reads the manifests): a crate that changed, and every
 # crate of the workspace that depends on it, directly or through another crate, by any kind of dependency (dev too) and
 # any feature: its tests read what the changed crate writes. A change in p-ermit, which most crates use, runs their tests
-# too. A change of Cargo.toml or Cargo.lock at the root runs the workspace test round, as the full set does, with the
-# engine's tests and p-robe's checks below. Clippy, the clippy sets and the Linux check stay on the changed crates: they
+# too. A change of Cargo.toml at the root runs the workspace test round, as the full set does, with the
+# engine's tests and p-robe's checks below. A change of Cargo.lock alone tests the crates that the lock now resolves
+# differently (ci/sweep/dependents.py --lock-since: a crate whose own entry changed, and every crate that reaches a package that
+# is new or whose entry changed) and what depends on them; where the old lock cannot be read, the workspace round. Clippy, the clippy sets and the Linux check stay on the changed crates: they
 # read the changed crate's own source. A file directly under ci/ runs what reads it:
 #   ci/built_from.rs         the crates whose build.rs includes it count as changed
 #   ci/clippy-sets.txt       the clippy sets of every crate (the step clippy-sets)
@@ -89,8 +91,8 @@
 # The step probe-broker (p-robe's tests/stage2_broker.rs; Linux only; with --since where p-robe is among the crates tested) runs the real
 # `page`, `pledge serve` and `pact` against probe's service over TCP and TLS: an approved and a declined call, and a
 # withdrawal or a blocked delegation key while a request waits. It needs p-robe's feature test-verbs, which the workspace
-# test round leaves off: with it the round would not test the table a release has. It runs last, since it builds `pledge`
-# and `pact` again for itself. It fails where no TCP port can be bound. Elsewhere than on Linux it does not run and says
+# test round leaves off: with it the round would not test the table a release has. It builds `pledge` and
+# `pact` again for itself, which is why it runs in the target directory of its own (below). It fails where no TCP port can be bound. Elsewhere than on Linux it does not run and says
 # nothing: it shows nothing of a Mac and has not run on one.
 #
 # The step probe-syslog (ci/sweep/probe-syslog.sh; Linux only; with --since where p-robe or p-act is among the crates tested, or ci/sweep changed) runs p-robe's
@@ -144,7 +146,9 @@
 #                        The full set runs every flow test.
 #                        They run side by side, three at a time, the three longest first, each under a TMPDIR of its
 #                        own with a short name, which control-run's socket needs; their lines come once all have ended,
-#                        each with its own time.
+#                        each with its own time. They start at the head of the run, beside the cargo steps (they wait
+#                        for pauses and stand-ins and need nothing a cargo step builds), and the run collects them where
+#                        they stood.
 #                        A test that runs beside others matches processes and files by its own directory only, never by
 #                        a name another test or session could carry.
 #
@@ -192,7 +196,14 @@
 # cargo builds the test binaries once, with the arguments it is given (so the features are unified as before), and the
 # binaries then run half as many at a time as there are cpus, each started as cargo starts it (its package's directory,
 # CARGO_MANIFEST_DIR, CARGO_BIN_EXE_*); the doc tests follow. A test binary must not rely on running alone: one that does
-# is red here and is repaired as that. On a Mac cargo runs them, one after the other, as before.
+# is red here and is repaired as that. On a Mac cargo runs them, one after the other, as before. The binaries start the
+# slowest first, by the time each took when it last ran (sweep-times.json in target/debug: not in the repository, and the
+# run says its five slowest); a binary that is new starts by its size.
+# On Linux the steps that build with other features than the workspace round (reserve-engine, mac-apps, probe-broker,
+# probe-syslog) write the same files in target/debug as the cargo steps, so they run one after the other in a job of their
+# own that starts at the head of the run, with the target directory target/variants (about 5 GB; the first run of a checkout
+# builds it cold, about 150 s). Their lines are printed at the end of the run. A Mac runs them in its one target directory
+# where they have always stood.
 # The tests run once, under umask 022. ci/linux runs them under 022 (with --full also 002 and 077), and runs the p-act guard
 # (serde_json's preserve_order for the whole build, with pact-tls and toml), which no build here can share.
 cd "$(dirname "$0")/../.." || exit 2
@@ -285,10 +296,31 @@ leave_nothing() {
   rm -rf "${short:?}"
   short=
 }
+# The same for the flow tests, which run beside the cargo steps (flow_start): their directory under /tmp, and the background
+# job that runs them, ended with everything it started where the run is ended before flow_collect has waited for it.
+flow_short= flow_pid=
+kill_tree() {
+  for child in $(pgrep -P "$1" 2> /dev/null); do kill_tree "$child"; done
+  kill "$1" 2> /dev/null
+}
+flow_leave() {
+  [ -z "$flow_pid" ] || kill_tree "$flow_pid"
+  flow_pid=
+  [ -n "$flow_short" ] || return 0
+  if pkill -f -- "$flow_short/"; then
+    tries=0
+    while pgrep -f -- "$flow_short/" > /dev/null && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
+    pkill -KILL -f -- "$flow_short/"
+  fi
+  rm -rf "${flow_short:?}"
+  flow_short=
+}
 # At the end of the script, by whatever way: the step's directory and the run's temporary directory go, and with a green end
 # the logs the run made for itself and its mark.
 finish_run() {
   status=$?
+  [ -z "$variants_pid" ] || kill_tree "$variants_pid"
+  flow_leave
   leave_nothing
   rm -rf "${priv:?}"
   if [ "$status" -eq 0 ]; then
@@ -535,37 +567,48 @@ flow_name() {
   echo "flow-$owner-${n%-test.sh}"
 }
 
-# flow_tests TEST...: one step for each flow test named, flow_jobs of them at a time. A flow test runs a script against
-# stand-ins and spends its time in pauses and in waiting for a stand-in, so the number is not the number of CPUs;
-# ci/hand-test/README.md has their times.
+# flow_start TEST...: starts the flow tests named in the background, flow_jobs of them at a time, and returns; flow_collect
+# waits for them and prints one step for each. A flow test runs a script against stand-ins and spends its time in pauses and
+# in waiting for a stand-in, not in the cpus, and needs nothing that a cargo step builds: it starts at the head of the run
+# and ends beside the cargo steps, which would otherwise wait for it at the end (ci/hand-test/README.md has their times).
 flow_jobs=3
-flow_tests() {
+flow_names=
+flow_start() {
+  flow_names=
   [ $# -gt 0 ] || return 0
-  short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "flow-tests exit 2: no directory under /tmp"; failed=1; return; }
-  [ -z "$sweep_run" ] || echo "$short" >> "$sweep_run"
+  flow_short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "flow-tests exit 2: no directory under /tmp"; failed=1; return; }
+  [ -z "$sweep_run" ] || echo "$flow_short" >> "$sweep_run"
+  flow_names=$*
   # The three longest start first, so that none of them is left to run alone at the end.
   first= rest=
   for t in "$@"; do
     rm -f "$out/$(flow_name "$t").rc"
     case "$t" in */session-test.sh|*/setup-run-test.sh|*/run-test.sh) first="$first $t" ;; *) rest="$rest $t" ;; esac
   done
-  # xargs, not `&`: a shell starts a background command with SIGINT and SIGQUIT ignored, which a script under test cannot
-  # undo, and a Ctrl-C would not end it. Each test starts with INT, HUP, QUIT, TERM and PIPE ignored all the same (the first
-  # three are what a background job or nohup hands on): every flow test begins with signals_default
-  # (ci/hand-test/tests/time-limit.sh), which sets them to their default, and is green either way; one that has not is red
-  # where it signals what it starts (a_flow_test_gives_the_same_result_with_signals_ignored_at_its_start, held by
-  # ci/sweep/tests/flow-signals-test.sh).
-  i=0
-  for t in $first $rest; do
-    i=$((i + 1))
-    echo "$i $(flow_name "$t") $t"
-  done | xargs -n 3 -P "$flow_jobs" sh -c '
-    mkdir "$1/$3" || exit
-    trap "" INT HUP QUIT TERM PIPE
-    started=$(date +%s)
-    TMPDIR=$1/$3 sh "$5" > "$2/$4.log" 2>&1 < /dev/null
-    echo "$? $(( $(date +%s) - started ))" > "$2/$4.rc"' sh "$short" "$out"
-  for t in "$@"; do
+  # xargs starts the tests, not a `&` for each: a shell starts a background command with SIGINT and SIGQUIT ignored, which a
+  # script under test cannot undo, and a Ctrl-C would not end it. Each test starts with INT, HUP, QUIT, TERM and PIPE
+  # ignored all the same (the first three are what a background job or nohup hands on; the whole job here is one): every
+  # flow test begins with signals_default (ci/hand-test/tests/time-limit.sh), which sets them to their default, and is
+  # green either way; one that has not is red where it signals what it starts
+  # (a_flow_test_gives_the_same_result_with_signals_ignored_at_its_start, held by ci/sweep/tests/flow-signals-test.sh).
+  {
+    i=0
+    for t in $first $rest; do
+      i=$((i + 1))
+      echo "$i $(flow_name "$t") $t"
+    done | xargs -n 3 -P "$flow_jobs" sh -c '
+      mkdir "$1/$3" || exit
+      trap "" INT HUP QUIT TERM PIPE
+      started=$(date +%s)
+      TMPDIR=$1/$3 sh "$5" > "$2/$4.log" 2>&1 < /dev/null
+      echo "$? $(( $(date +%s) - started ))" > "$2/$4.rc"' sh "$flow_short" "$out"
+  } &
+  flow_pid=$!
+}
+flow_collect() {
+  [ -z "$flow_pid" ] || wait "$flow_pid"
+  flow_pid=
+  for t in $flow_names; do
     name=$(flow_name "$t")
     rc= secs=
     { read -r rc secs < "$out/$name.rc"; } 2> /dev/null
@@ -577,8 +620,47 @@ flow_tests() {
     fi
     grep -E '^(FAIL|STOP)' "$out/$name.log" 2> /dev/null | sort | uniq -c | sort -rn | head -20
   done
-  leave_nothing
+  flow_names=
+  flow_leave
 }
+flow_tests() { flow_start "$@"; flow_collect; }
+
+# The steps that build with other features than the workspace round (reserve-engine, mac-apps, probe-broker, probe-syslog) write
+# the same files in target/debug as the cargo steps do (target/debug/preserve, pledge, pact), so they cannot run beside them
+# there. On Linux they run one after the other in a background job of their own with a target directory of their own,
+# $target_dir/variants (about 5 GB; the first run of a checkout builds it cold, 150 s, later ones rebuild what changed), and
+# their lines are printed where the run ends (variants_collect). A Mac, where the person's run has always been one step after
+# the other in one target directory, runs each at its old place (variant_inline).
+# v_reserve, v_apps, v_broker and v_syslog say which of them the run is due to make.
+v_reserve= v_apps= v_broker= v_syslog= variants_pid=
+variant_steps() {
+  [ -z "$v_reserve" ] || reserve_step
+  [ -z "$v_apps" ] || apps_checks pledge
+  [ -z "$v_broker" ] || probe_broker
+  [ -z "$v_syslog" ] || probe_syslog
+}
+variants_start() {
+  [ "$(uname -s)" = Linux ] || return 0
+  [ -n "$v_reserve$v_apps$v_broker$v_syslog" ] || return 0
+  rm -f "$out/variants.out" "$out/variants.failed"
+  (
+    trap 'leave_nothing; exit 143' TERM HUP
+    CARGO_TARGET_DIR=$target_dir/variants
+    export CARGO_TARGET_DIR
+    variant_steps
+    echo "$failed" > "$out/variants.failed"
+  ) > "$out/variants.out" 2>&1 < /dev/null &
+  variants_pid=$!
+}
+variants_collect() {
+  [ -n "$variants_pid" ] || return 0
+  wait "$variants_pid"
+  variants_pid=
+  cat "$out/variants.out"
+  [ "$(cat "$out/variants.failed" 2> /dev/null || echo 1)" = 0 ] || failed=1
+}
+# variant_inline STEP: the step here, on a system that does not run them in the background.
+variant_inline() { [ "$(uname -s)" = Linux ] || "$@"; }
 
 # crate_features CRATE...: the named crates' features in the workspace test round, as cargo's `--features` takes them
 # (`crate/feature,...`), from the log of the step features.
@@ -621,11 +703,14 @@ elif [ -z "$since" ]; then
   waits_check
   state_check
   shell_settings_check
+  flow_start ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh
+  v_reserve=1 v_apps=1 v_broker=1 v_syslog=1
+  variants_start
   run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"
   clock_check
   run test "$tests" env $strict $cargo_test --workspace --offline --no-fail-fast --features "$round_features"
-  reserve_step
-  apps_checks
+  variant_inline reserve_step
+  variant_inline apps_checks
   run clippy "$lints" cargo clippy --workspace --offline --all-targets --features "$round_features" -- -D warnings
   clippy_sets
   linux_check $linux_only
@@ -635,9 +720,10 @@ elif [ -z "$since" ]; then
   package_scripts_tests
   release_script_test
   package_mac_tests
-  flow_tests ci/hand-test/tests/*-test.sh crates/*/mac/hand-test/tests/*-test.sh
-  probe_broker
-  probe_syslog
+  flow_collect
+  variant_inline probe_broker
+  variant_inline probe_syslog
+  variants_collect
 else
   git rev-parse --verify --quiet "$since^{commit}" > /dev/null || { echo "--since: $since is not a commit"; exit 2; }
   changed=
@@ -653,6 +739,7 @@ else
   pkg_mac=
   pkg_clock=
   whole=
+  lock=
   built_from=
   sets_all=
   docs_lint=
@@ -675,7 +762,8 @@ else
     esac
     case "$f" in
       *.md) ;;
-      Cargo.toml|Cargo.lock) whole=1 ;;
+      Cargo.toml) whole=1 ;;
+      Cargo.lock) lock=1 ;;
       ci/built_from.rs) built_from=1 ;;
       ci/clippy-sets.txt) sets_all=1 ;;
       ci/docslint_procession.py) docs_lint=1 ;;
@@ -708,20 +796,34 @@ else
   state_check
   shell_settings_check
   [ -z "$docs" ] || echo "docs and other files:$docs"
-  [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the tests of the changed crates and of what depends on them (every crate for Cargo.toml and Cargo.lock) and the shell tests of the changed paths only"
+  [ -z "$infra" ] || echo "workspace files:$infra; the full set is not run here: a workspace build, the tests of the changed crates and of what depends on them (every crate for Cargo.toml, those the lock resolves differently for Cargo.lock) and the shell tests of the changed paths only"
   if [ -z "$changed" ] && [ -z "$infra" ]; then
     if [ -n "$docs" ]; then run docslint '' docslint check; else echo "nothing changed since $since"; fi
     [ -z "$apps" ] || apps_checks pledge
   else
+    # The flow tests of what changed start now and are collected where they stood: they wait for pauses and stand-ins.
+    flows=
+    [ -z "$hand_files" ] || flows=$(python3 ci/sweep/flows.py $hand_files) || { echo "flows exit $?"; failed=1; flows=; }
+    flows=$(printf '%s\n' "$flows" | tr '\n' ' ')
+    session=ci/hand-test/tests/session-test.sh
+    [ -z "$hand_script" ] || case " $flows " in *" $session "*) ;; *) flows="$flows $session" ;; esac
+    flow_start $flows
     format_check
-    run build '^error' cargo build --workspace --offline --all-targets
-    clock_check
     # The crates whose tests run: the changed ones and what depends on them; with a change of the workspace, every crate.
     tested=
+    lock_crates=
+    if [ -n "$lock" ] && [ -z "$whole" ]; then
+      if lock_crates=$(python3 ci/sweep/dependents.py --lock-since "$since" 2> /dev/null); then
+        [ -z "$lock_crates" ] || echo "crates that Cargo.lock now resolves differently: $lock_crates"
+      else
+        echo "Cargo.lock: what it resolved at $since cannot be compared, so every crate is tested"
+        whole=1
+      fi
+    fi
     if [ -n "$whole" ]; then
       dep_args=--all
     else
-      dep_args=$changed
+      dep_args=$(echo $changed $lock_crates)
     fi
     if [ -n "$dep_args" ]; then
       if tested=$(python3 ci/sweep/dependents.py $dep_args 2> "$out/dependents.log"); then
@@ -733,6 +835,15 @@ else
         tested=$changed
       fi
     fi
+    syslog_due=
+    case " $tested " in *" p-robe "*|*" p-act "*) syslog_due=1 ;; esac
+    [ -z "$sweep_ci" ] || syslog_due=1
+    case " $tested " in *" p-reserve-core "*|*" p-reserve "*) v_reserve=1 ;; esac
+    v_apps=$apps v_syslog=$syslog_due
+    case " $tested " in *" p-robe "*) v_broker=1 ;; esac
+    variants_start
+    run build '^error' cargo build --workspace --offline --all-targets --features "$round_features"
+    clock_check
     if [ -n "$tested$changed" ]; then
       run features '^error' cargo tree --workspace --offline --depth 0 --prefix none --format '{p}|{f}' \
         --features "$round_features"
@@ -747,7 +858,7 @@ else
         [ -z "$feats" ] || { echo "features of the crates tested: $feats"; feats="--features $feats"; }
         run test "$tests" env $strict $cargo_test $pt --offline --no-fail-fast $feats
       fi
-      case " $tested " in *" p-reserve-core "*|*" p-reserve "*) reserve_step ;; esac
+      [ -z "$v_reserve" ] || variant_inline reserve_step
     fi
     if [ -n "$changed" ]; then
       p= lx=
@@ -768,18 +879,12 @@ else
     [ -z "$pkg_scripts" ] || package_scripts_tests
     [ -z "$pkg_release" ] || release_script_test
     [ -z "$pkg_mac" ] || package_mac_tests
-    flows=
-    [ -z "$hand_files" ] || flows=$(python3 ci/sweep/flows.py $hand_files) || { echo "flows exit $?"; failed=1; flows=; }
-    session=ci/hand-test/tests/session-test.sh
-    [ -z "$hand_script" ] || case " $flows " in *" $session "*) ;; *) flows="$flows $session" ;; esac
-    flow_tests $flows
-    [ -z "$apps" ] || apps_checks
-    case " $tested " in *" p-robe "*) probe_broker ;; esac
-    syslog_due=
-    case " $tested " in *" p-robe "*|*" p-act "*) syslog_due=1 ;; esac
-    [ -z "$sweep_ci" ] || syslog_due=1
-    [ -z "$syslog_due" ] || probe_syslog
+    flow_collect
+    [ -z "$apps" ] || variant_inline apps_checks
+    [ -z "$v_broker" ] || variant_inline probe_broker
+    [ -z "$syslog_due" ] || variant_inline probe_syslog
     [ -z "$docs$docs_lint" ] || run docslint '' docslint check
+    variants_collect
   fi
 fi
 # A test or a script that made something in the run's temporary directory and did not remove it.

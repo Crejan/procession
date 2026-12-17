@@ -50,6 +50,7 @@ fn put(path: &Path, content: &str, mode: u32) {
 struct City {
     dir: tempfile::TempDir,
     gc: PathBuf,
+    bd: PathBuf,
     actions: PorterActions,
 }
 
@@ -127,7 +128,7 @@ impl City {
         );
         let actions = actions(&Settings::load(&at("porter.json")).unwrap());
         // From here on there may be processes to end.
-        let city = City { dir, gc, actions };
+        let city = City { dir, gc, bd: bd.to_owned(), actions };
         run(bd, &city.path("city"), &city.path("home"), &["init", "--prefix", "th", "--quiet"]);
         city
     }
@@ -152,9 +153,13 @@ impl City {
         self.gc(&["peek", id])["message"].clone()
     }
 
-    /// How many unread mails `to` has.
-    fn unread(&self, to: &str) -> usize {
-        self.gc(&["inbox", to])["messages"].as_array().unwrap().len()
+    /// How many mails the city holds, of anyone to anyone, counted in its store: `gc mail inbox` of a name that is a
+    /// session of the city takes gc about four seconds (it looks the session up in the store some twenty times).
+    fn mails(&self) -> usize {
+        let city = self.path("city");
+        let listed =
+            run(&self.bd, &city, &self.path("home"), &["list", "--json", "--type=message", "--all", "--limit", "0"]);
+        serde_json::from_slice::<Vec<Value>>(&listed).unwrap().len()
     }
 
     /// An approved call of `person`'s agent, as the core performs it.
@@ -183,8 +188,8 @@ impl City {
     }
 }
 
-#[test]
-fn the_service_reads_and_writes_only_the_mail_of_human_as_human_in_a_city_with_real_gc_mail() {
+/// A city of its own, or None where the test cannot run (it has said so, and fails in strict mode).
+fn throwaway_city() -> Option<City> {
     // SAFETY: `geteuid` has no preconditions.
     let euid = unsafe { libc::geteuid() };
     let account = p_ermit::peer::account_of(euid);
@@ -195,20 +200,38 @@ fn the_service_reads_and_writes_only_the_mail_of_human_as_human_in_a_city_with_r
             "SKIPPED: not Linux, gc, bd or dolt not on the PATH, or running as root or as an account without a name"
         );
         assert!(std::env::var_os("PORTER_TESTS_STRICT").is_none(), "strict mode: a skipped test is a failure");
-        return;
+        return None;
     };
-    let city = City::new(gc, &bd, &dolt, &account);
+    Some(City::new(gc, &bd, &dolt, &account))
+}
+
+// The two tests are one check in two cities, which run beside each other: a call of gc that names a session of the
+// city (mayor) takes it two to four seconds, since it looks the session up in the store some twenty times.
+
+#[test]
+fn the_service_reads_only_the_mail_of_human_in_a_city_with_real_gc_mail() {
+    let Some(city) = throwaway_city() else { return };
     let dirty = format!("subject {PROBE_ALL}");
-    let incoming = city.mail("mayor", "human", &dirty, &format!("first {PROBE_ALL}\nsecond"));
-    let other = city.mail("mayor", "human", "another", "text");
-    let foreign = city.mail("human", "mayor", "for the mayor", "text");
+    let first = format!("first {PROBE_ALL}\nsecond");
+    // The three sends go together, so the order of the inbox below is not the order they were made in.
+    let (incoming, other, foreign) = std::thread::scope(|scope| {
+        let incoming = scope.spawn(|| city.mail("mayor", "human", &dirty, &first));
+        let other = scope.spawn(|| city.mail("mayor", "human", "another", "text"));
+        let foreign = scope.spawn(|| city.mail("human", "mayor", "for the mayor", "text"));
+        (incoming.join().unwrap(), other.join().unwrap(), foreign.join().unwrap())
+    });
 
     // The inbox is human's, and what others wrote comes out by the rule for strings.
     let inbox = city.done("mail inbox", &[]);
-    let ids: Vec<&str> = inbox.iter().filter(|r| r["type"] == "message").map(|r| r["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, [incoming.as_str(), other.as_str()]);
+    let mut ids: Vec<&str> =
+        inbox.iter().filter(|r| r["type"] == "message").map(|r| r["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    let mut both = [incoming.as_str(), other.as_str()];
+    both.sort_unstable();
+    assert_eq!(ids, both);
     assert_eq!(inbox.last().unwrap()["messages"], 2);
-    assert!(inbox[0]["subject"].as_str().unwrap().contains("\\u{202e}"), "{}", inbox[0]);
+    let shown = inbox.iter().find(|r| r["id"] == incoming.as_str()).unwrap();
+    assert!(shown["subject"].as_str().unwrap().contains("\\u{202e}"), "{shown}");
 
     // Peek leaves a mail unread, read and mark read do not.
     let peeked = city.done("mail peek", &[&incoming]);
@@ -226,6 +249,15 @@ fn the_service_reads_and_writes_only_the_mail_of_human_as_human_in_a_city_with_r
     city.refused("mail reply", &[&foreign, "human", "s"]);
     assert_eq!(city.message(&foreign)["read"], false);
 
+    // An identifier gc does not know is no success.
+    assert_eq!(city.perform_for(PERSON, "mail read", &["th-wisp-none"]).0, Outcome::Unavailable);
+}
+
+#[test]
+fn the_service_writes_only_as_human_to_one_recipient_in_a_city_with_real_gc_mail() {
+    let Some(city) = throwaway_city() else { return };
+    let incoming = city.mail("mayor", "human", "to human", "text");
+
     // Send is from human to one recipient, and every parameter is a value, whatever it looks like.
     let sent = city.done("mail send", &["mayor", "a subject --priority=0", "--notify", "@/etc/hostname"]);
     let made = city.message(sent[0]["id"].as_str().unwrap());
@@ -235,7 +267,8 @@ fn the_service_reads_and_writes_only_the_mail_of_human_as_human_in_a_city_with_r
     );
     // The runner holds the parameters to the catalogue itself: it does not rely on the service that calls it. A subject
     // that begins with `-` would be a flag of bd.
-    let unread = city.unread("mayor");
+    let mails = city.mails();
+    assert_eq!(mails, 2, "the count must see the two mails made so far");
     city.refused("mail send", &["--all", "s"]);
     city.refused("mail send", &["mayor,human", "s"]);
     city.refused("mail send", &["mayor", "--title=other"]);
@@ -245,19 +278,16 @@ fn the_service_reads_and_writes_only_the_mail_of_human_as_human_in_a_city_with_r
     // Reply goes to the sender and only if `to` names the sender; it is from human although sudo's side had set the
     // variables gc takes a sender from.
     city.refused("mail reply", &[&incoming, "human", "s"]);
-    assert_eq!(city.unread("mayor"), unread, "a refused call has made a mail");
+    assert_eq!(city.mails(), mails, "a refused call has made a mail");
     let replied = city.done("mail reply", &[&incoming, "mayor", "re", "a paragraph"]);
     let reply = city.message(replied[0]["id"].as_str().unwrap());
     assert_eq!([&reply["from"], &reply["to"], &reply["reply_to"]], ["human", "mayor", incoming.as_str()]);
     // A reply with no paragraph.
     city.done("mail reply", &[&incoming, "mayor", "subject only"]);
 
-    // An identifier gc does not know is no success.
-    assert_eq!(city.perform_for(PERSON, "mail read", &["th-wisp-none"]).0, Outcome::Unavailable);
-
     // Another person's agent is performed nothing, approved or not.
-    let unread = city.unread("mayor");
+    let mails = city.mails();
     let (outcome, _) = city.perform_for("eva", "mail send", &["mayor", "s"]);
     assert_eq!(outcome, Outcome::Refused(Why::NotAllowed));
-    assert_eq!(city.unread("mayor"), unread);
+    assert_eq!(city.mails(), mails);
 }
