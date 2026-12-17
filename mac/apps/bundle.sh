@@ -3,8 +3,9 @@
 # hand script the one a person looks at, so that both are laid out alike.
 #   sh mac/apps/bundle.sh NAME PROGRAM DIR
 # NAME is the app's (pledge or preserve), PROGRAM the built product NAME-app, DIR an existing or new directory: DIR/NAME.app is made,
-# with bundle/NAME.plist as its Info.plist and PROGRAM as Contents/MacOS/NAME-app. A DIR/NAME.app that is there is not
-# touched. Nothing in the bundle comes from the apps' sources but the program.
+# with bundle/NAME.plist as its Info.plist, PROGRAM as Contents/MacOS/NAME-app and the icon icon.sh makes from icons/NAME.svg
+# as Contents/Resources/NAME.icns (the plist names it as CFBundleIconFile). A DIR/NAME.app that is there is not touched.
+# Nothing in the bundle comes from the apps' sources but the program and the icon.
 set -u
 umask 022
 stop() { echo "STOP: bundle.sh: $*" >&2; exit 1; }
@@ -17,7 +18,9 @@ PLIST=$HERE/bundle/$NAME.plist
 [ -f "$PROGRAM" ] || stop "$PROGRAM is no file: the product $NAME-app was not built"
 APP=$DIR/$NAME.app
 [ ! -e "$APP" ] || stop "$APP is there already"
-mkdir -p "$APP/Contents/MacOS" || stop "cannot make $APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" || stop "cannot make $APP"
 cp "$PLIST" "$APP/Contents/Info.plist" && cp "$PROGRAM" "$APP/Contents/MacOS/$NAME-app" || stop "cannot copy into $APP"
-chmod 755 "$APP" "$APP/Contents" "$APP/Contents/MacOS" "$APP/Contents/MacOS/$NAME-app" && chmod 644 "$APP/Contents/Info.plist" \
+sh "$HERE/icon.sh" "$NAME" "$APP/Contents/Resources/$NAME.icns" || { rm -rf "${APP:?}"; stop "the icon of $NAME.app was not made, and $APP is removed"; }
+chmod 755 "$APP" "$APP/Contents" "$APP/Contents/MacOS" "$APP/Contents/MacOS/$NAME-app" "$APP/Contents/Resources" \
+  && chmod 644 "$APP/Contents/Info.plist" "$APP/Contents/Resources/$NAME.icns" \
   || stop "cannot set the modes of $APP"

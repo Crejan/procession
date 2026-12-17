@@ -58,12 +58,39 @@ fetches nothing.
 program and [`bundle/pledge.plist`](bundle/pledge.plist) or
 [`bundle/preserve.plist`](bundle/preserve.plist): identifier
 `de.c-it-work.procession.pledge.app` or `de.c-it-work.procession.preserve.app`,
-`LSMinimumSystemVersion` 13.0, nothing else in it. The views and the frame are in
+`CFBundleIconFile` the app's name, `LSMinimumSystemVersion` 13.0, nothing else in it.
+The bundle holds the Info.plist, the program and the icon
+(`Contents/Resources/pledge.icns`, `preserve.icns`). The views and the frame are in
 the program only, so a change of their source changes neither the bundle nor the
 package. `ci/package/package.sh` builds both from the commit's files for a release
 on a Mac, `ci/package/sign-mac.sh` signs them and puts them into the package,
 which installs them as `/Applications/pledge.app` and `/Applications/preserve.app`
 (`doc/mvp-install.md`, section 2).
+
+## The icons
+
+Each app has a plain vector icon, drawn with shapes only, 1024 by 1024 with the
+macOS margin: [`icons/pledge.svg`](icons/pledge.svg) (a key on blue) and
+[`icons/preserve.svg`](icons/preserve.svg) (a stack of storage on green). To
+change an icon, **replace that one file** with another SVG of the same size and
+keep its name; nothing else changes. Keep it to plain shapes (no text, no filter,
+no embedded image): the build reads it with the system's own SVG support, and
+art that is not plain may draw wrong or not at all.
+
+The build makes the `.icns` on the Mac: `bundle.sh` calls [`icon.sh`](icon.sh),
+which has [`icons/render.swift`](icons/render.swift) (`swift`, AppKit) draw the
+ten sizes of an iconset and packs them with `iconutil`. It stops, and removes the
+half-made bundle, where either tool is missing or draws nothing. The
+guest has neither tool: there only the source, the plist's key, the script's steps
+and the package's file lists are checked, not that an icon is drawn. That the SVG
+reads and the sizes come out right is shown by the first release run on a Mac,
+where Finder and Launchpad show the two icons instead of the generic one.
+
+Not an app: the key holder `pledge-key-holder.app` has none. Nobody opens it (a
+launch agent starts it from `/usr/local/libexec/pledge`, a place Finder does not
+show), and it is built, signed with its entitlements and profile, by
+`crates/p-ledge/mac` and not here. Where System Settings lists it under Login
+Items it may show a generic icon; that was not looked at.
 
 ## The hand check
 

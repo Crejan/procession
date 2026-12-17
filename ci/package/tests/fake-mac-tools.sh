@@ -307,7 +307,8 @@ DAEMON
         app_id=de.c-it-work.procession.$app.app
         if [ "$app" = pledge ] && [ "${FAKE_APP:-}" = otherid ]; then app_id=org.example.app; fi
         if [ "$app" = preserve ] && [ "${FAKE_APP:-}" = otherid-preserve ]; then app_id=org.example.app; fi
-        mkdir -p "$work/$name/apps/$app.app/Contents/MacOS" || exit 1
+        mkdir -p "$work/$name/apps/$app.app/Contents/MacOS" "$work/$name/apps/$app.app/Contents/Resources" || exit 1
+        echo "an icon" > "$work/$name/apps/$app.app/Contents/Resources/$app.icns"
         cat > "$work/$name/apps/$app.app/Contents/Info.plist" <<APP
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -315,6 +316,7 @@ DAEMON
 <dict>
 <key>CFBundleIdentifier</key><string>$app_id</string>
 <key>CFBundleExecutable</key><string>$app-app</string>
+<key>CFBundleIconFile</key><string>$app</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict>
 </plist>

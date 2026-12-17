@@ -106,7 +106,7 @@ words() {
 11.team com.apple.developer.team-identifier
 11.never get-task-allow
 12.run cmp $HOLDER_PROFILE $LIB/pledge-key-holder.app/Contents/embedded.provisionprofile
-39.run ls -ld $APP $APP/Contents/Info.plist $APP/Contents/MacOS/pledge-app; codesign --verify --strict --verbose=2 $APP; codesign --display --verbose=4 $APP
+39.run ls -ld $APP $APP/Contents/Info.plist $APP/Contents/MacOS/pledge-app $APP/Contents/Resources/pledge.icns; codesign --verify --strict --verbose=2 $APP; codesign --display --verbose=4 $APP
 39.owner root
 39.valid valid on disk
 39.satisfies satisfies its Designated Requirement
@@ -117,7 +117,7 @@ words() {
 40.run codesign --display --entitlements - $APP
 40.key [Key]
 40.xml <key>
-44.run ls -ld $PAPP $PAPP/Contents/Info.plist $PAPP/Contents/MacOS/preserve-app; codesign --verify --strict --verbose=2 $PAPP; codesign --display --verbose=4 $PAPP
+44.run ls -ld $PAPP $PAPP/Contents/Info.plist $PAPP/Contents/MacOS/preserve-app $PAPP/Contents/Resources/preserve.icns; codesign --verify --strict --verbose=2 $PAPP; codesign --display --verbose=4 $PAPP
 44.identifier Identifier=de.c-it-work.procession.preserve.app
 45.run codesign --display --entitlements - $PAPP
 13.run launchctl print gui/$(id -u)/$HOLDER_ID.asking
@@ -624,7 +624,7 @@ s_12() {
 # app_signature BUNDLE RUN IDENTIFIER: the installed app is root's alone and signed as a release's under IDENTIFIER.
 app_signature() {
   run "$2"
-  [ "$(grep -c '^[-d]' "$WORK/out")" = 3 ] || differ "expected the app at $1 with its list and its program; it said: $(said)"
+  [ "$(grep -c '^[-d]' "$WORK/out")" = 4 ] || differ "expected the app at $1 with its list, its program and its icon; it said: $(said)"
   awk -v owner="$(w 39.owner)" '/^[-d]/ && ($3 != owner || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w") { print "not root-only: " $0 }' "$WORK/out" > "$WORK/bad"
   [ ! -s "$WORK/bad" ] || differ "$(head -n 1 "$WORK/bad")"
   expect "$(w 39.valid)"; expect "$(w 39.satisfies)"

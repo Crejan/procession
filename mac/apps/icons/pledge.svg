@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- pledge's app icon: a key on blue. The source of Contents/Resources/pledge.icns (mac/apps/icon.sh makes it on the Mac).
+     Plain shapes only, 1024 by 1024, the macOS margin of 100 around the rounded square, no text and no font. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="#1f4e8c"/>
+  <circle cx="350" cy="512" r="140" fill="#ffffff"/>
+  <circle cx="350" cy="512" r="56" fill="#1f4e8c"/>
+  <rect x="470" y="480" width="300" height="64" rx="12" ry="12" fill="#ffffff"/>
+  <rect x="640" y="540" width="56" height="96" rx="8" ry="8" fill="#ffffff"/>
+  <rect x="714" y="540" width="56" height="64" rx="8" ry="8" fill="#ffffff"/>
+</svg>

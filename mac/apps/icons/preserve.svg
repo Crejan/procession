@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- preserve's app icon: a stack of storage, a backup, on green. The source of Contents/Resources/preserve.icns
+     (mac/apps/icon.sh makes it on the Mac). Plain shapes only, 1024 by 1024, the macOS margin of 100 around the rounded
+     square, no text and no font. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="#1d6b57"/>
+  <path d="M322 330 V694 A190 70 0 0 0 702 694 V330 Z" fill="#ffffff"/>
+  <path d="M322 474 A190 70 0 0 0 702 474" fill="none" stroke="#1d6b57" stroke-width="28"/>
+  <path d="M322 614 A190 70 0 0 0 702 614" fill="none" stroke="#1d6b57" stroke-width="28"/>
+  <ellipse cx="512" cy="330" rx="190" ry="70" fill="#ffffff" stroke="#1d6b57" stroke-width="28"/>
+</svg>

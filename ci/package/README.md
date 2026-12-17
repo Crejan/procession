@@ -224,13 +224,14 @@ libexec/agents/<pledge>.serve.plist       the property list of the launch agent 
                                           and <pledge>.target
 package/preinstall, postinstall           the package's scripts (crates/p-ledge/mac/package)
 package/uninstall.sh                      what a person runs to take the package away
-apps/pledge.app/                          pledge's app: Contents/Info.plist and Contents/MacOS/pledge-app
-apps/preserve.app/                        preserve's app: Contents/Info.plist and Contents/MacOS/preserve-app
+apps/pledge.app/                          pledge's app: Contents/Info.plist, Contents/MacOS/pledge-app, Contents/Resources/pledge.icns
+apps/preserve.app/                        preserve's app: Contents/Info.plist, Contents/MacOS/preserve-app, Contents/Resources/preserve.icns
 ```
 
 The apps are built with `swift`, which must be there, from `mac/apps` of the commit
 in a copy, and laid out by `mac/apps/bundle.sh`
-([`mac/apps/README.md`](../../mac/apps/README.md)). A compile that fails stops
+([`mac/apps/README.md`](../../mac/apps/README.md)), which has `mac/apps/icon.sh` draw the app's icon from its vector
+source with `swift` and `iconutil`. `sign-mac.sh` stops on a bundle that holds any file but those three. A compile that fails stops
 the script, which names the app and shows the compiler's `error:` lines with
 their paths in the commit.
 

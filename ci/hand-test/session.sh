@@ -172,9 +172,9 @@ paths_of() {
   window="$l/mac/dialog $l/mac/src/Wire.swift $l/mac/tools/dialog-drive :(exclude)$l/mac/dialog/scripted"
   asking="$s/dialog.rs $s/dialog_process.rs $s/holder.rs $s/holder_xpc.rs $s/holder_service.rs $s/holders.rs crates/p-ermit/src/xpc.rs"
   # The app's own files. That its front ends and pledge understand each other, the sweep's step mac-apps shows.
-  app="mac/apps/Package.swift mac/apps/Sources/SocketClient mac/apps/Sources/PledgeModel mac/apps/Sources/AppFrame mac/apps/Sources/PledgeApp mac/apps/bundle.sh mac/apps/bundle/pledge.plist"
+  app="mac/apps/Package.swift mac/apps/Sources/SocketClient mac/apps/Sources/PledgeModel mac/apps/Sources/AppFrame mac/apps/Sources/PledgeApp mac/apps/bundle.sh mac/apps/icon.sh mac/apps/icons/pledge.svg mac/apps/icons/render.swift mac/apps/bundle/pledge.plist"
   # preserve's app's own files, likewise.
-  papp="mac/apps/Package.swift mac/apps/Sources/SocketClient mac/apps/Sources/PreserveModel mac/apps/Sources/AppFrame mac/apps/Sources/PreserveApp mac/apps/bundle.sh mac/apps/bundle/preserve.plist"
+  papp="mac/apps/Package.swift mac/apps/Sources/SocketClient mac/apps/Sources/PreserveModel mac/apps/Sources/AppFrame mac/apps/Sources/PreserveApp mac/apps/bundle.sh mac/apps/icon.sh mac/apps/icons/preserve.svg mac/apps/icons/render.swift mac/apps/bundle/preserve.plist"
   case $1 in
     sweep) echo ". :(exclude)*.md" ;;
     pledgeappbuild) echo "$app mac/apps/Sources/FrontChecks" ;;

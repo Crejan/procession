@@ -6,6 +6,8 @@
     <string>de.c-it-work.procession.pledge.app</string>
     <key>CFBundleName</key>
     <string>pledge</string>
+    <key>CFBundleIconFile</key>
+    <string>pledge</string>
     <key>CFBundleExecutable</key>
     <string>pledge-app</string>
     <key>CFBundlePackageType</key>

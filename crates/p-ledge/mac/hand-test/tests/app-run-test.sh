@@ -27,11 +27,12 @@ ok() { printf 'ok: %s\n' "$1"; }
 bad() { printf 'FAILED: %s\n' "$1"; FAILS=$((FAILS + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1"; tail -n 30 "$T/out" 2> /dev/null | sed 's/^/    | /'; fi; }
 
-# A checkout with the script and the real bundle.sh and Info.plist.
+# A checkout with the script and the real bundle.sh, icon.sh and Info.plist.
 REPO=$T/repo
-mkdir -p "$REPO/crates/p-ledge/mac/hand-test" "$REPO/mac/apps/bundle" "$T/home" "$T/stubs" "$T/b"
+mkdir -p "$REPO/crates/p-ledge/mac/hand-test" "$REPO/mac/apps/bundle" "$REPO/mac/apps/icons" "$T/home" "$T/stubs" "$T/b"
 cp "$HERE/../app-run.sh" "$HERE/../found.sh" "$REPO/crates/p-ledge/mac/hand-test/"
-cp "$ROOT/mac/apps/bundle.sh" "$REPO/mac/apps/"
+cp "$ROOT/mac/apps/bundle.sh" "$ROOT/mac/apps/icon.sh" "$REPO/mac/apps/"
+cp "$ROOT/mac/apps/icons/pledge.svg" "$ROOT/mac/apps/icons/render.swift" "$REPO/mac/apps/icons/"
 cp "$ROOT/mac/apps/bundle/pledge.plist" "$REPO/mac/apps/bundle/"
 ( cd "$REPO" && git init -q . && git config user.email t@example.org && git config user.name t && git add -A && git commit -q -m one ) || exit 2
 
@@ -56,11 +57,19 @@ S
 stub swift <<'S'
 #!/bin/sh
 [ "$1" = --version ] && { echo "Swift version 0.0 (stand-in)"; exit 0; }
+# The icon's drawing, which icon.sh runs: the ten files of an iconset.
+case "$1" in */render.swift) for n in 16x16 16x16@2x 32x32 32x32@2x 128x128 128x128@2x 256x256 256x256@2x 512x512 512x512@2x; do echo png > "$3/icon_$n.png"; done; exit 0 ;; esac
 show=0
 while [ "$#" -gt 0 ]; do case "$1" in --scratch-path) out=$2/release; shift ;; --show-bin-path) show=1 ;; esac; shift; done
 [ "$show" = 0 ] || { echo "$out"; exit 0; }
 if [ -e "$STUBS/red" ]; then echo "$STUBS/mac/apps/Sources/PledgeApp/KeysPane.swift:3:1: error: stand-in"; exit 1; fi
 mkdir -p "$out" && cp "$STUBS/front-checks" "$STUBS/pledge-app" "$out/"
+S
+# iconutil packs the iconset into the one file.
+stub iconutil <<'S'
+#!/bin/sh
+[ "$1 $2" = "-c icns" ] && [ "$3" = -o ] && [ -d "$5" ] || exit 2
+echo icns > "$4"
 S
 . "$HERE/../found.sh"
 export STANDIN_HELPERS=$HERE/../found.sh

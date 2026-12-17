@@ -6,6 +6,8 @@
     <string>de.c-it-work.procession.preserve.app</string>
     <key>CFBundleName</key>
     <string>preserve</string>
+    <key>CFBundleIconFile</key>
+    <string>preserve</string>
     <key>CFBundleExecutable</key>
     <string>preserve-app</string>
     <key>CFBundlePackageType</key>

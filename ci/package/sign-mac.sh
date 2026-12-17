@@ -350,18 +350,19 @@ plist=$UNPACKED/libexec/agents/$PRESERVE_SERVE_ID.plist
   && [ "$(plutil -extract ProgramArguments.2 raw -o - "$plist" 2> /dev/null)" = '' ] \
   || stop "the property list of $PRESERVE_SERVE_ID in $NAME.tar.gz does not name the label $PRESERVE_SERVE_ID, the program $PRESERVE_PROGRAM and the one argument serve"
 for app in $APPS; do
-  for f in "apps/$app.app/Contents/Info.plist" "apps/$app.app/Contents/MacOS/$app-app"; do
+  for f in "apps/$app.app/Contents/Info.plist" "apps/$app.app/Contents/MacOS/$app-app" "apps/$app.app/Contents/Resources/$app.icns"; do
     if [ -L "$UNPACKED/$f" ] || [ ! -f "$UNPACKED/$f" ]; then stop "$NAME.tar.gz has no $f: build it: $BUILD"; fi
     grep -q -e "^[0-9a-f]\{64\}  $f\$" "$UNPACKED/SHA256SUMS" || stop "the SHA256SUMS in $NAME.tar.gz does not name $f"
   done
-  # Nothing else is in the bundle: what is signed is the property list and the one program.
-  [ "$(cd "$UNPACKED/apps/$app.app" && find . ! -type d | sort | tr '\n' ' ')" = "./Contents/Info.plist ./Contents/MacOS/$app-app " ] \
-    || stop "apps/$app.app in $NAME.tar.gz holds something else than its Info.plist and its program: build it: $BUILD"
+  # Nothing else is in the bundle: what is signed is the property list, the one program and the icon.
+  [ "$(cd "$UNPACKED/apps/$app.app" && find . ! -type d | sort | tr '\n' ' ')" = "./Contents/Info.plist ./Contents/MacOS/$app-app ./Contents/Resources/$app.icns " ] \
+    || stop "apps/$app.app in $NAME.tar.gz holds something else than its Info.plist, its program and its icon: build it: $BUILD"
   plist=$UNPACKED/apps/$app.app/Contents/Info.plist
   [ "$(plutil -extract CFBundleIdentifier raw -expect string -o - "$plist" 2> /dev/null)" = "$IDENTIFIERS.$app.app" ] \
     && [ "$(plutil -extract CFBundleExecutable raw -expect string -o - "$plist" 2> /dev/null)" = "$app-app" ] \
     && [ "$(plutil -extract LSMinimumSystemVersion raw -expect string -o - "$plist" 2> /dev/null)" = "$APP_MINIMUM_MACOS" ] \
-    || stop "the Info.plist of apps/$app.app in $NAME.tar.gz does not name the identifier $IDENTIFIERS.$app.app, the program $app-app and the minimum system $APP_MINIMUM_MACOS"
+    && [ "$(plutil -extract CFBundleIconFile raw -expect string -o - "$plist" 2> /dev/null)" = "$app" ] \
+    || stop "the Info.plist of apps/$app.app in $NAME.tar.gz does not name the identifier $IDENTIFIERS.$app.app, the program $app-app, the icon $app and the minimum system $APP_MINIMUM_MACOS"
 done
 echo "   commit: $COMMIT"
 echo "   archive: $NAME.tar.gz of $BUILT, both digests checked"
