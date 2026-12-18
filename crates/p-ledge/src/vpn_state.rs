@@ -269,7 +269,7 @@ fn say_as(what: &str, why: &str) {
 }
 
 /// The code a refused certificate is answered with; the reason is said on pledge's terminal.
-fn code_of(refused: &Refused) -> Code {
+pub(crate) fn code_of(refused: &Refused) -> Code {
     match refused {
         Refused::OtherSite => Code::OtherSite,
         Refused::OtherPerson => Code::OtherPerson,

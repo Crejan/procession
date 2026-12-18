@@ -44,12 +44,12 @@ pub fn of(shared: &Shared) -> Value {
 
 /// The VPN of the bundle pledge was set up with, and the profile it wrote for it; `null` where it was set up with no
 /// VPN. What cannot be read is `problem`.
-fn vpn(shared: &Shared) -> Value {
+pub(crate) fn vpn(shared: &Shared) -> Value {
     let state = shared.state_dir();
     let site = match crate::vpn_state::site_of(state) {
         Ok(Some(site)) => site,
         Ok(None) => return Value::Null,
-        Err(e) => return json!({"problem": e.to_string()}),
+        Err(e) => return json!({"code": "unavailable", "problem": e.to_string()}),
     };
     let profile = match crate::vpn_state::written(state) {
         Ok(Some(w)) => json!({
@@ -57,7 +57,7 @@ fn vpn(shared: &Shared) -> Value {
             "waits": w.waits,
         }),
         Ok(None) => Value::Null,
-        Err(e) => json!({"problem": e.to_string()}),
+        Err(e) => json!({"code": "unavailable", "problem": e.to_string()}),
     };
     let certificate = crate::vpn_state::kept(state).ok().flatten().map(|held| held.not_before.to_string());
     json!({

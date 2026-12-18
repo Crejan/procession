@@ -1065,7 +1065,11 @@ path from the answer; it stays on the machine, where such a program can write
 - **`events.subscribe`**: after the reply, whose `seq` is the last entry written before it, every
   entry of the record as it is written, as `{type: "event", name, seq, data}` (`name` is the
   entry's `event` or its `type`, `data` the entry as `record` gives it), and the changes of jobs as
-  `{type: "event", name: "job", data}` with no `seq`. Every fact in an event is also in a list or
+  `{type: "event", name: "job", data}` with no `seq`, and the state of the VPN as
+  `{type: "event", name: "vpn", data}` with no `seq`: `data` is the whole of `status.vpn`, sent whenever
+  that is another than it was (a setup that keeps the bundle's `vpn`, the commands `vpn.certificate`,
+  `vpn.profile` and `vpn.retire`, the look `pledge serve` takes at a renewal every five minutes; the
+  renewal's state, `due` and `expired` included, has no record entry of its own). Every fact in an event is also in a list or
   the record: a front end reads state, subscribes, and after a gap reads `record` from the `seq` it
   last saw (point 2). Events go to every subscriber (point 7). A subscriber with 256 events waiting
   is dropped, never waited for: it gets `{name: "lost"}` after what was waiting, and may subscribe
@@ -1082,10 +1086,28 @@ path from the answer; it stays on the machine, where such a program can write
   signature (a front end can decline and never approve), `pledge` where pledge's own dialog asks
   (a shared, confirmed or delegation key without that protection), `none` where nobody does
   (point 4). `protection` stays.
+- **`vpn`**, in `keys.list` and `status`, says in codes what an app words: `keys.list`'s `vpn` has
+  `usable`, `certificate` and `not_after`, and where the key cannot be used `code`, `bad-vpn-key`
+  for the key and `unavailable` for what pledge keeps of the VPN, beside `problem`, the sentence
+  for the terminal. `status.vpn` has `code` (`unavailable`) beside `problem`, in the same two places
+  it has one (the VPN and its profile), and `renewal.cause` beside `why`, the sentence: `scheduled`
+  has none; `due` is `not-tried`; `retrying` is one of `unreachable` (the signer was not reached),
+  `timed-out` (no answer in 90 seconds), `unexpected-status` (an answer that is none of the two a
+  renewal is answered with), `tls` (the connection failed), `local` (what pledge keeps, or the
+  bundle's signer address, cannot be used); `refused` is one of `rejected` (400, 401, 403 or the
+  alert `access_denied`), `revoked`, `expired`, `unknown-certificate`, `bad-certificate` (the TLS
+  alert that names it); `unusable` is the code of the check the answer fails, as `vpn.certificate`
+  gives it (`other-site`, `other-person`, `not-newer`, `bad-vpn-certificate`); `expired` is `ended`.
+  The sentences `why` and `problem` are for pledge's terminal; an app words from the codes.
 
-**pledge's app** ([`mac/apps/`](../../mac/apps/README.md)) is such a front end: keys, programs,
-delegations and the record. It can make a shared key, retire a key, admit, block or forget a program
-and withdraw a delegation; what widens keeps pledge's own check. *As built*: its socket client and
+**pledge's app** ([`mac/apps/`](../../mac/apps/README.md)) is such a front end: keys, the VPN,
+programs, delegations and the record. It can make a shared key, retire a key, admit, block or forget
+a program and withdraw a delegation; what widens keeps pledge's own check. For the VPN it takes only
+what pledge gives in codes (`status.vpn`, `keys.list`'s `vpn`, the event `vpn`) and calls the three
+commands there are, `vpn.certificate` with a file of at most 16 KiB it read, `vpn.profile` and
+`vpn.retire`; it words every state itself and shows no sentence of pledge's (`why`, `problem`,
+`told`) and no path. The profile is installed in System Settings by the person, as from the command
+line. preserve's app calls no `vpn.*` and hears nothing of the VPN. *As built*: its socket client and
 what it makes of the answers are checked on Linux against a real `pledge serve` of the development
 form; its SwiftUI views have never been compiled and nothing of it has run on a Mac. The Mac
 package has it as `/Applications/pledge.app`, signed under `de.c-it-work.procession.pledge.app`
@@ -1470,7 +1492,7 @@ start of the certificate it was written for, its identities), read from
 certificate from <start>: <identities>`, with a note where a later certificate
 has no profile, and where the profile was written after a renewal and has not
 been handed over since, that it waits for the person and that `pledge vpn
-profile` opens it. A second line says how the renewal stands: when it is due and
+profile` opens it. A second line says how the renewal stands (the member `cause` is its code, section 7): when it is due and
 when the certificate ends, or that the signer refuses it (enrol again), that its
 answer is not a certificate pledge takes, that it is being tried again with the
 reason, or that the certificate has ended. There is no line for a pledge set up

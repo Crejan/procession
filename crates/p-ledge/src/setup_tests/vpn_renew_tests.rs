@@ -287,3 +287,75 @@ fn a_signer_that_cannot_be_reached_is_tried_again_after_an_hour_and_nothing_is_r
     // A machine that is no Mac has no profile to open.
     assert_eq!(error(&call(&rig, "vpn.profile", &json!({}))), "no-profile");
 }
+
+#[test]
+fn every_renewal_state_but_scheduled_has_a_cause_code() {
+    let cause = |rig: &Rig| vpn_status(rig)["renewal"]["cause"].clone();
+    let (rig, pki, _key, clock) = certified_on(FakeMac::default());
+    assert_eq!(cause(&rig), Value::Null, "scheduled");
+    clock.store(DUE, Ordering::SeqCst);
+    assert_eq!(cause(&rig), "not-tried", "due");
+    let mut signer = Signer::new(&pki, Vec::new());
+    signer.down = true;
+    step(&rig.shared, &signer);
+    assert_eq!(cause(&rig), "unreachable", "retrying");
+    clock.store(DUE + 3_700, Ordering::SeqCst);
+    let broken = Signer::new(&pki, answer("503 Service Unavailable", "", false));
+    step(&rig.shared, &broken);
+    assert_eq!(cause(&rig), "unexpected-status", "retrying");
+    clock.store(DUE + 7_400, Ordering::SeqCst);
+    let refuses = Signer::new(&pki, answer("401 Unauthorized", r#"{"message":"revoked"}"#, false));
+    step(&rig.shared, &refuses);
+    assert_eq!((vpn_status(&rig)["renewal"]["state"].clone(), cause(&rig)), ("refused".into(), "rejected".into()));
+    clock.store(1_800_000_000 + 46 * 86_400, Ordering::SeqCst);
+    assert_eq!((vpn_status(&rig)["renewal"]["state"].clone(), cause(&rig)), ("expired".into(), "ended".into()));
+
+    // An answer that is no certificate pledge takes says which check it fails, in the codes of `vpn.certificate`.
+    let (rig, pki, key2, clock) = certified_on(FakeMac::default());
+    clock.store(DUE, Ordering::SeqCst);
+    let wrong = Signer::new(&pki, answer("201 Created", &renewed(&pki, &key2, &["kim@mail.example"]), false));
+    step(&rig.shared, &wrong);
+    assert_eq!(
+        (vpn_status(&rig)["renewal"]["state"].clone(), cause(&rig)),
+        ("unusable".into(), "bad-vpn-certificate".into())
+    );
+}
+
+#[test]
+fn the_vpn_event_carries_the_whole_vpn_state() {
+    let host = FakeMac::a_mac();
+    let (rig, pki, key, clock) = certified_on(host);
+    let events = rig.shared.bus.subscribe().events;
+    let last_vpn = || {
+        let mut last = None;
+        for event in events.try_iter() {
+            assert_eq!(event["type"], "event");
+            if event["name"] == "vpn" {
+                assert!(event.get("seq").is_none(), "a state's change has no seq: {event}");
+                last = Some(event["data"].clone());
+            }
+        }
+        last
+    };
+    clock.store(DUE, Ordering::SeqCst);
+    let mut down = Signer::new(&pki, Vec::new());
+    down.down = true;
+    step(&rig.shared, &down);
+    let told = last_vpn().expect("the renewal's state changed: the event");
+    assert_eq!(told, vpn_status(&rig));
+    assert_eq!(told["renewal"]["state"], "retrying");
+    // Nothing changed: nothing is said.
+    step(&rig.shared, &down);
+    assert_eq!(last_vpn(), None);
+
+    clock.store(DUE + 3_700, Ordering::SeqCst);
+    step(&rig.shared, &Signer::new(&pki, answer("201 Created", &renewed(&pki, &key, &[ADMINS, USERS]), true)));
+    let told = last_vpn().expect("renewed");
+    assert_eq!(told, vpn_status(&rig));
+    assert_eq!(told["profile"]["waits"], true);
+
+    assert_eq!(call(&rig, "vpn.profile", &json!({}))["result"], "ok");
+    let told = last_vpn().expect("opened: nothing waits any more");
+    assert_eq!(told, vpn_status(&rig));
+    assert_eq!(told["profile"]["waits"], false);
+}

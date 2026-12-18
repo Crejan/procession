@@ -52,11 +52,11 @@ pub(crate) enum State {
     #[default]
     Waiting,
     /// The last try failed for a reason that may pass; the next is an hour after `at`.
-    Retrying { at: i64, why: String },
+    Retrying { at: i64, why: String, cause: &'static str },
     /// The signer refuses to renew the certificate that starts at `for_start`: the person has to enrol again.
-    Refused { for_start: i64, why: String },
+    Refused { for_start: i64, why: String, cause: &'static str },
     /// The signer answered, and what it answered fails a check: not a certificate pledge takes.
-    Unusable { for_start: i64, why: String },
+    Unusable { for_start: i64, why: String, cause: &'static str },
     /// The certificate that starts at `for_start` has ended: nothing is renewed after the end.
     Expired { for_start: i64 },
 }
@@ -87,15 +87,15 @@ pub(crate) fn status(shared: &Shared) -> Value {
     let (start, end) = (held.not_before.unix(), held.not_after.unix());
     let due = due(start, end);
     let time = |at: i64| Timestamp::from_unix(at).map(|at| at.to_string());
-    let (state, why) = match shared.renewal.get() {
-        _ if now >= end => ("expired", None),
-        State::Refused { for_start, why } if for_start == start => ("refused", Some(why)),
-        State::Unusable { for_start, why } if for_start == start => ("unusable", Some(why)),
-        State::Retrying { why, .. } => ("retrying", Some(why)),
-        _ if now >= due => ("due", None),
-        _ => ("scheduled", None),
+    let (state, why, cause) = match shared.renewal.get() {
+        _ if now >= end => ("expired", None, Some("ended")),
+        State::Refused { for_start, why, cause } if for_start == start => ("refused", Some(why), Some(cause)),
+        State::Unusable { for_start, why, cause } if for_start == start => ("unusable", Some(why), Some(cause)),
+        State::Retrying { why, cause, .. } => ("retrying", Some(why), Some(cause)),
+        _ if now >= due => ("due", None, Some("not-tried")),
+        _ => ("scheduled", None, None),
     };
-    json!({"state": state, "why": why, "due": time(due), "not_after": time(end)})
+    json!({"state": state, "cause": cause, "why": why, "due": time(due), "not_after": time(end)})
 }
 
 /// The moment a certificate valid from `start` to `end` (unix seconds) is renewed.
@@ -168,13 +168,19 @@ fn holding(shared: &Shared) -> Result<Option<Holding>, String> {
     Ok(Some(Holding { site, point, key, kept: held }))
 }
 
-/// One look: renews the certificate if it is due and nothing holds the renewal back.
+/// One look: renews the certificate if it is due and nothing holds the renewal back, and tells the subscribers if the
+/// VPN's state is another than it was.
 pub(crate) fn step(shared: &Shared, dial: &dyn Dial) {
+    look(shared, dial);
+    shared.vpn_changed();
+}
+
+fn look(shared: &Shared, dial: &dyn Dial) {
     let now = shared.now().unix();
     let mut held = match holding(shared) {
         Ok(Some(held)) => held,
         Ok(None) => return,
-        Err(why) => return later(shared, now, &why),
+        Err(why) => return later(shared, now, &why, LOCAL),
     };
     renew(shared, dial, &held, now);
     wipe(&mut held.key);
@@ -218,12 +224,16 @@ fn renew(shared: &Shared, dial: &dyn Dial, held: &Holding, now: i64) {
                         "pledge: the VPN certificate of {site} is not renewed: {why}. The profile and the certificate pledge \
                          holds stay; tell an administrator. pledge does not try again until it is started again."
                     );
-                    shared.renewal.set(State::Unusable { for_start: start, why: bounded(&why) });
+                    shared.renewal.set(State::Unusable {
+                        for_start: start,
+                        why: bounded(&why),
+                        cause: crate::vpn_state::code_of(&refused).as_str(),
+                    });
                 }
-                Err(NotKept::Other(why)) => later(shared, now, &why),
+                Err(NotKept::Other(why)) => later(shared, now, &why, LOCAL),
             }
         }
-        Verdict::Refused(why) => {
+        Verdict::Refused(why, cause) => {
             shared.event("vpn-renewal-refused", json!({"site": site, "why": bounded(&why)}));
             eprintln!(
                 "pledge: the signer refuses to renew the VPN certificate of {site} ({why}). {} The profile `{site} VPN` \
@@ -231,19 +241,19 @@ fn renew(shared: &Shared, dial: &dyn Dial, held: &Holding, now: i64) {
                 enrol_again(),
                 held.kept.not_after,
             );
-            shared.renewal.set(State::Refused { for_start: start, why: bounded(&why) });
+            shared.renewal.set(State::Refused { for_start: start, why: bounded(&why), cause });
         }
-        Verdict::Later(why) => later(shared, now, &why),
+        Verdict::Later(why, cause) => later(shared, now, &why, cause),
     }
 }
 
 /// A renewal that did not work out and may another time: said when the reason is a new one, tried again an hour after.
-fn later(shared: &Shared, now: i64, why: &str) {
+fn later(shared: &Shared, now: i64, why: &str, cause: &'static str) {
     let why = bounded(why);
     if !matches!(shared.renewal.get(), State::Retrying { why: ref said, .. } if *said == why) {
         eprintln!("pledge: the VPN certificate is not renewed: {why}; trying again in about an hour");
     }
-    shared.renewal.set(State::Retrying { at: now, why });
+    shared.renewal.set(State::Retrying { at: now, why, cause });
 }
 
 fn bounded(text: &str) -> String {
@@ -306,18 +316,18 @@ enum Reply {
     Http { status: u16, body: Vec<u8> },
     /// The TLS connection failed.
     Tls(io::Error),
-    /// Anything else: not reached, no answer in time, not an HTTP answer.
-    Other(String),
+    /// Anything else, with the code of `cause`: not reached, no answer in time, not an HTTP answer.
+    Other(String, &'static str),
 }
 
 /// What pledge does with it.
 enum Verdict {
     /// The renewed certificate and the intermediate, one PEM each.
     Issued([String; 2]),
-    /// The signer will not renew this certificate. The person has to enrol again.
-    Refused(String),
-    /// Not now; another time may work.
-    Later(String),
+    /// The signer will not renew this certificate, with the code of the cause. The person has to enrol again.
+    Refused(String, &'static str),
+    /// Not now; another time may work, with the code of the cause.
+    Later(String, &'static str),
 }
 
 #[derive(Deserialize)]
@@ -339,14 +349,14 @@ fn verdict(reply: Reply) -> Verdict {
     match reply {
         Reply::Http { status: 200 | 201, body } => match serde_json::from_slice::<Issued>(&body) {
             Ok(Issued { crt, ca }) => Verdict::Issued([crt, ca]),
-            Err(_) => Verdict::Later("the signer's answer is not what a renewal is answered with".into()),
+            Err(_) => Verdict::Later("the signer's answer is not what a renewal is answered with".into(), UNEXPECTED),
         },
         Reply::Http { status: status @ (400 | 401 | 403), body } => {
             let message = serde_json::from_slice::<Said>(&body).ok().and_then(|said| said.message);
             let message = message.map_or_else(String::new, |message| format!(": {}", bounded(&message)));
-            Verdict::Refused(format!("it answered {status}{message}"))
+            Verdict::Refused(format!("it answered {status}{message}"), "rejected")
         }
-        Reply::Http { status, .. } => Verdict::Later(format!("the signer answered {status}")),
+        Reply::Http { status, .. } => Verdict::Later(format!("the signer answered {status}"), UNEXPECTED),
         Reply::Tls(e) => match e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
             Some(rustls::Error::AlertReceived(
                 alert @ (AlertDescription::BadCertificate
@@ -356,10 +366,26 @@ fn verdict(reply: Reply) -> Verdict {
                 | AlertDescription::CertificateUnknown
                 | AlertDescription::UnknownCA
                 | AlertDescription::AccessDenied),
-            )) => Verdict::Refused(format!("it does not accept the certificate: {alert:?}")),
-            _ => Verdict::Later(format!("the TLS connection to the signer failed: {e}")),
+            )) => Verdict::Refused(format!("it does not accept the certificate: {alert:?}"), alert_cause(*alert)),
+            _ => Verdict::Later(format!("the TLS connection to the signer failed: {e}"), "tls"),
         },
-        Reply::Other(why) => Verdict::Later(why),
+        Reply::Other(why, cause) => Verdict::Later(why, cause),
+    }
+}
+
+/// The cause of a renewal that did not work out because of something here: pledge's own files, or the bundle's signer.
+const LOCAL: &str = "local";
+/// The cause of an answer that is none of the two a renewal is answered with.
+const UNEXPECTED: &str = "unexpected-status";
+
+/// The code of the TLS alert with which the signer refuses the certificate.
+fn alert_cause(alert: AlertDescription) -> &'static str {
+    match alert {
+        AlertDescription::CertificateRevoked => "revoked",
+        AlertDescription::CertificateExpired => "expired",
+        AlertDescription::CertificateUnknown | AlertDescription::UnknownCA => "unknown-certificate",
+        AlertDescription::AccessDenied => "rejected",
+        _ => "bad-certificate",
     }
 }
 
@@ -402,18 +428,18 @@ fn signer_parts(signer: &str) -> Option<(&str, u16, &str)> {
 /// client's identity.
 fn ask(vpn: &Vpn, held: &Holding, dial: &dyn Dial, now: i64) -> Reply {
     let Some((host, port, authority)) = signer_parts(&vpn.signer) else {
-        return Reply::Other("the bundle's signer is no address pledge can use".into());
+        return Reply::Other("the bundle's signer is no address pledge can use".into(), LOCAL);
     };
     let config = match client_config(vpn, held, now) {
         Ok(config) => config,
-        Err(why) => return Reply::Other(format!("pledge cannot make the connection: {why}")),
+        Err(why) => return Reply::Other(format!("pledge cannot make the connection: {why}"), LOCAL),
     };
     let Ok(name) = ServerName::try_from(host.to_owned()) else {
-        return Reply::Other("the bundle's signer is no name a certificate can have".into());
+        return Reply::Other("the bundle's signer is no name a certificate can have".into(), LOCAL);
     };
     let mut wire = match dial.connect(host, port) {
         Ok(wire) => wire,
-        Err(e) => return Reply::Other(format!("the signer {host} cannot be reached: {e}")),
+        Err(e) => return Reply::Other(format!("the signer {host} cannot be reached: {e}"), "unreachable"),
     };
     let mut connection = match ClientConnection::new(config, name) {
         Ok(connection) => connection,
@@ -432,7 +458,7 @@ fn ask(vpn: &Vpn, held: &Holding, dial: &dyn Dial, now: i64) -> Reply {
     let mut chunk = [0_u8; 4096];
     loop {
         if Instant::now() > end {
-            return Reply::Other("the signer did not answer in time".into());
+            return Reply::Other("the signer did not answer in time".into(), "timed-out");
         }
         match tls.read(&mut chunk) {
             Ok(0) => break,
@@ -440,18 +466,18 @@ fn ask(vpn: &Vpn, held: &Holding, dial: &dyn Dial, now: i64) -> Reply {
             // The signer closed without a TLS close: what came is judged as it stands.
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                return Reply::Other("the signer did not answer in time".into());
+                return Reply::Other("the signer did not answer in time".into(), "timed-out");
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Reply::Tls(e),
         }
         if answer.len() > MAX_ANSWER {
-            return Reply::Other("the signer's answer is longer than a renewal's".into());
+            return Reply::Other("the signer's answer is longer than a renewal's".into(), UNEXPECTED);
         }
     }
     match http(&answer) {
         Some((status, body)) => Reply::Http { status, body },
-        None => Reply::Other("the signer's answer is not a whole HTTP answer".into()),
+        None => Reply::Other("the signer's answer is not a whole HTTP answer".into(), UNEXPECTED),
     }
 }
 
@@ -529,19 +555,20 @@ mod tests {
         let crt = r#"{"crt":"A","ca":"B"}"#;
         assert!(matches!(verdict(http(201, crt)), Verdict::Issued([a, b]) if (a.as_str(), b.as_str()) == ("A", "B")));
         for status in [400, 401, 403] {
-            let Verdict::Refused(why) = verdict(http(status, r#"{"status":401,"message":"certificate is revoked"}"#))
+            let Verdict::Refused(why, "rejected") =
+                verdict(http(status, r#"{"status":401,"message":"certificate is revoked"}"#))
             else {
                 panic!("{status} is a refusal")
             };
             assert!(why.contains("certificate is revoked") && why.contains(&status.to_string()), "{why}");
         }
         for status in [404, 429, 500, 502, 503] {
-            assert!(matches!(verdict(http(status, "")), Verdict::Later(_)), "{status}");
+            assert!(matches!(verdict(http(status, "")), Verdict::Later(..)), "{status}");
         }
-        assert!(matches!(verdict(http(201, "not json")), Verdict::Later(_)));
+        assert!(matches!(verdict(http(201, "not json")), Verdict::Later(..)));
         let alert = |alert| Reply::Tls(io::Error::new(io::ErrorKind::InvalidData, rustls::Error::AlertReceived(alert)));
-        assert!(matches!(verdict(alert(AlertDescription::CertificateRevoked)), Verdict::Refused(_)));
-        assert!(matches!(verdict(alert(AlertDescription::InternalError)), Verdict::Later(_)));
-        assert!(matches!(verdict(Reply::Other("down".into())), Verdict::Later(_)));
+        assert!(matches!(verdict(alert(AlertDescription::CertificateRevoked)), Verdict::Refused(_, "revoked")));
+        assert!(matches!(verdict(alert(AlertDescription::InternalError)), Verdict::Later(_, "tls")));
+        assert!(matches!(verdict(Reply::Other("down".into(), "unreachable")), Verdict::Later(_, "unreachable")));
     }
 }

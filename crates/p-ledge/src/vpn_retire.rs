@@ -29,11 +29,13 @@ pub(crate) fn is_held(state: &Path) -> Result<bool> {
 /// What `keys.list` says of the VPN key, beside the keys: `None` where there is none. A key that cannot be used is
 /// listed all the same, since retiring is the way out of it.
 pub(crate) fn listed(state: &Path) -> Option<Value> {
-    let unusable = |problem: &dyn std::fmt::Display| Some(json!({"usable": false, "problem": problem.to_string()}));
+    let unusable = |code: &str, problem: &dyn std::fmt::Display| {
+        Some(json!({"usable": false, "code": code, "problem": problem.to_string()}))
+    };
     let held = match VpnKey::held(state) {
         Ok(Some(held)) => held,
         Ok(None) => return None,
-        Err(e) => return unusable(&e),
+        Err(e) => return unusable("bad-vpn-key", &e),
     };
     match kept(state) {
         // A certificate kept for another key is not this key's.
@@ -41,7 +43,7 @@ pub(crate) fn listed(state: &Path) -> Option<Value> {
             Some(json!({"usable": true, "certificate": true, "not_after": certificate.not_after.to_string()}))
         }
         Ok(_) => Some(json!({"usable": true, "certificate": false})),
-        Err(e) => unusable(&e),
+        Err(e) => unusable("unavailable", &e),
     }
 }
 

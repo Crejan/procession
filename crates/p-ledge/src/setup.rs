@@ -296,6 +296,7 @@ fn keep(shared: &Shared, key: Option<&mut VpnKey>, content: &Content) -> crate::
     // What the checks of the certificate that comes back need of the bundle.
     if let Some(vpn) = &content.vpn {
         crate::vpn_state::keep_site(shared.state_dir(), &content.site, &content.person, vpn)?;
+        shared.vpn_changed();
     }
     Ok(made)
 }

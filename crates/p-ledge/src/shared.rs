@@ -192,6 +192,8 @@ pub struct Shared {
     pub renewal: crate::vpn_renew::Renewal,
     /// Who is subscribed to events on `control.sock`.
     pub bus: crate::events::Bus,
+    /// `status.vpn` as it was when the event `vpn` was last due ([`vpn_changed`](Shared::vpn_changed)).
+    vpn_seen: Mutex<Option<Value>>,
     /// The long work `control.sock` was asked for.
     pub jobs: crate::jobs::Jobs,
 }
@@ -288,6 +290,7 @@ impl Shared {
             making_waited: std::sync::atomic::AtomicUsize::new(0),
             renewal: crate::vpn_renew::Renewal::default(),
             bus: crate::events::Bus::default(),
+            vpn_seen: Mutex::new(None),
             jobs: crate::jobs::Jobs::default(),
         };
         shared.load_programs()?;
@@ -539,6 +542,19 @@ impl Shared {
         }
         self.reload_keys()?;
         Ok(key)
+    }
+
+    /// Says to every subscriber, as the event `vpn`, what `status.vpn` is now, where it is not what it was when this
+    /// last looked. Called where the VPN's state can have changed: a setup, the commands `vpn.*`, a renewal's look.
+    /// Without a subscriber it still remembers, so that a subscriber that read `status` first misses no change.
+    pub(crate) fn vpn_changed(&self) {
+        let now = crate::status::vpn(self);
+        let Ok(mut seen) = self.vpn_seen.lock() else { return };
+        if seen.as_ref() == Some(&now) {
+            return;
+        }
+        *seen = Some(now.clone());
+        self.bus.publish(&crate::events::of_state("vpn", now));
     }
 
     /// Records an event. A failure is reported on standard error: events

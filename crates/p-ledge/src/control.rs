@@ -520,6 +520,12 @@ struct ProgramArgs {
     scope: Option<String>,
 }
 
+/// What a command that can change the VPN's state answered, after the subscribers were told what that state is.
+fn vpn_changed(shared: &Shared, answer: Result<Value, Code>) -> Result<Value, Code> {
+    shared.vpn_changed();
+    answer
+}
+
 fn dispatch(
     shared: &Arc<Shared>,
     access: &Access,
@@ -535,9 +541,9 @@ fn dispatch(
             Ok(shared.services.page(&shared.approvals.config(), after, shared.now()))
         }
         "setup" => setup_job(shared, arguments(args)?, gone),
-        "vpn.certificate" => crate::vpn_state::take(shared, arguments(args)?),
-        "vpn.profile" => arguments::<NoArgs>(args).and_then(|_| crate::vpn_state::profile(shared)),
-        "vpn.retire" => arguments::<NoArgs>(args).and_then(|_| crate::vpn_retire::retire(shared)),
+        "vpn.certificate" => vpn_changed(shared, crate::vpn_state::take(shared, arguments(args)?)),
+        "vpn.profile" => vpn_changed(shared, arguments::<NoArgs>(args).and_then(|_| crate::vpn_state::profile(shared))),
+        "vpn.retire" => vpn_changed(shared, arguments::<NoArgs>(args).and_then(|_| crate::vpn_retire::retire(shared))),
         "keys.list" => arguments::<NoArgs>(args).and_then(|_| keys_list(shared)),
         "keys.create" => keys_create(shared, access, arguments(args)?),
         "keys.retire" => keys_retire(shared, &arguments::<FingerprintArgs>(args)?.fingerprint),
