@@ -3,18 +3,25 @@ import PreserveModel
 import SocketClient
 import SwiftUI
 
-/// Keeping each target's repository in order. How long snapshots are kept and when a check is due are the
+/// Keeping each target's repository in order, and how long snapshots are kept. When a check is due is the
 /// configuration's, which preserve's socket does not carry.
 struct RepositoryPane: View {
     @ObservedObject var model: PreserveViewModel
 
     var body: some View {
-        if let targets = model.state.status?.targetHealth, !targets.isEmpty {
-            List(targets) { health in
-                TargetRow(model: model, health: health)
+        VStack(spacing: 0) {
+            if let settings = model.state.status?.settings, let retention = settings.retention {
+                ScrollView { RetentionSection(model: model, retention: retention, bounds: settings.bounds) }
+                    .frame(maxHeight: 360)
+                Divider()
             }
-        } else {
-            EmptyNote("No target")
+            if let targets = model.state.status?.targetHealth, !targets.isEmpty {
+                List(targets) { health in
+                    TargetRow(model: model, health: health)
+                }
+            } else {
+                EmptyNote("No target")
+            }
         }
     }
 }

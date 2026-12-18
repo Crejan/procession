@@ -282,8 +282,15 @@ impl Standing {
 }
 
 struct Scheduled {
-    policy: Policy,
+    /// What the person changes on a Mac, over the socket, takes effect at the next look.
+    policy: Mutex<Policy>,
     platform: Arc<dyn Platform>,
+}
+
+impl Scheduled {
+    fn policy(&self) -> Policy {
+        *self.policy.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 enum Watch {
@@ -641,7 +648,7 @@ impl Daemon {
     pub fn with_schedule(mut self, policy: Policy, platform: Arc<dyn Platform>) -> Daemon {
         if self.can.contains(&"backup") {
             self.can.push("schedule");
-            self.schedule = Some(Scheduled { policy, platform });
+            self.schedule = Some(Scheduled { policy: Mutex::new(policy), platform });
         }
         self
     }
@@ -660,11 +667,14 @@ impl Daemon {
 
     /// One look of the schedule at every declared pair: start what is due and held by nothing, note what is held.
     pub fn tick(self: &Arc<Self>, now: SystemTime) {
+        // Asked before the lock: pledge may take its time. What it says of the site bounds what a person may set.
+        self.refresh_site();
         {
             let mut state = self.lock();
             self.notice_settings(&mut state);
         }
         let Some(schedule) = &self.schedule else { return };
+        let policy = schedule.policy();
         let mut seen = BTreeSet::new();
         let mut standing = Vec::new();
         for declared in &self.config().pair {
@@ -676,7 +686,7 @@ impl Daemon {
                 return;
             }
             // Without the ledger nothing says what is due: the pair is left as it was.
-            if let Some(stand) = self.consider(schedule, &pair, now) {
+            if let Some(stand) = self.consider(schedule, &policy, &pair, now) {
                 standing.push(Standing { pair, stand });
             }
         }
@@ -688,11 +698,17 @@ impl Daemon {
             log(&one.words());
         }
         state.standing = standing;
-        let value = schedule_json(&schedule.policy, &state.standing);
+        let value = schedule_json(&policy, &state.standing);
         state.emit(Topic::Schedule, "schedule", None, &value);
     }
 
-    fn consider(self: &Arc<Self>, schedule: &Scheduled, pair: &Pair, now: SystemTime) -> Option<Stand> {
+    fn consider(
+        self: &Arc<Self>,
+        schedule: &Scheduled,
+        policy: &Policy,
+        pair: &Pair,
+        now: SystemTime,
+    ) -> Option<Stand> {
         // A job for the pair counts as its run, one of this daemon's or one of a command beside it, which holds a
         // marker. Both are asked before the ledger is read: a job records before it finishes.
         let gave_up = {
@@ -717,12 +733,11 @@ impl Daemon {
                 return None;
             }
         };
-        let forced = match schedule.policy.due(now, ledger.entry(pair), gave_up) {
+        let forced = match policy.due(now, ledger.entry(pair), gave_up) {
             Due::Later { next } => return Some(Stand::Later { next: unix(next) }),
             Due::Now { forced } => forced,
         };
-        let mut holds =
-            schedule.policy.holds(forced, schedule.platform.as_ref(), || self.config().reachable(&pair.target));
+        let mut holds = policy.holds(forced, schedule.platform.as_ref(), || self.config().reachable(&pair.target));
         if holds.is_empty() {
             match self.start_job(Plan::Scheduled(pair.clone()), None) {
                 Ok(_) => return Some(Stand::Running),
@@ -962,7 +977,7 @@ impl Daemon {
 
     fn status(&self, conn: u64, id: &str) {
         // Asked before the lock: pledge may take its time.
-        let site = self.config().from.limits();
+        let site = self.refresh_site();
         // Asked before the lock is taken: it looks at the machine, not at the daemon's state.
         let access = self.runner.file_access();
         // The ledger is read while the lock is held: whatever event the answer's `seq` covers has its entry in it.
@@ -985,7 +1000,7 @@ impl Daemon {
             "seq": state.seq,
         });
         if let Some(schedule) = &self.schedule {
-            result["schedule"] = schedule_json(&schedule.policy, &state.standing);
+            result["schedule"] = schedule_json(&schedule.policy(), &state.standing);
         }
         if self.can.contains(&"questions") {
             result["questions"] = json!(state.open_questions());
@@ -2748,11 +2763,17 @@ mod tests {
         root: std::path::PathBuf,
         home: std::path::PathBuf,
         daemon: Arc<Daemon>,
+        /// What pledge says of the site: a test changes it.
+        pledge: crate::site::model::Model,
         _w: World,
     }
 
     fn mac_world(file: Option<&str>) -> MacWorld {
-        use crate::site::model::{Model, answer};
+        mac_world_of(file, crate::site::model::answer())
+    }
+
+    fn mac_world_of(file: Option<&str>, site_says: crate::site::Answer) -> MacWorld {
+        use crate::site::model::Model;
 
         let w = world();
         let root = w.root.clone();
@@ -2762,7 +2783,8 @@ mod tests {
         }
         let state = home.join("Library/Application Support/p-reserve");
         std::fs::set_permissions(&state, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-        let mac = Model::new(Ok(answer())).mac_at(Some(&home), &state, &root.join("agent.sock"));
+        let pledge = Model::new(Ok(site_says));
+        let mac = pledge.mac_at(Some(&home), &state, &root.join("agent.sock"));
         let absent = root.join("absent.toml");
         let config = match file {
             None => Config::for_daemon(None, &absent, &mac).unwrap(),
@@ -2780,7 +2802,9 @@ mod tests {
         let runner =
             Gated { entered: Mutex::new(entered_tx), go: Mutex::new(go_rx), reads: Arc::new(Reads::default()) };
         let daemon = Daemon::new(config, books, Arc::new(runner), true, Reading::Free).with_choices(choices);
-        MacWorld { root, home, daemon: Arc::new(daemon), _w: w }
+        let policy = daemon.config().policy().unwrap().unwrap();
+        let daemon = daemon.with_schedule(policy, Arc::new(Machine::default()));
+        MacWorld { root, home, daemon: Arc::new(daemon), pledge, _w: w }
     }
 
     impl Client {
@@ -2798,7 +2822,8 @@ mod tests {
     #[test]
     fn a_part_set_in_the_file_or_bound_by_the_site_is_not_changed_over_the_socket() {
         let m = mac_world(Some(
-            "[[source]]\nname = \"mine\"\npath = \"HOME/Work\"\n[[pair]]\nsource = \"mine\"\ntarget = \"site\"\n",
+            "[[source]]\nname = \"mine\"\npath = \"HOME/Work\"\n[[pair]]\nsource = \"mine\"\ntarget = \"site\"\n\
+             [schedule]\nevery = \"2h\"\n[site.retention]\nkeep_daily = 7\n",
         ));
         let mut client = Client::new(&m.daemon);
         let before = client.settings();
@@ -2813,14 +2838,118 @@ mod tests {
             let refused = client.change(kind, members);
             assert_eq!((&refused["code"], &refused["reason"]), (&json!("refused"), &json!("set-in-file")), "{kind}");
         }
+        // the schedule and the retention the file declares are as little the socket's
+        assert_eq!(
+            (before["schedule"]["from"].clone(), before["retention"]["from"].clone()),
+            ("file".into(), "file".into())
+        );
+        assert_eq!(before["retention"]["rules"], json!({"keep_daily": 7}));
+        let (schedule, retention) = (before["schedule"]["revision"].clone(), before["retention"]["revision"].clone());
+        let set = json!({"every": 3600, "max_age": 7200, "idle_for": 0, "external_power": false, "base": schedule});
+        for (kind, members) in [
+            ("schedule.set", set),
+            ("schedule.reset", json!({"base": schedule})),
+            ("retention.set", json!({"rules": {"keep_daily": 3}, "base": retention})),
+            ("retention.reset", json!({"base": retention})),
+        ] {
+            let refused = client.change(kind, members);
+            assert_eq!((&refused["code"], &refused["reason"]), (&json!("refused"), &json!("set-in-file")), "{kind}");
+        }
         assert_eq!(client.settings(), before);
         assert!(!m.home.join("Library/Application Support/p-reserve/choices.json").exists());
+        // the site binds the retention, which it sets in the bundle: over the file's and the person's
+        let mut says = crate::site::model::answer();
+        says.retention = crate::site::SiteRetention::Binds(crate::config::RetentionConfig {
+            keep_monthly: Some(p_reserve_core::engine::Keep::Count(6)),
+            ..Default::default()
+        });
+        let m = mac_world_of(Some("[site.retention]\nkeep_daily = 7\n"), says);
+        let mut client = Client::new(&m.daemon);
+        let seen = client.settings();
+        assert_eq!(
+            (seen["retention"]["from"].clone(), seen["retention"]["rules"].clone()),
+            ("site".into(), json!({"keep_monthly": 6}))
+        );
+        for (kind, members) in [
+            ("retention.set", json!({"rules": {"keep_daily": 3}, "base": seen["retention"]["revision"]})),
+            ("retention.reset", json!({"base": seen["retention"]["revision"]})),
+        ] {
+            let refused = client.change(kind, members);
+            assert_eq!((&refused["code"], &refused["reason"]), (&json!("refused"), &json!("site-binds")), "{kind}");
+        }
+        assert_eq!(client.settings()["retention"], seen["retention"]);
         // and where the daemon is no Mac's, none of the requests is served
         let w = world();
         let mut host = Client::new(&w.daemon);
         assert_eq!(host.change("sources.reset", json!({"base": "x"}))["code"], "unsupported");
         assert_eq!(host.change("excludes.reset", json!({"base": "x"}))["code"], "unsupported");
         assert!(!w.daemon.can.contains(&"settings"));
+        assert_eq!(host.change("schedule.reset", json!({"base": "x"}))["code"], "unsupported");
+        assert_eq!(host.change("retention.reset", json!({"base": "x"}))["code"], "unsupported");
+        assert_eq!(host.change("retention.preview", json!({"rules": {"keep_daily": 3}}))["code"], "unsupported");
+    }
+
+    #[test]
+    fn a_schedule_past_the_sites_freshness_is_refused_and_a_lower_limit_clamps_it() {
+        let m = mac_world(None);
+        let mut client = Client::new(&m.daemon);
+        let seen = client.settings();
+        assert_eq!(seen["schedule"]["from"], "default");
+        assert_eq!(seen["bounds"]["max_age_max"], 26 * 3600);
+        let base = seen["schedule"]["revision"].clone();
+        let set = |client: &mut Client, every: u64, max_age: u64, idle_for: u64, base: &Value| {
+            let members =
+                json!({"every": every, "max_age": max_age, "idle_for": idle_for, "external_power": true, "base": base});
+            client.change("schedule.set", members)
+        };
+        // too often, past the site's 26 hours, shorter than `every`, a quiet moment too long: each by its member
+        for (every, max_age, idle_for, member) in [
+            (600, 7200, 0, "every"),
+            (86_401, 90_000, 0, "every"),
+            (900, 26 * 3600 + 1, 0, "max_age"),
+            (7200, 3600, 0, "max_age"),
+            (900, 3600, 1801, "idle_for"),
+        ] {
+            let refused = set(&mut client, every, max_age, idle_for, &base);
+            assert_eq!(
+                (&refused["reason"], &refused["member"]),
+                (&json!("out-of-bounds"), &json!(member)),
+                "{refused}"
+            );
+        }
+        assert_eq!(client.settings()["schedule"], seen["schedule"]);
+        // one of the limits themselves is taken, and the schedule goes by it at once
+        let set_one = set(&mut client, 10_800, 14_400, 0, &base);
+        assert_eq!(set_one["result"]["schedule"]["from"], "person", "{set_one}");
+        assert_eq!(set_one["result"]["schedule"]["clamped"], false);
+        let status = client.request_of("status")["result"].clone();
+        assert_eq!(
+            (status["schedule"]["every"].clone(), status["schedule"]["max_age"].clone()),
+            (10_800.into(), 14_400.into())
+        );
+        // a bundle that now sets a lower limit: the daemon uses the limit, the person's values stay, and it says so
+        let mut says = crate::site::model::answer();
+        says.limits = crate::site::Limits::of_hours(2, 72);
+        m.pledge.says(Ok(says));
+        let status = client.request_of("status")["result"].clone();
+        let schedule = &status["settings"]["schedule"];
+        assert_eq!(
+            (&schedule["every"], &schedule["max_age"], &schedule["clamped"]),
+            (&json!(10_800), &json!(14_400), &json!(true))
+        );
+        assert_eq!(status["settings"]["bounds"]["max_age_max"], 7200);
+        assert_eq!(
+            (status["schedule"]["every"].clone(), status["schedule"]["max_age"].clone()),
+            (7200.into(), 7200.into())
+        );
+        // and a person's set is judged by the limit now: 3 hours is past it
+        let base = schedule["revision"].clone();
+        let refused = set(&mut client, 7200, 10_800, 0, &base);
+        assert_eq!((&refused["reason"], &refused["member"]), (&json!("out-of-bounds"), &json!("max_age")), "{refused}");
+        let reset = client.change("schedule.reset", json!({"base": base}));
+        assert_eq!(reset["result"]["schedule"]["from"], "default", "{reset}");
+        let kept = m.home.join("Library/Application Support/p-reserve/choices.json");
+        assert!(!kept.exists(), "a choice taken back leaves no file");
     }
 
     #[test]

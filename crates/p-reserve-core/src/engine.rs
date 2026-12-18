@@ -168,6 +168,15 @@ pub enum Keep {
     Unlimited,
 }
 
+impl serde::Serialize for Keep {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Keep::Count(n) => serializer.serialize_u32(*n),
+            Keep::Unlimited => serializer.serialize_str("unlimited"),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Keep {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Keep, D::Error> {
         struct Words;

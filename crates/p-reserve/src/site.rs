@@ -482,7 +482,7 @@ impl Site {
         self.state.as_ref().map_or_else(PathBuf::new, |state| state.join(PASSWORD_FILE))
     }
 
-    fn answer(&self) -> Result<Answer, Without> {
+    pub(crate) fn answer(&self) -> Result<Answer, Without> {
         let answer = self.pledge.backup_target()?;
         if answer.usable() { Ok(answer) } else { Err(Without::Unavailable) }
     }

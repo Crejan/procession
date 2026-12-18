@@ -185,6 +185,36 @@ public final class PreserveSession: @unchecked Sendable {
         tell("excludes.reset", ["base": .string(settings.excludes.revision)])
     }
 
+    // When it is backed up and how long snapshots are kept; each change names the `revision` it saw.
+
+    /// The schedule, in seconds; `idleFor` 0 waits for no quiet moment.
+    public func setSchedule(every: Int64, maxAge: Int64, idleFor: Int64, externalPower: Bool) {
+        guard let schedule = locked({ state.status?.settings?.schedule }) else { return }
+        tell(
+            "schedule.set",
+            [
+                "every": .int(every), "max_age": .int(maxAge), "idle_for": .int(idleFor),
+                "external_power": .bool(externalPower), "base": .string(schedule.revision),
+            ])
+    }
+
+    /// Back to the schedule a Mac has where the person sets none.
+    public func resetSchedule() {
+        guard let schedule = locked({ state.status?.settings?.schedule }) else { return }
+        tell("schedule.reset", ["base": .string(schedule.revision)])
+    }
+
+    public func setRetention(_ rules: RetentionRules) {
+        guard let retention = locked({ state.status?.settings?.retention }) else { return }
+        tell("retention.set", ["rules": rules.json, "base": .string(retention.revision)])
+    }
+
+    /// Back to the standard retention.
+    public func resetRetention() {
+        guard let retention = locked({ state.status?.settings?.retention }) else { return }
+        tell("retention.reset", ["base": .string(retention.revision)])
+    }
+
     /// The only answer the app can give to a question.
     public func decline(_ question: String) { tell("decline", ["question": .string(question)]) }
 
@@ -202,6 +232,12 @@ public final class PreserveSession: @unchecked Sendable {
             cursor = page["next"]
         } while !cursor.isNull && all.count < 20_000
         return all
+    }
+
+    /// How many snapshots of the site's repository a prune by `rules` would forget and keep. It lists the snapshots and
+    /// reads no contents.
+    public func previewRetention(_ rules: RetentionRules) throws -> RetentionPreview {
+        try RetentionPreview(try reader().ask("retention.preview", ["rules": rules.json], within: Self.reading))
     }
 
     /// A page of the directory `path` of a snapshot; `cursor` is the `next` of the page before.

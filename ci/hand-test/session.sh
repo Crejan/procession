@@ -164,7 +164,7 @@ title_of() {
     app) echo "preserve's app as a person sees and uses it, and only declines macOS's question" ;;
     appaccess) echo "preserve's app shows a missing Full Disk Access, and no more once granted" ;;
     appcounts) echo "preserve's app shows the last snapshot's files and size, and a backup of nothing" ;;
-    appsettings) echo "preserve's app changes what is backed up: folders, and what is left out" ;;
+    appsettings) echo "preserve's app changes what is backed up and when: folders, what is left out, the schedule and the retention" ;;
     sweep) echo "the full sweep on this Mac, with nobody" ;;
   esac
 }
@@ -194,8 +194,9 @@ paths_of() {
     appaccess) echo "$papp $r/serve $c/snapshot/fda.rs" ;;
     # The app's files, and what says the counts: the engine's summary, the ledger and its file, health and the daemon's answers.
     appcounts) echo "$papp $r/serve $r/health.rs $r/site.rs $c/ledger.rs $c/textfile.rs $c/health.rs $c/engine.rs $c/rustic.rs $c/leave_out.rs" ;;
-    # The app's files, the daemon's requests and the files they keep: choices.json, the excludes' file and what a backup leaves out.
-    appsettings) echo "$papp $r/serve $r/choices.rs $r/config.rs $r/site.rs $c/leave_out.rs" ;;
+    # The app's files, the daemon's requests and the files they keep: choices.json, the excludes' file and what a backup leaves out, and
+    # what the schedule and the prune go by.
+    appsettings) echo "$papp $r/serve $r/choices.rs $r/config.rs $r/site.rs $c/leave_out.rs $c/schedule.rs $c/engine.rs" ;;
     holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
     package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh ci/package/mac-values.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
@@ -386,7 +387,7 @@ plan() {
   ! owed app || add "preserve's app" 8
   ! owed appaccess || add "preserve's app without Full Disk Access" 3
   ! owed appcounts || add "preserve's app and the counts of the last snapshot" 5
-  ! owed appsettings || add "preserve's app: folders and what is left out" 10
+  ! owed appsettings || add "preserve's app: folders, what is left out, the schedule and the retention" 15
 }
 
 # sweep_time: how long the sweep runs, by the newest of its records that holds it.

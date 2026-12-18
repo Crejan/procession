@@ -279,12 +279,51 @@ public struct PreserveSettings: Equatable, Sendable {
         public let refused: Refusal?
     }
 
+    /// When the Mac backs up, as the person set it, the file declares it or the default has it. Seconds.
+    public struct Schedule: Equatable, Sendable {
+        /// `default`, `file` (p-reserve.toml declares it: not changed from here) or `person`.
+        public let from: String
+        public let revision: String
+        public let every: Int64
+        public let maxAge: Int64
+        /// 0: no quiet moment is waited for.
+        public let idleFor: Int64
+        public let externalPower: Bool
+        /// The network and the repository's answer hold a run, as the site's Mac has it; not the person's to change.
+        public let network: Bool
+        public let reachable: Bool
+        /// The site's limit is now lower than what the person set: preserve goes by the limit, the values stay.
+        public let clamped: Bool
+    }
+
+    /// How many snapshots are kept.
+    public struct Retention: Equatable, Sendable {
+        /// `site` (the bundle sets it and it binds), `file`, `person` or `default`.
+        public let from: String
+        public let revision: String
+        /// `nil` where the site binds rules this preserve could not read.
+        public let rules: RetentionRules?
+    }
+
+    /// What a change may be, so that the app offers only what preserve takes.
+    public struct Bounds: Equatable, Sendable {
+        public let everyMin: Int64
+        public let everyMax: Int64
+        public let maxAgeMax: Int64
+        public let idleForMax: Int64
+        public let keepMax: Int64
+        public let sourcesMax: Int64
+    }
+
     public let sources: Sources
     public let excludes: Excludes
+    public let schedule: Schedule?
+    public let retention: Retention?
+    public let bounds: Bounds
     /// The most sources there may be.
-    public let sourcesMax: Int64
+    public var sourcesMax: Int64 { bounds.sourcesMax }
 
-    init(_ value: JSONValue) throws {
+    public init(_ value: JSONValue) throws {
         let sources = value["sources"]
         let excludes = value["excludes"]
         guard let from = sources["from"].string, let revision = sources["revision"].string,
@@ -295,7 +334,41 @@ public struct PreserveSettings: Equatable, Sendable {
         self.excludes = Excludes(
             from: excludesFrom, revision: excludesRevision, lines: (excludes["lines"].array ?? []).compactMap { $0.string },
             refused: refused["reason"].string.map { Excludes.Refusal(reason: $0, line: refused["line"].int) })
-        sourcesMax = value["bounds"]["sources_max"].int ?? 0
+        let bounds = value["bounds"]
+        self.bounds = Bounds(
+            everyMin: bounds["every_min"].int ?? 0, everyMax: bounds["every_max"].int ?? 0,
+            maxAgeMax: bounds["max_age_max"].int ?? 0, idleForMax: bounds["idle_for_max"].int ?? 0,
+            keepMax: bounds["keep_max"].int ?? 0, sourcesMax: bounds["sources_max"].int ?? 0)
+        let schedule = value["schedule"]
+        if let from = schedule["from"].string, let revision = schedule["revision"].string,
+            let every = schedule["every"].int, let maxAge = schedule["max_age"].int
+        {
+            self.schedule = Schedule(
+                from: from, revision: revision, every: every, maxAge: maxAge, idleFor: schedule["idle_for"].int ?? 0,
+                externalPower: schedule["external_power"].bool ?? false, network: schedule["network"].bool ?? false,
+                reachable: schedule["reachable"].bool ?? false, clamped: schedule["clamped"].bool ?? false)
+        } else {
+            self.schedule = nil
+        }
+        let retention = value["retention"]
+        if let from = retention["from"].string, let revision = retention["revision"].string {
+            self.retention = Retention(from: from, revision: revision, rules: RetentionRules(retention["rules"]))
+        } else {
+            self.retention = nil
+        }
+    }
+
+    /// The folders of the list that lie inside another folder of it, as `(inner, outer)`: their files are in both.
+    /// Paths are compared as preserve wrote them, which are the real paths.
+    public func nested() -> [(inner: PreserveSource, outer: PreserveSource)] {
+        var found: [(inner: PreserveSource, outer: PreserveSource)] = []
+        for inner in sources.list {
+            for outer in sources.list where outer.name != inner.name {
+                let kept = outer.path.raw.hasSuffix("/") ? outer.path.raw : outer.path.raw + "/"
+                if inner.path.raw.hasPrefix(kept) { found.append((inner: inner, outer: outer)) }
+            }
+        }
+        return found
     }
 }
 

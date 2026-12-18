@@ -218,6 +218,8 @@ fn serve(options: &Options) -> Result<(), String> {
         Reading::of_this_system(),
     )
     .with_choices(choices);
+    // the schedule the person's choices come to, not the file's alone
+    let schedule = if schedule.is_some() { daemon.config().policy()? } else { None };
     if let Some(policy) = schedule {
         if !HAS_ENGINE {
             log("this build has no repository engine: no schedule is kept");

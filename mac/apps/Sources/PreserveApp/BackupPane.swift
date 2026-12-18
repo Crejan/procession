@@ -8,12 +8,18 @@ struct BackupPane: View {
     @ObservedObject var model: PreserveViewModel
 
     var body: some View {
-        if let status = model.state.status, !status.sources.isEmpty, !status.pairs.isEmpty {
-            List(status.pairs) { health in
-                PairRow(model: model, status: status, health: health)
+        VStack(spacing: 0) {
+            if let settings = model.state.status?.settings, let schedule = settings.schedule {
+                ScheduleSection(model: model, schedule: schedule, bounds: settings.bounds)
+                Divider()
             }
-        } else {
-            EmptyNote(Words.nothingDeclared)
+            if let status = model.state.status, !status.sources.isEmpty, !status.pairs.isEmpty {
+                List(status.pairs) { health in
+                    PairRow(model: model, status: status, health: health)
+                }
+            } else {
+                EmptyNote(Words.nothingDeclared)
+            }
         }
     }
 }

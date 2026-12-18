@@ -28,7 +28,7 @@ use p_reserve_core::schedule::Policy;
 use p_reserve_core::snapshot::source::Mode;
 use p_reserve_core::textfile::DEFAULT_PREFIX;
 use p_reserve_core::{Pair, Thresholds};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::repo::Failure;
 use crate::site::{self, Located, Site, Targets};
@@ -61,6 +61,15 @@ pub(crate) const HOME_SOURCE: &str = "home";
 const DEFAULT_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// The shortest `every`: the daemon looks once a minute.
 const SHORTEST_EVERY: Duration = Duration::from_secs(60);
+
+/// What a Mac's person may set of the schedule (`doc/adr/what-the-mac-apps-gain-for-the-next-candidate.md`, point 2).
+/// `every` lies between [`EVERY_MIN`] and [`EVERY_MAX`], `max_age` between `every` and the site's `fresh_within`,
+/// `idle_for` between nothing and [`IDLE_FOR_MAX`].
+pub(crate) const EVERY_MIN: Duration = Duration::from_secs(15 * 60);
+pub(crate) const EVERY_MAX: Duration = Duration::from_secs(24 * 3600);
+pub(crate) const IDLE_FOR_MAX: Duration = Duration::from_secs(30 * 60);
+/// The most a retention rule keeps by count that a person may set.
+pub(crate) const KEEP_MAX: u32 = 100_000;
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone)]
 #[serde(default, deny_unknown_fields)]
@@ -95,6 +104,9 @@ pub struct Config {
     /// On a Mac: whether the file declares its own `[[source]]`, which the person's choices do not replace.
     #[serde(skip)]
     pub(crate) sources_in_file: bool,
+    /// On a Mac: whether the file has a `[schedule]`, which the person's choices do not replace.
+    #[serde(skip)]
+    pub(crate) schedule_in_file: bool,
 }
 
 /// `[site]`: what the configuration says of the site's target. Where its repository is, and everything that reaches it,
@@ -356,15 +368,22 @@ impl TargetConfig {
 
 /// The retention policy of a target: how many snapshots of each tree to keep, by the rules of
 /// `p_reserve_core::engine::Retention`. At least one rule, none of them 0.
-#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq, Clone, Copy)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetentionConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_last: Option<Keep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_hourly: Option<Keep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_daily: Option<Keep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_weekly: Option<Keep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_monthly: Option<Keep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_yearly: Option<Keep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_within_days: Option<Keep>,
     /// The same as `keep_within_days` as a duration (`"30d"`, `"1y6m"`); not both.
     pub keep_within: Option<Within>,
@@ -607,6 +626,7 @@ impl Config {
         self.loaded_from = Some(path.to_owned());
         self.check_origin().map_err(invalid)?;
         self.sources_in_file = !self.source.is_empty();
+        self.schedule_in_file = self.schedule.is_some();
         if let Targets::Site(site) = from {
             self.add_mac_defaults(site);
         }

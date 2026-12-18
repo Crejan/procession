@@ -60,8 +60,12 @@
 #   appsettings  preserve_app_changes_what_is_backed_up_within_the_bounds: in preserve's app a folder is added and removed,
 #              the last one cannot be, your home folder comes back; a line is added to what is left out and saved as
 #              ~/.backup_excludes (mode 600, the lines as typed), a refused line is marked by its number and written
-#              nowhere, a line broken by hand is shown, the standard list comes back; and where p-reserve.toml declares
-#              the folders the pane says so and offers no change. The schedule and the retention are not in it yet.
+#              nowhere, a line broken by hand is shown, the standard list comes back; a folder added inside the home folder
+#              is said to be in both, and the app offers to stop backing up the home folder; the schedule is changed in
+#              Backup and kept (choices.json, mode 600), the next backup goes by it, the standard schedule comes back;
+#              rules that keep fewer snapshots are counted by preserve (a dry run of the prune, nothing is forgotten) and
+#              asked once before they are saved, the standard retention comes back; and where p-reserve.toml declares
+#              the folders, the schedule or the retention the pane says so and offers no change.
 # A person is needed for first, asks, schedule, account, pruned, appsetup, app, appaccess, appcounts and appsettings;
 # those run first, and a bell says when you can go.
 #
@@ -750,9 +754,75 @@ p_appsettings() {
   daemon_up || { bad "$key" "preserve does not answer after its configuration changed"; restore excludes; app_close; return; }
   wait_return "In the app press Read again, then open What is backed up."
   confirm "$key: a part set in p-reserve.toml" "Does the pane say that the folders are set in your p-reserve.toml and offer neither Add a folder nor Remove?"
+  settings_when
+  settings_kept
+  settings_in_the_file
   restore excludes
   restore choices
   app_close
+}
+
+# A folder inside the home folder, which is the default source: both are sources until the person removes the home folder.
+settings_nested() {
+  configure settings_config || { bad "$key" "cannot write preserve's configuration"; return 1; }
+  daemon_up || { bad "$key" "preserve does not answer after its configuration changed"; return 1; }
+  wait_return "In the app press Read again, open What is backed up, press Add a folder..., press shift-command-G, type $SRC/work, press return and press Back up this folder."
+  confirm "$key: a folder inside the home folder" "Does the pane say that $SRC/work lies inside your home folder, which is backed up too, so its files are in both, and does it offer Stop backing up next to that?"
+  wait_return "Press Stop backing up for your home folder and confirm."
+  status_now
+  expect "$key: the home folder is no source any more, the folder inside it is" "$(! has "$WORK/now.out" '"name":"home"' && has "$WORK/now.out" "$SRC/work" && echo 0 || echo 1)" "$(first_lines "$WORK/now.out")"
+  wait_return "Press Back up my home folder."
+  rm -f "$PSTATE/choices.json"
+}
+
+# The schedule, in Backup: the standard one is shown, a change is kept, the next backup goes by it, the standard comes back.
+settings_when() {
+  settings_nested || return
+  confirm "$key: the standard schedule" "Choose Backup. Does it say, above the pairs, that this is the standard schedule of this Mac, that a backup is due 45 minutes after the last one, is made at once past 90 minutes and waits for 3 minutes without use of the Mac?"
+  wait_return "Under When choose 2 hours for the time between backups, 3 hours for the longest wait and 5 minutes for the quiet moment, tick Only on external power and press Save."
+  status_now
+  expect "$key: the schedule is the one chosen and kept in choices.json (mode 600)" \
+    "$(has "$WORK/now.out" '"every":7200' && has "$WORK/now.out" '"max_age":10800' && has "$WORK/now.out" '"idle_for":300' && has "$WORK/now.out" '"external_power":true' && [ "$(stat -f %Lp "$PSTATE/choices.json" 2> /dev/null)" = 600 ] && echo 0 || echo 1)" \
+    "$(first_lines "$WORK/now.out")"
+  confirm "$key: the next backup goes by it" "Does the pair of the Backup pane say Next: two hours after its last success (a backup that is put off says why instead)?"
+  wait_return "Press Use the standard schedule."
+  status_now
+  expect "$key: back to the standard schedule, and choices.json is gone" "$(has "$WORK/now.out" '"every":2700' && [ ! -e "$PSTATE/choices.json" ] && echo 0 || echo 1)" "$(first_lines "$WORK/now.out")"
+}
+
+# The retention, in Repository: counted by preserve before fewer snapshots are kept, asked once, kept, the standard comes back.
+settings_kept() {
+  status_now
+  if has "$WORK/now.out" '"retention":{"from":"site"'; then
+    miss "$key: the retention" "your site sets the retention, which binds: a person has nothing to change"
+    return
+  fi
+  # Fewer than the standard needs two snapshots of one hour at least, and more than one snapshot at all.
+  [ "$(snapshots_count)" -ge 2 ] || pres more run --format json
+  before=$(snapshots_count)
+  confirm "$key: the standard retention" "Choose Repository. Does it say, above the targets, that this is the standard retention, with the newest snapshot of each of the last 48 hours, 14 days, 12 weeks and every month?"
+  wait_return "Empty every field of the retention, type all into the field of the newest snapshots and press Save."
+  status_now
+  expect "$key: rules that keep every snapshot are saved at once, in choices.json (mode 600)" \
+    "$(has "$WORK/now.out" '"keep_last":"unlimited"' && [ "$(stat -f %Lp "$PSTATE/choices.json" 2> /dev/null)" = 600 ] && echo 0 || echo 1)" "$(first_lines "$WORK/now.out")"
+  wait_return "Type 1 into the field of the newest snapshots and press Save."
+  confirm "$key: the question before fewer are kept" "Does the app ask Keep fewer snapshots? and say how many snapshots a prune by these rules keeps and forgets, against the present rules?"
+  expect "$key: counting forgot nothing" "$([ "$(snapshots_count)" = "$before" ] && echo 0 || echo 1)" "preserve lists $(snapshots_count) snapshots, not $before"
+  wait_return "Press Save the rules."
+  status_now
+  expect "$key: the retention is the one chosen" "$(has "$WORK/now.out" '"keep_last":1' && echo 0 || echo 1)" "$(first_lines "$WORK/now.out")"
+  wait_return "Press Use the standard retention."
+  status_now
+  expect "$key: back to the standard retention, and choices.json is gone" "$(has "$WORK/now.out" '"keep_hourly":48' && [ ! -e "$PSTATE/choices.json" ] && echo 0 || echo 1)" "$(first_lines "$WORK/now.out")"
+}
+
+# A schedule and a retention that p-reserve.toml declares are shown and not offered for change.
+settings_in_the_file() {
+  settings_file() { printf '[schedule]\nevery = "2h"\nmax_age = "3h"\n\n[site.retention]\nkeep_daily = 7\n'; }
+  configure settings_file || { bad "$key" "cannot write preserve's configuration"; return; }
+  daemon_up || { bad "$key" "preserve does not answer after its configuration changed"; return; }
+  wait_return "In the app press Read again."
+  confirm "$key: a schedule and a retention set in p-reserve.toml" "Does Backup say that the schedule is set in your p-reserve.toml and offer no pick, and does Repository say the same of how long snapshots are kept (or that your site sets it, if it does) and offer no field?"
 }
 
 # -- your pledge and preserve, and the first backup ------------------------------------------------------------------------------

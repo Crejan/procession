@@ -116,7 +116,8 @@ impl Daemon {
     /// connection's reading thread.
     pub(super) fn queue_read(self: &Arc<Self>, conn: u64, id: &str, request: Request) {
         let contents = CONTENTS.contains(&request.name());
-        if !self.engine || (contents && !self.can.contains(&"browse")) {
+        let preview = matches!(request, Request::Browse(Browse::RetentionPreview { .. }));
+        if !self.engine || (contents && !self.can.contains(&"browse")) || (preview && !self.can.contains(&"settings")) {
             return self.refuse(conn, Some(id), Code::Unsupported, None);
         }
         let target = match &request {
@@ -220,6 +221,15 @@ impl Daemon {
                 let snapshots = self.ask_repository(conn, target, |e| e.snapshots().map_err(BrowseError::Failed))?;
                 let (records, next) = snapshot_page(snapshots, after, *limit as usize);
                 Ok(json!({"target": target, "snapshots": records, "next": next}))
+            }
+            Browse::RetentionPreview { rules } => {
+                if !crate::choices::keeps_within_bounds(rules) {
+                    return Err((Code::Refused, Some("out-of-bounds")));
+                }
+                let policy = rules.policy();
+                let summary =
+                    self.ask_repository(conn, site::NAME, |e| e.prune(&policy, true).map_err(BrowseError::Failed))?;
+                Ok(json!({"forget": summary.forgotten.len(), "keep": summary.kept}))
             }
             Browse::Ls { target, snapshot, path, cursor, limit } => {
                 // A cursor holds the snapshot's full id, so that a page of `latest` is followed by pages of the same

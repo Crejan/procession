@@ -218,21 +218,33 @@ and shows nothing old where it is not connected.
 - **Backup**: each pair with its level, age, last run, the files and size of its last snapshot
   and reasons (for `empty-snapshot` "The last backup holds no files. Check what is left out.", for `snapshot-shrank`
   the two counts), its schedule, its running job; "Back up now" and "Cancel". Full Disk Access that is missing is
-  a notice with a button to its pane of System Settings.
+  a notice with a button to its pane of System Settings. Above the pairs, **When**: where the schedule comes from (the
+  Mac's standard, the person's choice, or `p-reserve.toml`) and, where it is not the file's, three picks (the time
+  between backups, the longest wait for a quiet moment, the quiet moment) and "Only on external power", each offering
+  only what preserve's `settings.bounds` allow, with "Save", "Read again" and "Use the standard schedule"; the network
+  and the repository's answer hold a run as the site has it and are said, not offered. Where the site's limit has
+  fallen below what the person set, the pane says that preserve goes by the limit.
 - **What is backed up**: the folders that are backed up and where they come from (the default home folder, the
   person's own choice, or `p-reserve.toml`), "Add a folder..." (inside the home folder), "Remove" (never the last one) and
   "Back up my home folder"; below them the list of what is left out of every folder, as an editor over
   `~/.backup_excludes` (the standard list shown as lines until it is saved), "Save", "Read again" and "Use the standard
   list...". Each change names the `revision` of what the app showed; the app checks nothing itself and shows preserve's
   refusal in words, a refused line by its number. A part `p-reserve.toml` declares is shown and not offered for change.
-  "What is backed up" is also what a backup of nothing (`empty-snapshot`) leads to, by a button on the pair. The schedule
-  and the retention are not changed in the app yet.
+  "What is backed up" is also what a backup of nothing (`empty-snapshot`) leads to, by a button on the pair. A folder
+  added inside another that is backed up (the home folder, while the folders are the default) is in both: the pane
+  says "<folder> lies inside <folder>, which is backed up too, so its files are in both." and offers "Stop backing up"
+  the outer one (the model rule is `PreserveSettings.nested()`, the words `Words.nestedSource`; no request is new).
 - **Snapshots**: the snapshots of a target, with the files and size of each where it has them, their folders, a preview of the first
   64 KiB of a file as text, and the restore of one entry to a new place. It
   remembers, while it runs, where its own restores write: the job names no path.
 - **Jobs**: the running jobs and the last ones, with "Cancel".
 - **Repository**: how each target's last prune, check and restore test ended, and
-  asking for one.
+  asking for one. Above them, **How long snapshots are kept**: where the retention comes from (the site's, which
+  binds, `p-reserve.toml`, the person's choice or the standard) and its rules in words; where the person may change it,
+  one field per rule (a number, or `all`, empty for a rule not used), "Save", "Read again" and "Use the standard
+  retention". Before rules that keep fewer snapshots than the present ones are saved the app has preserve count them
+  (`retention.preview`: how many a prune by them would keep and forget, against the present rules) and asks once;
+  where the snapshots cannot be counted it asks all the same, saying so.
 - **Setup**: asks pledge for the site's target and whether it holds preserve's
   key, has preserve take the target, shows the repository password once, then file
   access, what is backed up and the first backup. It makes no key and shows none.
@@ -242,8 +254,9 @@ and shows nothing old where it is not connected.
   quitting asks once more.
 
 Where macOS asks the person (reading or restoring, check, restore test), the app
-shows the question in every pane and offers only to decline it. The app edits no schedule
-or retention and sends no notification; it changes what is backed up only through the pane above.
+shows the question in every pane and offers only to decline it. The app sends no notification; it changes what is
+backed up, the schedule and the retention only through the panes above, by preserve's requests, within what the site
+allows.
 Names and paths from preserve are shown and sent back as preserve wrote them;
 pledge's strings and a file's own bytes are shown in the escaped form of
 `p-ermit`'s rule, a preview's line breaks kept.

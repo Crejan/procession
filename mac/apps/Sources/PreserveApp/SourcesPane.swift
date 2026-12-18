@@ -68,6 +68,16 @@ struct SourcesPane: View {
                     }
                 }
             }
+            // A folder added inside a folder that is backed up already (the home folder, while the folders are the
+            // default) is in both until the person removes the outer one: say so where it happens.
+            ForEach(settings.nested(), id: \.inner.name.raw) { pair in
+                VStack(alignment: .leading, spacing: 4) {
+                    Line(Words.nestedSource(inner: pair.inner, outer: pair.outer)).foregroundColor(.orange)
+                    if !fixed && settings.sources.list.count > 1 {
+                        Button("Stop backing up \(pair.outer.path.shown)") { removing = pair.outer.name }
+                    }
+                }
+            }
             if !fixed {
                 HStack {
                     Button("Add a folder...") {

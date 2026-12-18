@@ -7,6 +7,8 @@ use p_reserve_core::maintenance::Maintenance;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::config::RetentionConfig;
+
 pub const SCHEMA_VERSION: u64 = 1;
 /// The longest request, in bytes, `\n` not counted.
 pub const MAX_REQUEST: usize = 64 * 1024;
@@ -120,11 +122,43 @@ pub enum Request {
 /// What a front end changes of a Mac's settings. `base` is the `revision` of the part the front end saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    SourcesAdd { name: String, path: PathBuf, base: String },
-    SourcesRemove { name: String, base: String },
-    SourcesReset { base: String },
-    ExcludesSet { lines: Vec<String>, base: String },
-    ExcludesReset { base: String },
+    SourcesAdd {
+        name: String,
+        path: PathBuf,
+        base: String,
+    },
+    SourcesRemove {
+        name: String,
+        base: String,
+    },
+    SourcesReset {
+        base: String,
+    },
+    ExcludesSet {
+        lines: Vec<String>,
+        base: String,
+    },
+    ExcludesReset {
+        base: String,
+    },
+    /// Seconds, as `settings.schedule` gives them; `idle_for` 0 waits for no quiet moment.
+    ScheduleSet {
+        every: u64,
+        max_age: u64,
+        idle_for: u64,
+        external_power: bool,
+        base: String,
+    },
+    ScheduleReset {
+        base: String,
+    },
+    RetentionSet {
+        rules: RetentionConfig,
+        base: String,
+    },
+    RetentionReset {
+        base: String,
+    },
 }
 
 impl Change {
@@ -135,6 +169,10 @@ impl Change {
             Change::SourcesReset { .. } => "sources.reset",
             Change::ExcludesSet { .. } => "excludes.set",
             Change::ExcludesReset { .. } => "excludes.reset",
+            Change::ScheduleSet { .. } => "schedule.set",
+            Change::ScheduleReset { .. } => "schedule.reset",
+            Change::RetentionSet { .. } => "retention.set",
+            Change::RetentionReset { .. } => "retention.reset",
         }
     }
 }
@@ -142,15 +180,37 @@ impl Change {
 /// What is asked of a repository. A `path` is the bytes the request's escape form stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Browse {
-    Snapshots { target: String, cursor: Option<String>, limit: u64 },
-    Ls { target: String, snapshot: String, path: Vec<u8>, cursor: Option<String>, limit: u64 },
-    Read { target: String, snapshot: String, path: Vec<u8>, offset: u64, length: u64 },
+    Snapshots {
+        target: String,
+        cursor: Option<String>,
+        limit: u64,
+    },
+    Ls {
+        target: String,
+        snapshot: String,
+        path: Vec<u8>,
+        cursor: Option<String>,
+        limit: u64,
+    },
+    Read {
+        target: String,
+        snapshot: String,
+        path: Vec<u8>,
+        offset: u64,
+        length: u64,
+    },
+    /// `retention.preview`: how many snapshots of the site's target a prune by `rules` would forget and keep. A Mac's
+    /// request; it reads the list of snapshots and no contents.
+    RetentionPreview {
+        rules: RetentionConfig,
+    },
 }
 
 impl Browse {
     pub fn target(&self) -> &str {
         match self {
             Browse::Snapshots { target, .. } | Browse::Ls { target, .. } | Browse::Read { target, .. } => target,
+            Browse::RetentionPreview { .. } => crate::site::NAME,
         }
     }
 }
@@ -195,6 +255,7 @@ impl Request {
             Request::Browse(Browse::Snapshots { .. }) => "snapshots",
             Request::Browse(Browse::Ls { .. }) => "ls",
             Request::Browse(Browse::Read { .. }) => "read",
+            Request::Browse(Browse::RetentionPreview { .. }) => "retention.preview",
             Request::Restore(_) => "restore",
             Request::Settings(change) => change.name(),
             Request::Unserved(name) => name,
@@ -284,6 +345,9 @@ shape!(SourceAddArgs { name: String, path: String, base: String });
 shape!(SourceRemoveArgs { name: String, base: String });
 shape!(BaseArg { base: String });
 shape!(LinesArgs { lines: Vec<String>, base: String });
+shape!(ScheduleArgs { every: u64, max_age: u64, idle_for: u64, external_power: bool, base: String });
+shape!(RulesArgs { rules: RetentionConfig, base: String });
+shape!(PreviewArgs { rules: RetentionConfig });
 shape!(RestoreArgs { target: String, snapshot: String, paths: Vec<String>, destination: String });
 
 fn typed<T: serde::de::DeserializeOwned>(value: Value, id: &Option<String>) -> Result<T, Refusal> {
@@ -428,6 +492,32 @@ pub fn parse(line: &[u8]) -> Result<Line, Refusal> {
                 return Err(bad(&id, "bad-member"));
             }
             Request::Settings(Change::ExcludesSet { lines: args.lines, base: args.base })
+        }
+        "schedule.set" => {
+            let args: ScheduleArgs = typed(value, &id)?;
+            if !short(&args.base) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Settings(Change::ScheduleSet {
+                every: args.every,
+                max_age: args.max_age,
+                idle_for: args.idle_for,
+                external_power: args.external_power,
+                base: args.base,
+            })
+        }
+        "schedule.reset" => Request::Settings(Change::ScheduleReset { base: base_arg(value, &id)? }),
+        "retention.set" => {
+            let args: RulesArgs = typed(value, &id)?;
+            if !short(&args.base) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Settings(Change::RetentionSet { rules: args.rules, base: args.base })
+        }
+        "retention.reset" => Request::Settings(Change::RetentionReset { base: base_arg(value, &id)? }),
+        "retention.preview" => {
+            let args: PreviewArgs = typed(value, &id)?;
+            Request::Browse(Browse::RetentionPreview { rules: args.rules })
         }
         other => match UNSERVED.iter().find(|name| **name == other) {
             Some(name) => Request::Unserved(name),

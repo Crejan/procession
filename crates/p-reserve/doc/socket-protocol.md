@@ -262,7 +262,8 @@ daemon does not list them in `can`, and no front end reads a file instead.
     the topic `schedule`, whose event carries that whole object as `schedule`. Without one the member is absent and
     the topic is `unsupported`.
   - A scheduled backup is a job like any other; nothing in the job says who asked for it.
-  - No request changes the schedule yet: it is the configuration's, read once at start.
+  - No request changes the schedule yet: it is the configuration's, read once at start. (A Mac's person changes it
+    since 2026-12-18, below.)
 - 2026-12-07: browsing. `snapshots`, `ls` and `read` are served, from a repository held open while a connection
   that has read it is there. What the page left open, and nothing of a decision of the records changes.
   - **Who may read.** The record `what-widens-on-preserves-socket` is accepted (the entry above calls it a draft).
@@ -364,7 +365,7 @@ daemon does not list them in `can`, and no front end reads a file instead.
   No command, member or hold word is new.
 - 2026-12-18: what a Mac's person changes of what is backed up, the sources and the excludes (`doc/adr/what-the-mac-apps-gain-for-the-next-candidate.md`,
   point 2; `crates/p-reserve/SPEC.md`, "What a person changes of what is backed up"). A Mac's requests: elsewhere they are
-  `unsupported`. The schedule and the retention are not in it yet. Nothing of a decision changes.
+  `unsupported`. The schedule and the retention are in the entry after this one. Nothing of a decision changes.
   - **`can`** says `settings`. `subscribe` takes one to six topics: the topic `settings` is refused (`unsupported`, reason
     `topic`) where `can` has no `settings`. Its event carries the whole `settings` as `settings`, at every change,
     whoever made it, a hand edit of `~/.backup_excludes` included; a hand edit is told at the next `status`, the next backup
@@ -390,3 +391,32 @@ daemon does not list them in `can`, and no front end reads a file instead.
     preserve's or pledge's state directory), `overlaps`, `last-source` and `excludes-line` with `line`, the number of the
     first line that a backup would refuse (a line that holds a line break is one). A source that is not there to remove is
     `not-found`. A change that cannot be written is `failed` with the reason `write`, and nothing changed.
+- 2026-12-18: what a Mac's person changes of when it is backed up and how long snapshots are kept, the schedule and the
+  retention (`doc/adr/what-the-mac-apps-gain-for-the-next-candidate.md`, point 2; `crates/p-reserve/SPEC.md`, "What a
+  person changes of what is backed up"). A Mac's requests, like the entry before; they need no restart. Nothing of a
+  decision changes.
+  - **`status.settings`** and the topic `settings` gain two parts and four bounds. `schedule`: `{from, revision, every,
+    max_age, idle_for, external_power, network, reachable, clamped}`, seconds, `from` `default`, `file` or `person`;
+    `idle_for` 0 waits for no quiet moment; `network` and `reachable` are what the Mac asks of the network and the target
+    and are not the person's; `clamped` is true where the site's limit is now below the person's `max_age` (or `every`
+    above it) and the daemon goes by the limit: the values stay the person's. `retention`: `{from, revision, rules}`, `from`
+    `site` (the bundle sets it, it binds), `file`, `person` or `default`; `rules` is an object of `keep_last`,
+    `keep_hourly`, `keep_daily`, `keep_weekly`, `keep_monthly`, `keep_yearly` and `keep_within_days`, each a count or
+    `"unlimited"`, a rule that is not set absent; `rules` is `null` where the site binds a retention the daemon cannot
+    read. `bounds` gains `every_min`, `every_max`, `max_age_max` (the site's `fresh_within` in seconds, the built-in 26
+    hours where pledge gives none), `idle_for_max` and `keep_max` (100000), beside `sources_max`.
+  - **Requests.** `schedule.set {every, max_age, idle_for, external_power, base}` (seconds), `schedule.reset {base}`,
+    `retention.set {rules, base}`, `retention.reset {base}`, each with `base`, the `revision` of the part the front end
+    saw; they answer `{schedule: ...}` or `{retention: ...}`, the new part. `retention.preview {rules}` has no `base`
+    and answers `{forget, keep}`: how many snapshots of the site's target a prune by `rules` would forget and keep, from
+    the repository's snapshot list as a dry run of `prune`; it opens the repository as `snapshots` does and reads no
+    contents, so it asks no question of the person, and its errors are those of `snapshots`. Where the daemon is no
+    Mac's, all five are `unsupported`.
+  - **Refusals.** `bad-request` with `bad-member` (`rules` with a member that is not a rule, a rule that is neither a
+    whole number nor `"unlimited"`). `refused` with the reason `set-in-file` (`p-reserve.toml` has a `[schedule]`, or a
+    `[site.retention]`), `site-binds` (the bundle sets the retention: it comes before `set-in-file`), `changed` (`base` is
+    not the present `revision`; the answer carries the present `settings`) and `out-of-bounds` with `member` `every`
+    (below 15 minutes, above 24 hours or above the site's `fresh_within`), `max_age` (below `every` or above the site's
+    `fresh_within`), `idle_for` (above 30 minutes) or `rules` (no rule, a rule of 0, a count above 100000); for
+    `retention.preview` `out-of-bounds` carries no `member`. A change that cannot be written is `failed` with the reason
+    `write`, and nothing changed.

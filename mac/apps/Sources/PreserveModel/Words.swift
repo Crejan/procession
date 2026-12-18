@@ -31,8 +31,14 @@ public enum Words {
     private static func refusal(_ code: String, _ reason: String?, line: Int64? = nil, member: String? = nil) -> String {
         if reason == "excludes-line", let line { return "Line \(line) cannot be used in the list of what is left out." }
         if reason == "out-of-bounds" {
-            return member == "lines"
-                ? "The list is too long: at most 64 KiB." : "A folder to back up has to be inside your home folder."
+            switch member {
+            case "lines": return "The list is too long: at most 64 KiB."
+            case "every": return "Backups cannot be that often, or that far apart, here."
+            case "max_age": return "The longest wait for a quiet moment has to lie between the time between backups and what your site allows."
+            case "idle_for": return "A quiet moment of more than 30 minutes cannot be asked for."
+            case "rules": return "The rules need at least one rule, and each keeps a number of snapshots from 1 up to the most allowed, or all of them."
+            default: return "A folder to back up has to be inside your home folder."
+            }
         }
         if let reason {
             let known = [
@@ -47,6 +53,7 @@ public enum Words {
                 "name": "The name of a source is lower-case letters, digits, dots, underscores and hyphens.",
                 "path": "The folder's path is not one that preserve takes.",
                 "write": "preserve could not write it. Nothing was changed.",
+                "site-binds": "Your site sets how long snapshots are kept, so it cannot be changed here.",
                 "declined": "You, or an app of yours, declined the question, or macOS could not ask it.",
                 "timed-out": "The question was not answered in time.",
                 "destination-exists": "There is something at that place already: a restore never overwrites.",
@@ -90,7 +97,9 @@ public enum Words {
                 "check": "Check", "verify": "Test a restore", "decline": "Decline",
                 "sources.add": "Add the folder", "sources.remove": "Remove the source",
                 "sources.reset": "Back up your home folder", "excludes.set": "Save what is left out",
-                "excludes.reset": "Use the standard list",
+                "excludes.reset": "Use the standard list", "schedule.set": "Save the schedule",
+                "schedule.reset": "Use the standard schedule", "retention.set": "Save how long snapshots are kept",
+                "retention.reset": "Use the standard retention", "retention.preview": "Count the snapshots",
             ])
     }
 
@@ -207,6 +216,104 @@ public enum Words {
                 "person": "The folders you chose.",
                 "file": "Set in your p-reserve.toml. Change it there and start preserve again.",
             ])
+    }
+
+    /// That a folder lies inside another that is backed up too, so that its files are in both.
+    public static func nestedSource(inner: PreserveSource, outer: PreserveSource) -> String {
+        "\(inner.path.shown) lies inside \(outer.path.shown), which is backed up too, so its files are in both."
+    }
+
+    /// Where the schedule comes from.
+    public static func scheduleFrom(_ from: String) -> String {
+        word(
+            from,
+            [
+                "default": "The standard schedule of this Mac.",
+                "person": "The schedule you chose.",
+                "file": "Set in your p-reserve.toml. Change it there and start preserve again.",
+            ])
+    }
+
+    /// Where the retention comes from.
+    public static func retentionFrom(_ from: String) -> String {
+        word(
+            from,
+            [
+                "default": "The standard: many recent snapshots, fewer of older ones.",
+                "person": "The rules you chose.",
+                "file": "Set in your p-reserve.toml. Change it there and start preserve again.",
+                "site": "Your site sets it, and it cannot be changed here.",
+            ])
+    }
+
+    /// A time of seconds, as a person says it: 90 minutes, 2 hours.
+    public static func interval(_ seconds: Int64) -> String {
+        func units(_ n: Int64, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(one)s" }
+        if seconds <= 0 { return "no time" }
+        if seconds % 86_400 == 0 { return units(seconds / 86_400, "day") }
+        if seconds % 3600 == 0 { return units(seconds / 3600, "hour") }
+        if seconds % 60 == 0 { return units(seconds / 60, "minute") }
+        return units(seconds, "second")
+    }
+
+    /// The schedule in a few sentences, from its numbers.
+    public static func schedule(_ schedule: PreserveSettings.Schedule) -> [String] {
+        var lines = [
+            "A backup is due \(interval(schedule.every)) after the last one.",
+            "Past \(interval(schedule.maxAge)) it is made at once, with no wait for a quiet moment.",
+            schedule.idleFor > 0
+                ? "Before that it waits for \(interval(schedule.idleFor)) without use of the Mac."
+                : "It waits for no quiet moment.",
+            schedule.externalPower ? "Only on external power." : "On battery too.",
+        ]
+        if schedule.network && schedule.reachable {
+            lines.append("It also waits for the network and for the repository to answer.")
+        }
+        if schedule.clamped {
+            lines.append("Your site now allows a shorter time than you set: preserve goes by what the site allows.")
+        }
+        return lines
+    }
+
+    /// One rule of a retention, from its numbers.
+    public static func keep(_ kind: RetentionRules.Kind, _ keep: Keep) -> String {
+        let n: String
+        switch keep {
+        case .unlimited: n = "all"
+        case .count(let count): n = String(count)
+        }
+        switch kind {
+        case .last: return keep == .unlimited ? "All snapshots." : "The \(n) newest snapshots."
+        case .hourly: return "The newest snapshot of each of the last \(n) hours."
+        case .daily: return "The newest snapshot of each of the last \(n) days."
+        case .weekly: return "The newest snapshot of each of the last \(n) weeks."
+        case .monthly: return "The newest snapshot of each of the last \(n) months."
+        case .yearly: return "The newest snapshot of each of the last \(n) years."
+        case .withinDays: return "Every snapshot of the last \(n) days before the newest."
+        }
+    }
+
+    /// What one rule of a retention is about, as the field's label.
+    public static func keepKind(_ kind: RetentionRules.Kind) -> String {
+        switch kind {
+        case .last: return "the newest snapshots"
+        case .hourly: return "hours, the newest snapshot of each"
+        case .daily: return "days, the newest snapshot of each"
+        case .weekly: return "weeks, the newest snapshot of each"
+        case .monthly: return "months, the newest snapshot of each"
+        case .yearly: return "years, the newest snapshot of each"
+        case .withinDays: return "days before the newest snapshot, every snapshot"
+        }
+    }
+
+    /// Where the snapshots could not be counted, the person is asked all the same.
+    public static func retentionUncounted(_ why: String) -> String {
+        "preserve could not count the snapshots (\(why)), so it is not known whether these rules keep fewer. A snapshot that is forgotten cannot be brought back."
+    }
+
+    /// What a prune by new rules would do, against what it would do by the present ones.
+    public static func retentionPreview(_ new: RetentionPreview, now: RetentionPreview) -> String {
+        "A prune by these rules keeps \(new.keep) snapshots and forgets \(new.forget); by the present rules it keeps \(now.keep) and forgets \(now.forget). A snapshot that is forgotten cannot be brought back."
     }
 
     public static func excludesFrom(_ from: String) -> String {

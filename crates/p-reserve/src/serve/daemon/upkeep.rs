@@ -133,7 +133,7 @@ impl Daemon {
         }
         let schedule = self.schedule.as_ref().ok_or(())?;
         // `forced`: the job follows a backup that waited for a quiet moment
-        let holds = schedule.policy.holds(true, schedule.platform.as_ref(), || self.config().reachable(target));
+        let holds = schedule.policy().holds(true, schedule.platform.as_ref(), || self.config().reachable(target));
         Ok(holds.first().copied().map(MaintenanceCause::hold))
     }
 
