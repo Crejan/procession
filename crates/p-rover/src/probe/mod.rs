@@ -8,6 +8,11 @@ pub mod nic_sweep;
 pub mod session;
 pub mod signals;
 pub mod store;
+// The load needs Linux's packet sockets; elsewhere the same names refuse (the way p-roc's `imp` modules do).
+#[cfg(target_os = "linux")]
+pub mod sweep_load;
+#[cfg(not(target_os = "linux"))]
+#[path = "sweep_load_other.rs"]
 pub mod sweep_load;
 
 use std::path::Path;

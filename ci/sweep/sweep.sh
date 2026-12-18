@@ -17,7 +17,8 @@
 #                                          of how tests wait (the step waits), the check of what a script sets before a
 #                                          function call (the step shell-settings), one test
 #                                          round over the workspace, the p-reserve engine tests, the checks of mac/apps,
-#                                          clippy and the clippy sets below, the Linux check, ci/linux's tests, the
+#                                          clippy and the clippy sets below, the Linux check, the Mac check
+#                                          (the_workspace_compiles_for_a_mac), ci/linux's tests, the
 #                                          tests of the Mac package's scripts, every flow test of a hand script and, on
 #                                          Linux, p-robe's run against the real broker and its count of the calls
 #                                          of logger. On a Mac the hand session at a
@@ -54,6 +55,11 @@
 #   any other file there     the workspace test round: nothing here knows what reads it
 # A file in a directory of ci/ is read by the flags below, by its path.
 #
+# The step the_workspace_compiles_for_a_mac (ci/sweep/mac-check.sh; off a Mac, where it needs the target aarch64-apple-darwin
+# installed, else it says SKIPPED; it never downloads) type-checks the workspace's tests and the programs of the Mac archive
+# for a Mac, which step 2 of ci/package/release.sh compiles on the operator's Mac: a candidate that does not compile there
+# must not reach the operator. It runs in the full set and with --since where a crate, Cargo.toml, Cargo.lock or ci/sweep
+# changed. Its script's head says what it cannot show (C and Objective-C, Swift, linking, package.sh's own steps).
 # The step clock is ci/package/package.sh --check-clock: no package a release ships has tokio's test-util among its normal
 # dependencies. It runs in the full set and with --since wherever cargo's steps run, whatever changed. It asks for every
 # target, offline: a machine that has not run `cargo fetch --locked` may lack another system's crates and fails it.
@@ -468,6 +474,14 @@ linux_check() {
   fi
 }
 
+# mac_check: the step the_workspace_compiles_for_a_mac (ci/sweep/mac-check.sh): what step 2 of ci/package/release.sh compiles
+# on a Mac, type-checked for aarch64-apple-darwin, so that a Linux-only item without its gate is red here and not on the
+# operator's Mac. On a Mac the build is that check and the step does not exist. About 55 s cold and 15 s warm (measured).
+mac_check() {
+  [ "$(uname -s)" != Darwin ] || return 0
+  run the_workspace_compiles_for_a_mac '^(error|the_workspace_compiles_for_a_mac)' sh ci/sweep/mac-check.sh
+}
+
 # apps_checks [pledge]: front-checks of mac/apps against the programs of this checkout; with `pledge`, pledge is built
 # first (a run with a workspace build has it already). preserve is built here, with the engine, which that build lacks.
 apps_checks() {
@@ -726,6 +740,7 @@ elif [ -z "$since" ]; then
   run clippy "$lints" cargo clippy --workspace --offline --all-targets --features "$round_features" -- -D warnings
   clippy_sets
   linux_check $linux_only
+  mac_check
   ci_linux_tests
   sweep_tests
   clock_test
@@ -885,6 +900,7 @@ else
     fi
     if [ -n "$sets_all" ]; then clippy_sets; elif [ -n "$changed" ]; then clippy_sets $changed; fi
     [ -z "$lx" ] || linux_check $lx
+    [ -z "$changed$whole$lock$sweep_ci" ] || mac_check
     [ -z "$linux_ci" ] || ci_linux_tests
     [ -z "$sweep_ci" ] || sweep_tests
     [ -z "$pkg_clock" ] || clock_test

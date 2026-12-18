@@ -63,6 +63,13 @@ pub fn send_with_fd(stream: &StdStream, bytes: &[u8], fd: RawFd) -> io::Result<u
     usize::try_from(sent).map_err(|_| io::Error::last_os_error())
 }
 
+/// `recvmsg`'s flag that makes the received descriptors close-on-exec. macOS has none: there they are closed at once
+/// here, with nothing in between that starts a child.
+#[cfg(target_os = "linux")]
+const RECV_FLAGS: libc::c_int = libc::MSG_CMSG_CLOEXEC;
+#[cfg(not(target_os = "linux"))]
+const RECV_FLAGS: libc::c_int = 0;
+
 /// One `recvmsg` into `buf`: how many bytes came, and whether a descriptor came with them. Descriptors are closed
 /// here.
 fn receive(stream: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, bool)> {
@@ -70,14 +77,14 @@ fn receive(stream: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, bool)> {
     let mut iov = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
     let mut passed = false;
     // SAFETY: as in `send_with_fd`; the descriptors the kernel installed are taken into `OwnedFd` at once, so each is
-    // closed exactly once, and `MSG_CMSG_CLOEXEC` keeps them from any child in between.
+    // closed exactly once, and `RECV_FLAGS` keeps them from any child in between where the system has such a flag.
     let got = unsafe {
         let mut msg: libc::msghdr = std::mem::zeroed();
         msg.msg_iov = &raw mut iov;
         msg.msg_iovlen = 1;
         msg.msg_control = control.bytes.as_mut_ptr().cast();
         msg.msg_controllen = control.bytes.len() as _;
-        let got = libc::recvmsg(stream.as_raw_fd(), &raw mut msg, libc::MSG_CMSG_CLOEXEC);
+        let got = libc::recvmsg(stream.as_raw_fd(), &raw mut msg, RECV_FLAGS);
         if got >= 0 {
             let mut cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
             while !cmsg.is_null() {

@@ -697,7 +697,9 @@ pub fn run_with(
         None => match sweep_load::open(&prepared.limits.sender, &prepared.limits.receiver) {
             Ok(r) => Box::new(r),
             Err(e) => {
-                let why = format!("packet sockets on the pair: {e} (a raw socket needs CAP_NET_RAW)");
+                let hint =
+                    if e.kind() == io::ErrorKind::Unsupported { "" } else { " (a raw socket needs CAP_NET_RAW)" };
+                let why = format!("packet sockets on the pair: {e}{hint}");
                 return Ok(super::conclude(env, report, &[why]));
             }
         },
