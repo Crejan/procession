@@ -2,10 +2,12 @@
 id: a-macs-hand-session-writes-only-beside-a-real-repository-and-the-switch-follows-it
 title: A Mac's hand session writes only to a test repository beside the site's path, and the switch of an adopted repository follows the session as its own step
 date: 2026-12-18
-status: proposed
+status: accepted
 ---
 
 # A Mac's hand session writes only to a test repository beside the site's path, and the switch of an adopted repository follows the session as its own step
+
+Accepted by the mayor on 2026-12-18 as the working out of the operator's direction of that day.
 
 Sources are `path:line` on procession `agent/main` at `7bbaae2`, and on
 fundament `agent/main` for the accepted record
@@ -156,6 +158,11 @@ Atticus is still the writer, so the session at the next candidate leaves no
 gap; on a later candidate the backup after the run catches up by the
 schedule's `max_age`.
 
+DECIDED (mayor, 2026-12-18, D1): accepted as written. Every writing step of
+`first-backup-run.sh` goes to the test path; the site's path is only read; the
+stops, the changed order of `put_back`, the test repository left beside the real
+one stand; there is no fall-back to the site's path.
+
 ### 2. The properties at a storage box
 
 *Works out* the box record.
@@ -219,6 +226,13 @@ are to stay as they are (box record `:148-153`), and it protects nothing K2
 does not: the Mac cannot see a quota either way, and the snapshot look is
 better decided by what the account sees than by a kind that says nothing of
 the sub-account's view. Not recommended.
+
+DECIDED (mayor, 2026-12-18, D2): accepted with K2. The script needs no provider
+kind; `mac_account_quota_holds` leaves the Mac's session at both kinds, with the
+correction of the accepted record `a-mac-gets-its-backup-target-from-the-site-bundle`
+that this needs; `pruned` goes by what the account's listing of the snapshot
+directory returns, and by the main account's look where the directory is absent
+or refused, every value filled in by the script. K1 is not taken.
 
 ### 3. The switch follows the session, as its own script
 
@@ -300,6 +314,10 @@ property's name and step 7 differ as above.
 The property is not owed again by a change of code: the switch is once per
 repository. A later session on this Mac finds the site's path open with
 preserve's password and names nothing.
+
+DECIDED (mayor, 2026-12-18, D3): accepted: the switch is its own script after
+the session, with the package kept. It is not built with D1 and D2: it waits for
+the operator's answer on the takeover's option A or B.
 
 ### 4. The minutes
 
