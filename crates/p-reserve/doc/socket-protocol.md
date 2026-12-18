@@ -297,7 +297,7 @@ daemon does not list them in `can`, and no front end reads a file instead.
   - A request that ends without a yes is `refused` with `reason` `declined` or `timed-out`. That ends every request
     of the connection that was waiting by then; one sent afterwards asks again. `declined` is also what a prompt
     macOS could not show ends with.
-  - `subscribe` takes one to five topics.
+  - `subscribe` takes one to five topics (six since 2026-12-18, with `settings`).
 - 2026-12-07: `target.from-site`, which this daemon now serves on a Mac (the two records on a Mac's target), so that
   the correction of the same day that calls it not built no longer holds. What the page left open, and where it says
   less than the daemon does. Nothing of a decision changes.
@@ -362,3 +362,31 @@ daemon does not list them in `can`, and no front end reads a file instead.
   default list is not taken in its place. A Mac that has no `[[source]]` in its file now declares the source `home`
   (`sources`), keeps a schedule of its own (`status.schedule`) and prunes at most every 24 hours after a scheduled backup.
   No command, member or hold word is new.
+- 2026-12-18: what a Mac's person changes of what is backed up, the sources and the excludes (`doc/adr/what-the-mac-apps-gain-for-the-next-candidate.md`,
+  point 2; `crates/p-reserve/SPEC.md`, "What a person changes of what is backed up"). A Mac's requests: elsewhere they are
+  `unsupported`. The schedule and the retention are not in it yet. Nothing of a decision changes.
+  - **`can`** says `settings`. `subscribe` takes one to six topics: the topic `settings` is refused (`unsupported`, reason
+    `topic`) where `can` has no `settings`. Its event carries the whole `settings` as `settings`, at every change,
+    whoever made it, a hand edit of `~/.backup_excludes` included; a hand edit is told at the next `status`, the next backup
+    and the next look of the schedule.
+  - **`status.settings`** is `{sources, excludes, bounds}`. `sources`: `{from, revision, list}`, `from` `default`, `file`
+    or `person`, `list` of `{name, path, escaped}` as `sources` gives them. `excludes`: `{from, revision, lines, refused?}`,
+    `from` `default` (the built-in list, which `lines` then is) or `person` (the file), `lines` as the file holds them
+    (comments and empty lines included, each a string, the person's own text and not escaped), `refused` `{reason, line?}`
+    where the file cannot be used: `reason` one of `link`, `unreadable`, `not-a-file`, `other-owner`, `writable`,
+    `too-large`, `not-utf8` (the file), `takes-back`, `control-character`, `trailing-backslash`, `open-class`, `open-group`,
+    `double-star` (a line, with its number `line`). `bounds`: `{sources_max}`. `revision` is the daemon's word for the state
+    of that part; the excludes' is of the file's bytes.
+  - **Requests**, each with `base`, the `revision` of the part the front end saw: `sources.add {name, path}`, `sources.remove
+    {name}`, `sources.reset` (back to the default `home`), `excludes.set {lines}` (the whole file, one line each, at most
+    64 KiB) and `excludes.reset` (removes the file). They answer `{sources: ...}` (the new part) or `{excludes: ...}`.
+    `name` is a name as everywhere (`[a-z0-9][a-z0-9._-]{0,63}`), `path` an absolute path in the written form of a request's
+    paths and UTF-8; the daemon keeps the real path (links resolved). A source is added to the list the person has; while
+    the list is the default, the home does not count as one that the new source overlaps.
+  - **Refusals.** `bad-request` with the reasons `name` and `path`, or `bad-member`. `refused` with the reason
+    `set-in-file` (`p-reserve.toml` declares the sources), `changed` (`base` is not the present `revision`: the answer carries
+    the present `settings`), `exists`, `too-many`, `not-a-directory` (not one the account can enter, or not there),
+    `out-of-bounds` with `member` `path` (outside the person's home) or `lines` (over 64 KiB), `always-left-out` (inside
+    preserve's or pledge's state directory), `overlaps`, `last-source` and `excludes-line` with `line`, the number of the
+    first line that a backup would refuse (a line that holds a line break is one). A source that is not there to remove is
+    `not-found`. A change that cannot be written is `failed` with the reason `write`, and nothing changed.

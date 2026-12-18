@@ -138,10 +138,12 @@ preserve's app has a property of its own in either candidate, about 3 minutes (a
 estimate): the release's `pledge` answers the installed `preserve.app`, drops
 its program signed ad hoc, and its window is drawn on a Mac with no site
 (`package-run.sh --phase preserve-app`). What a person
-sees of it needs a backup to show, so it is the second candidate's, four
-properties of `first-backup-run.sh`, about 20 minutes together (estimates):
-`appsetup`, `app`, `appaccess` and `appcounts` (the files and size of the last
-snapshot, and a backup of nothing, 5 minutes). The repository password is shown once in a
+sees of it needs a backup to show, so it is the second candidate's, five
+properties of `first-backup-run.sh`, about 30 minutes together (estimates):
+`appsetup`, `app`, `appaccess`, `appcounts` (the files and size of the last
+snapshot, and a backup of nothing, 5 minutes) and `appsettings` (the folders and
+what is left out changed in the app, 10 minutes so far: the schedule and the retention
+join it with their own steps). The repository password is shown once in a
 Mac's life: where it was made before, the session does not run `appsetup`, says
 so, and the property stays owed.
 

@@ -10,6 +10,7 @@ public struct PreservePane: Equatable, Sendable {
 public enum PreservePanes {
     private static let all = [
         PreservePane(id: "backup", title: "Backup", symbol: "externaldrive"),
+        PreservePane(id: "sources", title: "What is backed up", symbol: "folder"),
         PreservePane(id: "snapshots", title: "Snapshots", symbol: "clock.arrow.circlepath"),
         PreservePane(id: "jobs", title: "Jobs", symbol: "list.bullet.rectangle"),
         PreservePane(id: "repository", title: "Repository", symbol: "wrench.and.screwdriver"),

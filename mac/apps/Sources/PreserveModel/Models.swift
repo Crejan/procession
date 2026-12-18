@@ -254,6 +254,51 @@ public struct PreserveQuestion: Equatable, Sendable, Identifiable {
     }
 }
 
+/// What a Mac backs up and may change of it, as `status.settings` and the topic `settings` give it: the sources and the
+/// person's own list of what is left out. Each part says where it comes from and its `revision`, which a change names.
+public struct PreserveSettings: Equatable, Sendable {
+    public struct Sources: Equatable, Sendable {
+        /// `default`, `file` (p-reserve.toml declares them: they are not changed from here) or `person`.
+        public let from: String
+        public let revision: String
+        public let list: [PreserveSource]
+    }
+
+    public struct Excludes: Equatable, Sendable {
+        /// Why the person's file cannot be used: a word, and the number of the line where a line is refused.
+        public struct Refusal: Equatable, Sendable {
+            public let reason: String
+            public let line: Int64?
+        }
+
+        /// `default` (the built-in list, which `lines` then is) or `person` (the file).
+        public let from: String
+        public let revision: String
+        /// As the file holds them, comments and empty lines included. They are the person's own text.
+        public let lines: [String]
+        public let refused: Refusal?
+    }
+
+    public let sources: Sources
+    public let excludes: Excludes
+    /// The most sources there may be.
+    public let sourcesMax: Int64
+
+    init(_ value: JSONValue) throws {
+        let sources = value["sources"]
+        let excludes = value["excludes"]
+        guard let from = sources["from"].string, let revision = sources["revision"].string,
+            let excludesFrom = excludes["from"].string, let excludesRevision = excludes["revision"].string
+        else { throw PreserveError.badAnswer("settings without their parts") }
+        self.sources = Sources(from: from, revision: revision, list: try items(sources["list"], "sources", PreserveSource.init))
+        let refused = excludes["refused"]
+        self.excludes = Excludes(
+            from: excludesFrom, revision: excludesRevision, lines: (excludes["lines"].array ?? []).compactMap { $0.string },
+            refused: refused["reason"].string.map { Excludes.Refusal(reason: $0, line: refused["line"].int) })
+        sourcesMax = value["bounds"]["sources_max"].int ?? 0
+    }
+}
+
 /// The whole present state, as `status` gives it and the events keep it.
 public struct PreserveStatus: Equatable, Sendable {
     public var can: [String]
@@ -270,6 +315,8 @@ public struct PreserveStatus: Equatable, Sendable {
     public var questions: [PreserveQuestion]
     /// `granted`, `missing` or `unknown`; `nil` where the platform has no such grant.
     public var fileAccess: String?
+    /// What is backed up and may be changed; `nil` where this preserve is not a Mac's.
+    public var settings: PreserveSettings?
 
     /// Whether this daemon does `word`: a front end hides what is not listed.
     public func can(_ word: String) -> Bool { can.contains(word) }
@@ -289,6 +336,7 @@ public struct PreserveStatus: Equatable, Sendable {
         schedule = value["schedule"].isNull ? nil : try PreserveSchedule(value["schedule"])
         questions = try (value["questions"].array ?? []).map(PreserveQuestion.init)
         fileAccess = value["file_access"].string
+        settings = value["settings"].isNull ? nil : try PreserveSettings(value["settings"])
     }
 }
 

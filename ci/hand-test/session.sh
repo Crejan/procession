@@ -124,7 +124,7 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # nobody, is owed after a change of any file but a `.md`.
 PROPERTIES_1="holder package setup backup approval withdrawn look answers reads identity control pty swift pledgeappbuild pledgeapp pledgeappvpn appadmitted preserveappadmitted"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
-FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess appcounts refusals relay xpctarget form"
+FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess appcounts appsettings refusals relay xpctarget form"
 PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
 
 title_of() {
@@ -164,6 +164,7 @@ title_of() {
     app) echo "preserve's app as a person sees and uses it, and only declines macOS's question" ;;
     appaccess) echo "preserve's app shows a missing Full Disk Access, and no more once granted" ;;
     appcounts) echo "preserve's app shows the last snapshot's files and size, and a backup of nothing" ;;
+    appsettings) echo "preserve's app changes what is backed up: folders, and what is left out" ;;
     sweep) echo "the full sweep on this Mac, with nobody" ;;
   esac
 }
@@ -192,7 +193,9 @@ paths_of() {
     app) echo "$papp $r/serve $r/owner.rs crates/p-reserve/mac/owner.m" ;;
     appaccess) echo "$papp $r/serve $c/snapshot/fda.rs" ;;
     # The app's files, and what says the counts: the engine's summary, the ledger and its file, health and the daemon's answers.
-    appcounts) echo "$papp $r/serve $r/health.rs $c/ledger.rs $c/textfile.rs $c/health.rs $c/engine.rs $c/rustic.rs" ;;
+    appcounts) echo "$papp $r/serve $r/health.rs $r/site.rs $c/ledger.rs $c/textfile.rs $c/health.rs $c/engine.rs $c/rustic.rs $c/leave_out.rs" ;;
+    # The app's files, the daemon's requests and the files they keep: choices.json, the excludes' file and what a backup leaves out.
+    appsettings) echo "$papp $r/serve $r/choices.rs $r/config.rs $r/site.rs $c/leave_out.rs" ;;
     holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
     package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh ci/package/mac-values.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
@@ -247,7 +250,7 @@ needs_of() {
     sftp) echo "sftp checks -" ;;
     service) echo "bound checks -" ;;
     agentsock) echo "setup agentsock -" ;;
-    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form|appsetup|app|appaccess|appcounts) echo "first-backup step $1" ;;
+    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form|appsetup|app|appaccess|appcounts|appsettings) echo "first-backup step $1" ;;
     sweep) echo "sweep every -" ;;
   esac
 }
@@ -383,6 +386,7 @@ plan() {
   ! owed app || add "preserve's app" 8
   ! owed appaccess || add "preserve's app without Full Disk Access" 3
   ! owed appcounts || add "preserve's app and the counts of the last snapshot" 5
+  ! owed appsettings || add "preserve's app: folders and what is left out" 10
 }
 
 # sweep_time: how long the sweep runs, by the newest of its records that holds it.
@@ -549,10 +553,10 @@ fi
 if owed pledgeappbuild || owed pledgeapp || owed pledgeappvpn || owed appadmitted; then
   ! pgrep -f 'pledge.app/Contents/MacOS/pledge-app' > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
 fi
-if owed appsetup || owed app || owed appaccess || owed appcounts; then
+if owed appsetup || owed app || owed appaccess || owed appcounts || owed appsettings; then
   for tool in open pbcopy pbpaste; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"; done
 fi
-if owed preserveappadmitted || owed appsetup || owed app || owed appaccess || owed appcounts; then
+if owed preserveappadmitted || owed appsetup || owed app || owed appaccess || owed appcounts || owed appsettings; then
   ! pgrep -f 'preserve.app/Contents/MacOS/preserve-app' > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
 fi
 if [ "$NEED_PKG" = 1 ]; then

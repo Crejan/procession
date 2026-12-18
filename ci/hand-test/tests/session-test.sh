@@ -425,7 +425,7 @@ check "the records of both cover the bound key's two properties" \
 
 # -- preserve's first backup --------------------------------------------------------------------------------------------------------
 target_kept() { mkdir -p "$HOME_DIR/Library/Application Support/pledge/backup" && echo '{}' > "$HOME_DIR/Library/Application Support/pledge/backup/site.json"; }
-EVERY=appsetup,first,asks,schedule,account,pruned,app,appaccess,appcounts,refusals,relay,xpctarget,form
+EVERY=appsetup,first,asks,schedule,account,pruned,app,appaccess,appcounts,appsettings,refusals,relay,xpctarget,form
 fresh
 session "$T/yes" --rc 2
 check "without a backup target in the person's own pledge nothing of the first backup runs, and the record says why" \

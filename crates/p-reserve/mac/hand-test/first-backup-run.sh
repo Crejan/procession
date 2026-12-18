@@ -13,8 +13,8 @@
 # The run stops and says so where one of that is missing. The release candidate's session (ci/hand-test/session.sh
 # --rc 2) runs it; step 1 is the session's own.
 #
-# What it changes and puts back, also when it fails or is interrupted: preserve's configuration and ledger (moved aside
-# and restored), pledge's copy of the site's target (backup/site.json: changed for three checks, restored after each),
+# What it changes and puts back, also when it fails or is interrupted: preserve's configuration and ledger, your
+# ~/.backup_excludes and preserve's choices.json (moved aside and restored), pledge's copy of the site's target (backup/site.json: changed for three checks, restored after each),
 # the two launch agents (restarted). preserve's app, where this run opened it, is ended, and the one file you restore with
 # it is removed; where the run breaks off while you have preserve's Full Disk Access switched off, it says so: switch it on
 # again yourself. For the app it overwrites the clipboard. What it leaves, on purpose: the repository password of this Mac (made once; you are
@@ -55,10 +55,15 @@
 #   appcounts  the_last_snapshot_holds_what_the_app_says_and_a_backup_of_nothing_warns: the files and size of the last
 #              snapshot in preserve's app and in `preserve health`, equal to what the test's directory holds (that the
 #              engine's total of a snapshot of a mount is the source's size is what only a Mac shows), and, with a
-#              `.backup_excludes` of `*` in that directory, a backup of nothing with the reason empty-snapshot and
-#              the exit code 1
-# A person is needed for first, asks, schedule, account, pruned, appsetup, app, appaccess and appcounts; those run first,
-# and a bell says when you can go.
+#              `.backup_excludes` of `*` in your home (the one list for every source), a backup of nothing with the reason
+#              empty-snapshot and the exit code 1
+#   appsettings  preserve_app_changes_what_is_backed_up_within_the_bounds: in preserve's app a folder is added and removed,
+#              the last one cannot be, your home folder comes back; a line is added to what is left out and saved as
+#              ~/.backup_excludes (mode 600, the lines as typed), a refused line is marked by its number and written
+#              nowhere, a line broken by hand is shown, the standard list comes back; and where p-reserve.toml declares
+#              the folders the pane says so and offers no change. The schedule and the retention are not in it yet.
+# A person is needed for first, asks, schedule, account, pruned, appsetup, app, appaccess, appcounts and appsettings;
+# those run first, and a bell says when you can go.
 #
 # How some checks differ from the records' words:
 #   - mac_backup_logs_in_only_to_the_pinned_host changes the host key in pledge's copy of the target: a bundle is tagged
@@ -89,8 +94,8 @@ PRESERVE_AGENT=de.c-it-work.procession.preserve.serve
 TARGET_SERVICE=de.c-it-work.procession.pledge.target
 IMPOSTOR=de.c-it-work.procession.preserve.hand-test.impostor
 HELPER_RUN=/private/var/run/de.c-it-work.procession.preserve.helper
-EVERY="appsetup first asks schedule account pruned app appaccess appcounts refusals relay xpctarget form"
-ATTENDED="appsetup first asks schedule account pruned app appaccess appcounts"
+EVERY="appsetup first asks schedule account pruned app appaccess appcounts appsettings refusals relay xpctarget form"
+ATTENDED="appsetup first asks schedule account pruned app appaccess appcounts appsettings"
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
@@ -170,7 +175,7 @@ put_back() {
     fi
     if loaded "$IMPOSTOR"; then launchctl bootout "gui/$UID_NOW/$IMPOSTOR" > /dev/null 2>&1; fi
     if loaded "$IMPOSTOR"; then echo "the launch agent $IMPOSTOR is still loaded" >&2; left=1; fi
-    for name in site config ledger; do
+    for name in site config ledger excludes choices; do
       restore "$name" || { echo "not restored: $(cat "$STATE/$name.path") (the copy is $STATE/$name.saved)" >&2; left=1; }
     done
     # The agents of the package, where this run stopped one or gave preserve's another configuration.
@@ -234,7 +239,7 @@ run this again once the administrator has enrolled you (person enrol --in-person
 [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$WORK" ] || refuse "$WORK is there: sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$SRC" ] || refuse "$SRC is there and this script did not just make it: look at it and move it away"
-if wants appsetup app appaccess appcounts; then
+if wants appsetup app appaccess appcounts appsettings; then
   for tool in open pbcopy pbpaste pgrep; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not there"; done
   [ -x "$APP_PROGRAM" ] || refuse "$APPB is not there: install the signed package of this commit first"
   ! pgrep -f "$APP_PROGRAM" > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
@@ -661,8 +666,8 @@ p_appaccess() {
   app_close
 }
 
-# The source called home is the one the person's own file of excludes applies to, and it is read in the source's root: so the
-# test's directory is made the source home, and the file of excludes is its own and not the one in the person's home.
+# The person's own file of excludes is ~/.backup_excludes, one list for every source: it is saved first and put back after.
+EXCLUDES=$HOME/.backup_excludes
 counts_config() {
   printf '[[source]]\nname = "home"\npath = "%s"\n\n[[pair]]\nsource = "home"\ntarget = "site"\n' "$SRC"
 }
@@ -673,7 +678,8 @@ p_appcounts() {
   begin appcounts "the files and size of the last snapshot, and a backup of nothing"
   key=the_last_snapshot_holds_what_the_app_says_and_a_backup_of_nothing_warns
   configure counts_config || { bad "preserve's configuration" "cannot write it"; return; }
-  rm -f "$SRC/.backup_excludes"
+  save excludes "$EXCLUDES" || { bad "$key" "cannot keep your $EXCLUDES"; return; }
+  rm -f "$EXCLUDES"
   app_start || return
   before=$(snapshots_count)
   wait_return "In the menu choose Back up now."
@@ -688,9 +694,9 @@ p_appcounts() {
     "it says $(json "$WORK/counts.out" pairs.0.last_snapshot.bytes)"
   confirm "$key: the Backup pane" "Choose Backup. Does the pair home to site say \"The last backup holds $files files,\" and a size?"
   confirm "$key: the Snapshots pane" "Choose Snapshots and the target site. Does the newest snapshot say \"$files files,\" and a size?"
-  printf '*\n' > "$SRC/.backup_excludes" && chmod 600 "$SRC/.backup_excludes" || { bad "$key" "cannot write the file of excludes"; app_close; return; }
+  printf '*\n' > "$EXCLUDES" && chmod 600 "$EXCLUDES" || { bad "$key" "cannot write the file of excludes"; restore excludes; app_close; return; }
   before=$(snapshots_count)
-  wait_return "In the menu choose Back up now again. The test's directory now has a file of excludes that leaves out everything."
+  wait_return "In the menu choose Back up now again. Your ~/.backup_excludes now leaves out everything."
   say "waiting for the backup (up to $APP_WAIT seconds)"
   expect "$key: a backup of nothing still stores a snapshot" "$(is waited more_snapshots "$before")" "preserve lists $(snapshots_count) snapshots, as before"
   pres empty health --format json
@@ -698,7 +704,54 @@ p_appcounts() {
     "$([ "$RC" = 1 ] && [ "$(json "$WORK/empty.out" pairs.0.last_snapshot.files)" = 0 ] && has "$WORK/empty.out" '"empty-snapshot"' && echo 0 || echo 1)" \
     "exit $RC, files $(json "$WORK/empty.out" pairs.0.last_snapshot.files)"
   confirm "$key: the Backup pane" "Does the pair say \"The last backup holds no files. Check what is left out.\", and does the menu bar say \"Backups need a look\"?"
-  rm -f "$SRC/.backup_excludes"
+  restore excludes
+  app_close
+}
+
+# -- the app changes what is backed up: sources and excludes ---------------------------------------------------------------------
+# The configuration is an empty file, so that the Mac's own defaults apply and the app may change them; it is read once, at the
+# start of the daemon, which is started anew where the configuration changes. status_now: what the daemon says, in $WORK/now.out.
+settings_config() { :; }
+status_now() { daemon 20 '{"type":"status"}' > "$WORK/now.out" 2>&1; }
+
+p_appsettings() {
+  begin appsettings "preserve's app changes what is backed up: folders, and what is left out"
+  key=preserve_app_changes_what_is_backed_up_within_the_bounds
+  configure settings_config || { bad "preserve's configuration" "cannot write it"; return; }
+  save excludes "$EXCLUDES" && save choices "$PSTATE/choices.json" || { bad "$key" "cannot keep your files"; return; }
+  rm -f "$EXCLUDES" "$PSTATE/choices.json"
+  mkdir -p "$SRC/work" || { bad "$key" "cannot make $SRC/work"; return; }
+  app_start || return
+  confirm "$key: the pane" "Choose What is backed up. Does it list your home folder, say that it is the default, and does the list of what is left out say \"The standard list.\" with Downloads among its lines?"
+  wait_return "Press Add a folder..., in the dialog press shift-command-G, type $SRC/work, press return and press Back up this folder."
+  status_now
+  expect "$key: the folder is a source, kept in choices.json (mode 600)" \
+    "$(has "$WORK/now.out" "$SRC/work" && [ "$(stat -f %Lp "$PSTATE/choices.json" 2> /dev/null)" = 600 ] && echo 0 || echo 1)" "$(first_lines "$WORK/now.out")"
+  confirm "$key: the list" "Does the pane list your home folder and $SRC/work, and say that the folders are the ones you chose?"
+  wait_return "Press Remove next to your home folder and confirm."
+  status_now
+  expect "$key: the home folder is no source any more" "$(! has "$WORK/now.out" '"name":"home"' && has "$WORK/now.out" "$SRC/work" && echo 0 || echo 1)" "$(first_lines "$WORK/now.out")"
+  confirm "$key: the last folder" "Is there no Remove next to the one folder that is left?"
+  wait_return "Press Back up my home folder."
+  status_now
+  expect "$key: back to the default, and choices.json is gone" "$(has "$WORK/now.out" '"from":"default"' && [ ! -e "$PSTATE/choices.json" ] && echo 0 || echo 1)" "$(first_lines "$WORK/now.out")"
+  wait_return "In the editor add the line hand-test-left-out.* at the end and press Save."
+  expect "$key: ~/.backup_excludes holds the standard list and the line, and is mode 600" \
+    "$(grep -qx 'hand-test-left-out.\*' "$EXCLUDES" && grep -qx Downloads "$EXCLUDES" && [ "$(stat -f %Lp "$EXCLUDES" 2> /dev/null)" = 600 ] && echo 0 || echo 1)" "$(first_lines "$EXCLUDES")"
+  wait_return "Add the line [broken at the end and press Save."
+  expect "$key: a line that cannot be used is written nowhere" "$(! grep -qF '[broken' "$EXCLUDES" && echo 0 || echo 1)" "$(first_lines "$EXCLUDES")"
+  confirm "$key: the refusal" "Does the app say which line cannot be used, by its number (the last line of the editor)?"
+  printf 'one\n[hand\n' > "$EXCLUDES" && chmod 600 "$EXCLUDES" || { bad "$key" "cannot write your $EXCLUDES"; restore excludes; app_close; return; }
+  wait_return "In the app press Read again (the toolbar). Do not save."
+  confirm "$key: a line broken by hand" "Does the pane say that line 2 cannot be used and that nothing is backed up until it is mended?"
+  wait_return "Press Use the standard list... and confirm."
+  expect "$key: the standard list is back and the file is gone" "$([ ! -e "$EXCLUDES" ] && echo 0 || echo 1)" "$EXCLUDES is there"
+  configure counts_config || { bad "preserve's configuration" "cannot write it"; restore excludes; app_close; return; }
+  daemon_up || { bad "$key" "preserve does not answer after its configuration changed"; restore excludes; app_close; return; }
+  wait_return "In the app press Read again, then open What is backed up."
+  confirm "$key: a part set in p-reserve.toml" "Does the pane say that the folders are set in your p-reserve.toml and offer neither Add a folder nor Remove?"
+  restore excludes
+  restore choices
   app_close
 }
 

@@ -111,8 +111,32 @@ pub enum Request {
     Browse(Browse),
     /// A job that writes a part of a snapshot out; it is answered when it is accepted.
     Restore(Restore),
+    /// A change of what a Mac backs up: a Mac's request, `unsupported` elsewhere.
+    Settings(Change),
     /// A request of the protocol that this daemon does not do (it is not in its `can`): the name, for the log.
     Unserved(&'static str),
+}
+
+/// What a front end changes of a Mac's settings. `base` is the `revision` of the part the front end saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    SourcesAdd { name: String, path: PathBuf, base: String },
+    SourcesRemove { name: String, base: String },
+    SourcesReset { base: String },
+    ExcludesSet { lines: Vec<String>, base: String },
+    ExcludesReset { base: String },
+}
+
+impl Change {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Change::SourcesAdd { .. } => "sources.add",
+            Change::SourcesRemove { .. } => "sources.remove",
+            Change::SourcesReset { .. } => "sources.reset",
+            Change::ExcludesSet { .. } => "excludes.set",
+            Change::ExcludesReset { .. } => "excludes.reset",
+        }
+    }
 }
 
 /// What is asked of a repository. A `path` is the bytes the request's escape form stands for.
@@ -172,6 +196,7 @@ impl Request {
             Request::Browse(Browse::Ls { .. }) => "ls",
             Request::Browse(Browse::Read { .. }) => "read",
             Request::Restore(_) => "restore",
+            Request::Settings(change) => change.name(),
             Request::Unserved(name) => name,
         }
     }
@@ -187,6 +212,8 @@ pub enum Topic {
     Targets,
     /// Served only by a daemon that asks for the person's yes.
     Questions,
+    /// Served only on a Mac: what is backed up, whoever changed it.
+    Settings,
 }
 
 impl Topic {
@@ -197,6 +224,7 @@ impl Topic {
             Topic::Schedule => "schedule",
             Topic::Targets => "targets",
             Topic::Questions => "questions",
+            Topic::Settings => "settings",
         }
     }
 }
@@ -252,6 +280,10 @@ shape!(QuestionArg { question: String });
 shape!(SnapshotsArgs { target: String, cursor: Option<String>, limit: Option<u64> });
 shape!(LsArgs { target: String, snapshot: String, path: String, cursor: Option<String>, limit: Option<u64> });
 shape!(ReadArgs { target: String, snapshot: String, path: String, offset: u64, length: u64 });
+shape!(SourceAddArgs { name: String, path: String, base: String });
+shape!(SourceRemoveArgs { name: String, base: String });
+shape!(BaseArg { base: String });
+shape!(LinesArgs { lines: Vec<String>, base: String });
 shape!(RestoreArgs { target: String, snapshot: String, paths: Vec<String>, destination: String });
 
 fn typed<T: serde::de::DeserializeOwned>(value: Value, id: &Option<String>) -> Result<T, Refusal> {
@@ -370,6 +402,33 @@ pub fn parse(line: &[u8]) -> Result<Line, Refusal> {
             Request::Browse(Browse::Read { target: args.target, snapshot: args.snapshot, path, offset, length })
         }
         "restore" => Request::Restore(restore(typed(value, &id)?, &id)?),
+        "sources.add" => {
+            let args: SourceAddArgs = typed(value, &id)?;
+            if !short(&args.base) {
+                return Err(bad(&id, "bad-member"));
+            }
+            let path = source_path(&args.path).ok_or_else(|| bad(&id, "path"))?;
+            if !p_reserve_core::ledger::is_name(&args.name) {
+                return Err(bad(&id, "name"));
+            }
+            Request::Settings(Change::SourcesAdd { name: args.name, path, base: args.base })
+        }
+        "sources.remove" => {
+            let args: SourceRemoveArgs = typed(value, &id)?;
+            if !short(&args.base) || !short(&args.name) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Settings(Change::SourcesRemove { name: args.name, base: args.base })
+        }
+        "sources.reset" => Request::Settings(Change::SourcesReset { base: base_arg(value, &id)? }),
+        "excludes.reset" => Request::Settings(Change::ExcludesReset { base: base_arg(value, &id)? }),
+        "excludes.set" => {
+            let args: LinesArgs = typed(value, &id)?;
+            if !short(&args.base) {
+                return Err(bad(&id, "bad-member"));
+            }
+            Request::Settings(Change::ExcludesSet { lines: args.lines, base: args.base })
+        }
         other => match UNSERVED.iter().find(|name| **name == other) {
             Some(name) => Request::Unserved(name),
             None => return Err(bad(&id, "unknown-type")),
@@ -417,6 +476,18 @@ fn restore(args: RestoreArgs, id: &Option<String>) -> Result<Restore, Refusal> {
     Ok(Restore { target: args.target, snapshot: args.snapshot, path, destination })
 }
 
+/// A source's path in the form the daemon's answers have: absolute, no `..`, and UTF-8 (the choices are kept as JSON).
+fn source_path(path: &str) -> Option<PathBuf> {
+    let bytes = p_ermit::text::unescape_bytes(path)?;
+    let path = PathBuf::from(String::from_utf8(bytes).ok()?);
+    (path.is_absolute() && !path.components().any(|c| c == std::path::Component::ParentDir)).then_some(path)
+}
+
+fn base_arg(value: Value, id: &Option<String>) -> Result<String, Refusal> {
+    let args: BaseArg = typed(value, id)?;
+    if short(&args.base) { Ok(args.base) } else { Err(bad(id, "bad-member")) }
+}
+
 fn bare(value: Value, id: &Option<String>, request: Request) -> Result<Request, Refusal> {
     typed::<Bare>(value, id)?;
     Ok(request)
@@ -427,10 +498,10 @@ fn job_arg(value: Value, id: &Option<String>) -> Result<String, Refusal> {
     if short(&args.job) { Ok(args.job) } else { Err(bad(id, "bad-member")) }
 }
 
-/// The topics of a `subscribe`: one to five names, none twice. A daemon that keeps no schedule refuses `schedule`, one
-/// that asks nothing refuses `questions`.
+/// The topics of a `subscribe`: one to six names, none twice. A daemon that keeps no schedule refuses `schedule`, one
+/// that asks nothing refuses `questions`, one that is not a Mac's refuses `settings`.
 fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> {
-    if names.is_empty() || names.len() > 5 {
+    if names.is_empty() || names.len() > 6 {
         return Err(bad(id, "bad-member"));
     }
     let mut out = Vec::new();
@@ -441,6 +512,7 @@ fn topics(names: &[String], id: &Option<String>) -> Result<Vec<Topic>, Refusal> 
             "schedule" => Topic::Schedule,
             "targets" => Topic::Targets,
             "questions" => Topic::Questions,
+            "settings" => Topic::Settings,
             _ => return Err(bad(id, "bad-member")),
         };
         if out.contains(&topic) {

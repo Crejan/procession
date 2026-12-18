@@ -472,6 +472,12 @@ impl Site {
         paths
     }
 
+    /// The person's own list of what a backup leaves out, `~/.backup_excludes` by the user database's home: one list for
+    /// every source of the Mac. `None` where the user database names no home.
+    pub(crate) fn excludes_file(&self) -> Option<PathBuf> {
+        self.home.as_ref().map(|home| home.join(p_reserve_core::leave_out::FILE_NAME))
+    }
+
     pub(crate) fn password_file(&self) -> PathBuf {
         self.state.as_ref().map_or_else(PathBuf::new, |state| state.join(PASSWORD_FILE))
     }

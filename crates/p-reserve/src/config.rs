@@ -62,7 +62,7 @@ const DEFAULT_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// The shortest `every`: the daemon looks once a minute.
 const SHORTEST_EVERY: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub ledger: Option<PathBuf>,
@@ -92,11 +92,14 @@ pub struct Config {
     /// The file this was read from: the child that stores a dataset under a deadline reads it again.
     #[serde(skip)]
     pub(crate) loaded_from: Option<PathBuf>,
+    /// On a Mac: whether the file declares its own `[[source]]`, which the person's choices do not replace.
+    #[serde(skip)]
+    pub(crate) sources_in_file: bool,
 }
 
 /// `[site]`: what the configuration says of the site's target. Where its repository is, and everything that reaches it,
 /// is pledge's answer and preserve's own.
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct SiteConfig {
     pub retention: Option<RetentionConfig>,
@@ -104,7 +107,7 @@ pub struct SiteConfig {
 }
 
 /// The schedule and its gates. A gate that is not named is not asked.
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScheduleConfig {
     /// A pair is due this long after its last snapshot (by default a day).
@@ -122,7 +125,7 @@ pub struct ScheduleConfig {
 }
 
 /// What is backed up, named as a source is named in the ledger: a tree (`path`) or a dump (`dump`), one of the two.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct SourceConfig {
     pub name: String,
@@ -144,7 +147,7 @@ pub struct SourceConfig {
 
 /// `[source.zfs]` (`p_reserve_core::zfs`): one dataset, read from its newest snapshot mounted read-only at
 /// `<mount_root>/<dataset>`, where it is also recorded. Children of the dataset are sources of their own.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ZfsConfig {
     pub dataset: String,
@@ -193,7 +196,7 @@ impl ZfsConfig {
 /// `[source.dump]` (`p_reserve_core::dump`). Commands are argument lists, run as the user preserve runs as; the file's
 /// owner and mode rules are what holds them. `stop`, `load` and `staging` are for `reprovision`
 /// (`p_reserve_core::instance`), `verify` and `scratch` for `verify` (`p_reserve_core::verify`).
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct DumpConfig {
     pub command: Vec<String>,
@@ -277,7 +280,7 @@ impl SourceConfig {
 
 /// A repository. The password is never here: `password_file` names a file of
 /// mode 0600 that holds it. Where it is: `repository` (with `options`), or `sftp`; never both and never neither.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct TargetConfig {
     pub name: String,
@@ -430,7 +433,7 @@ pub struct FreshnessConfig {
     pub first_run_grace: Option<String>,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct PairConfig {
     pub source: String,
@@ -551,6 +554,7 @@ impl Config {
         self.from = from.clone();
         self.loaded_from = Some(path.to_owned());
         self.check_origin().map_err(invalid)?;
+        self.sources_in_file = !self.source.is_empty();
         if let Targets::Site(site) = from {
             self.add_mac_defaults(site);
         }

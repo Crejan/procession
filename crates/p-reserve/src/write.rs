@@ -529,10 +529,8 @@ pub(crate) fn back_up_waiting(
     // What a Mac leaves out, read now and refused before anything is opened or stored: a person's file that cannot be
     // used is no reason to take the default list in its place.
     let leave_out = match &config.from {
-        Targets::Site(site) => {
-            leave_out::list(source.root(), &site.always_left_out(), source.name == crate::config::HOME_SOURCE)
-                .map_err(|why| Stopped { run: Run::failed_because(Cause::ExcludesRefused), detail: why.to_string() })?
-        }
+        Targets::Site(site) => leave_out::list(source.root(), &site.always_left_out(), site.excludes_file().as_deref())
+            .map_err(|why| Stopped { run: Run::failed_because(Cause::ExcludesRefused), detail: why.to_string() })?,
         Targets::Configured => Vec::new(),
     };
     let engine = crate::repo::engine(&at, &password)?;

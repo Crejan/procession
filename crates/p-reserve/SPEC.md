@@ -515,19 +515,20 @@ that retention unless the site binds one. Elsewhere nothing of this applies: a h
     would outlive a revocation in every monthly snapshot and restores to no use, since a new Mac gets its keys and its
     repository password from a setup, never from a backup). A pledge started with another `HOME` or `--state-dir` is not
     covered: preserve names the places the user database gives.
-  - *The excludes*, for the source called `home`. Without the person's own file: the default list below, built into
-    preserve. Where the person's file `~/.backup_excludes` (in the root of the source, the home) is there, it
+  - *The excludes*, for every source of a Mac. Without the person's own file: the default list below, built into
+    preserve. Where the person's file `~/.backup_excludes` (in the home by the user database, whatever the source) is there, it
     **replaces the default list whole**; an empty file leaves out nothing but the always list. The file is read as the
     settings files are: a regular file, not a link, owned by the person, no group or other write bit, at most 64 KiB,
     UTF-8. One pattern per line; white space at both ends of a line is not part of it; an empty line and a line that
     starts with `#` are skipped; a line that starts with `!` is refused (no pattern takes something back in). A pattern
     means what restic's `--exclude` makes of it: `*` and `?` within a name, `**` across directories and as a whole name; a
-    pattern that does not start with `/` matches at any depth below the home (`Downloads` is every directory of that
-    name), one that starts with `/` names a path from the home's root. No `~`, no `$` and no environment is expanded.
-    A directory that matches is left out with all it holds. The file is read anew before each backup of `home`.
+    pattern that does not start with `/` matches at any depth below the root of the source it is matched in
+    (`Downloads` is every directory of that name), one that starts with `/` names a path from that root. No `~`, no `$`
+    and no environment is expanded. A directory that matches is left out with all it holds. The file is read anew before
+    each backup.
   - *A file that cannot be used* (another owner, a write bit, a link, not a regular file, too large, not UTF-8, a refused
-    line, a line that is no glob: an unclosed `[` or `{`, a trailing backslash, `**` inside a name) fails the backup of
-    `home` with the cause `excludes-refused`, the number of the line where a line is refused, and stores nothing. preserve
+    line, a line that is no glob: an unclosed `[` or `{`, a trailing backslash, `**` inside a name) fails the backup
+    with the cause `excludes-refused`, the number of the line where a line is refused, and stores nothing. preserve
     never falls back to the default list: a person who left something out may have done so because it must not leave
     the Mac. The words carry no pattern of the file.
 - **The default list** (Atticus' `backup_excludes_macos.default`, as read by the operator's session in Atticus a1ada83):
@@ -555,25 +556,62 @@ that retention unless the site binds one. Elsewhere nothing of this applies: a h
 - **Freshness** is the site's, from the bundle, as before ("Health").
 - **What the person may change, and where.** Their own `[[source]]` (and `[[pair]]`) in `p-reserve.toml`, which
   takes the home out of the defaults; their own `[schedule]` and `[site.retention]`; and their excludes in
-  `~/.backup_excludes`. All of it by editing those files, then starting the daemon again (the configuration is read once
-  at start; the excludes file is read at each backup). There is no editor in the app. What no file changes: the always
-  list, the target and the site's freshness limits. A person's excludes may take out anything, their whole home included
-  (the operator's answer of 2026-12-15 was "as Atticus", which lets the person adjust the excludes): coverage is the
-  person's, freshness is the site's.
+  `~/.backup_excludes`. By editing those files, then starting the daemon again (the configuration is read once at
+  start; the excludes file is read at each backup); and, for the sources and the excludes, in the app, which asks the
+  daemon ("What a person changes of what is backed up"). What no file changes: the always list, the target and the
+  site's freshness limits. A person's excludes may take out anything, their whole home included (the operator's
+  answer of 2026-12-15 was "as Atticus", which lets the person adjust the excludes): coverage is the person's,
+  freshness is the site's.
 - **What shows a backup of nothing, and what does not.** The `files` of a finished `backup` job (`jobs` and `status.jobs`,
   "The daemon") is the number of files its snapshot holds, for as long as the daemon lists the job. `health` and
   `status.health` carry what the last run added (`last_added_bytes`), what could not be read, and the files and bytes of
   the last snapshot (`last_snapshot`, "Health"), which stay after the job is gone: a person's excludes that leave out
   everything show as the reason `empty-snapshot` on a Mac.
-- **The app** shows of it what the socket carries today: in Setup and Backup the source `home` with its path (`sources`),
-  the schedule (`every`, `max_age`, each pair's state, next time or holds), and the last prune in Repository. It does
-  not show the excludes or the retention, and edits neither. Not built: a `status` member for the retention and where it
-  came from (site, file, default) and for the excludes in use (default or the person's file); both change the socket.
+- **The app** shows of it what the socket carries: in Setup and Backup the sources with their paths (`sources`), the
+  schedule (`every`, `max_age`, each pair's state, next time or holds), and the last prune in Repository; in the pane
+  "What is backed up" the sources, where they come from, and the excludes, and it changes both ("What a person changes of
+  what is backed up"). It does not show the retention and edits neither it nor the schedule. Not built: a `status` member
+  for the retention and where it came from (site, file, default); it changes the socket.
 - **Not verified**: nothing of this has run on a Mac, and Atticus' behaviour rests on the operator's reading alone. What
   only a Mac shows: that `~/Library/Application Support/pledge` is where pledge's state lies there, that the patterns act
   on a snapshot's mount as they do on a directory (they are read against the mount's path, which the tests give a
   name with `[`, `]`, `{` and a space), and that `Library/Group Containers` and the other defaults take out what they
   are meant to.
+
+### What a person changes of what is backed up
+
+Built as the record [`what-the-mac-apps-gain-for-the-next-candidate`](../../doc/adr/what-the-mac-apps-gain-for-the-next-candidate.md)
+has it in point 2, for the sources and the excludes (the schedule and the retention are not built), modelled and tested
+here, never run on a Mac (the hand property `appsettings`). On a Mac only; elsewhere the requests are `unsupported`, `can`
+has no `settings` and the topic `settings` is refused.
+
+- **The sources** are the person's where `p-reserve.toml` declares none. The person's choice is kept in `choices.json` in
+  preserve's state directory: 0600, written whole by the daemon only (atomically, synced), JSON read as the settings
+  files are (a regular file of the person, no group or other write bit, at most 64 KiB, no key twice, no member that is
+  not known). A file that cannot be used ends the daemon's start, as a configuration that cannot be used does. The order is:
+  the sources `p-reserve.toml` declares (`from: "file"`, not changed over the socket); else the person's choice
+  (`from: "person"`); else the source `home` (`from: "default"`). Every chosen source is a pair `<name>` to `site`, read
+  from a snapshot as `required`. A change takes effect at once, without a restart: the next tick of the schedule and the
+  next backup go by it; a job that runs goes on. The ledger's entries and the snapshots of a removed source stay.
+- **The excludes** stay in `~/.backup_excludes`, the file the daemon reads before each backup. The daemon writes it on
+  the app's behalf as the person's own file: atomically in the home, mode 0600, the lines as sent, one per line, so that
+  a person who edits it by hand and the app work on one list. Without the file the default list applies. An excludes file
+  of the person's that the daemon cannot use is shown as such (`refused`) and fails each backup, as above.
+- **The bounds.** At most 32 sources, at least one. A source is a directory that exists when it is added and that the
+  person's account can enter; its real path (links resolved) is what is kept, and it lies inside the person's home (the
+  operator's answer of 2026-12-18 to the record's question 2: not outside the home in this candidate), outside the
+  always-left-out list (preserve's and pledge's state directories), and apart from every other source. While the sources
+  are the default, the home it holds does not count as a source that a new one overlaps: otherwise nothing inside the home
+  could be added, and the last source cannot be removed. The person then removes the home themselves, or keeps both.
+  A name is `[a-z0-9][a-z0-9._-]{0,63}`. The excludes' text is at most 64 KiB, each line one that a backup takes.
+- **Requests** (`doc/socket-protocol.md`): `sources.add {name, path, base}`, `sources.remove {name, base}`,
+  `sources.reset {base}`, `excludes.set {lines, base}` and `excludes.reset {base}`. `base` is the `revision` of the part
+  the front end saw; where it is not the present one the request is `refused` with the reason `changed` and the present
+  `settings`. Where `p-reserve.toml` declares the sources, the three `sources.*` are `refused` with `set-in-file`. No
+  request widens what a peer of the socket can do (the record's table), and none carries a value of the target.
+- **What is told.** `status.settings` and the topic `settings` carry the whole of `{sources, excludes, bounds}`: whoever
+  made a change, a hand edit of `~/.backup_excludes` included. The daemon reads the file at each `status`, before each
+  backup and at each look of the schedule, and sends the event where the settings differ from what it last reported.
 
 ### The daemon
 
@@ -581,8 +619,9 @@ that retention unless the site binds one. Elsewhere nothing of this applies: a h
 Built: `hello` (with `can`), `status`, `health`, `targets`, `sources`, `jobs`, `job`, `subscribe`, `unsubscribe`,
 `attach`, `cancel`, the jobs `backup`, `reprovision`, `restore`, `prune`, `check` and `verify`, `snapshots`, `ls` and
 `read`, and `decline` (all after `cancel` only in a build with the engine; `can` says which, and `decline` exists on a
-Mac only). Not built, answered `unsupported` and absent from `can`: `stat`, `find` and a request that changes the
-schedule. `target.from-site` is served on a Mac only ("Reading a repository"), as `can` says with
+Mac only), and, on a Mac, `sources.add`, `sources.remove`, `sources.reset`, `excludes.set` and `excludes.reset` with the
+topic `settings` (`can` says `settings`; "What a person changes of what is backed up"). Not built, answered `unsupported` and absent from `can`: `stat`, `find` and a request that changes the
+schedule or the retention. `target.from-site` is served on a Mac only ("Reading a repository"), as `can` says with
 `target-from-site`. A finished job that stored or made nothing carries `cause` where there is one. On a Mac `status`
 carries `file_access` ("Snapshots as the source on a Mac"). The configuration is read once at start.
 

@@ -23,12 +23,30 @@ public enum Words {
         case .badAnswer(let what): return "preserve answered in a way this app does not know: \(Escaped(what).shown)."
         case .transport(let failure): return "The connection to preserve failed: \(failure)."
         case .refused(let code, let reason, _): return refusal(code, reason)
+        case .refusedAt(let code, let reason, let line, let member):
+            return refusal(code, reason, line: line, member: member)
         }
     }
 
-    private static func refusal(_ code: String, _ reason: String?) -> String {
+    private static func refusal(_ code: String, _ reason: String?, line: Int64? = nil, member: String? = nil) -> String {
+        if reason == "excludes-line", let line { return "Line \(line) cannot be used in the list of what is left out." }
+        if reason == "out-of-bounds" {
+            return member == "lines"
+                ? "The list is too long: at most 64 KiB." : "A folder to back up has to be inside your home folder."
+        }
         if let reason {
             let known = [
+                "set-in-file": "This is set in your p-reserve.toml, so it cannot be changed here.",
+                "changed": "It was changed in the meantime, by you or another program. What is shown now is the present state: repeat the change if you still want it.",
+                "exists": "There is a source of that name already.",
+                "not-a-directory": "That is not a folder that preserve may read.",
+                "overlaps": "That folder lies inside, or around, a folder that is backed up already.",
+                "always-left-out": "preserve never backs up its own files or pledge's.",
+                "last-source": "The last source cannot be removed: something has to be backed up.",
+                "too-many": "There are as many sources as there may be.",
+                "name": "The name of a source is lower-case letters, digits, dots, underscores and hyphens.",
+                "path": "The folder's path is not one that preserve takes.",
+                "write": "preserve could not write it. Nothing was changed.",
                 "declined": "You, or an app of yours, declined the question, or macOS could not ask it.",
                 "timed-out": "The question was not answered in time.",
                 "destination-exists": "There is something at that place already: a restore never overwrites.",
@@ -70,6 +88,9 @@ public enum Words {
             [
                 "backup": "Back up", "reprovision": "Make the repository", "cancel": "Cancel", "prune": "Prune",
                 "check": "Check", "verify": "Test a restore", "decline": "Decline",
+                "sources.add": "Add the folder", "sources.remove": "Remove the source",
+                "sources.reset": "Back up your home folder", "excludes.set": "Save what is left out",
+                "excludes.reset": "Use the standard list",
             ])
     }
 
@@ -175,6 +196,38 @@ public enum Words {
                     "limits-unknown": "How old a backup may be is not known from the site.",
                 ])
         }
+    }
+
+    /// Where a part of what is backed up comes from.
+    public static func sourcesFrom(_ from: String) -> String {
+        word(
+            from,
+            [
+                "default": "Your home folder, as it is backed up unless you choose otherwise.",
+                "person": "The folders you chose.",
+                "file": "Set in your p-reserve.toml. Change it there and start preserve again.",
+            ])
+    }
+
+    public static func excludesFrom(_ from: String) -> String {
+        word(from, ["default": "The standard list.", "person": "Your own list, in ~/.backup_excludes."])
+    }
+
+    /// Why the person's own list cannot be used, from the daemon's codes: never a line of the file.
+    public static func excludesRefusal(_ refused: PreserveSettings.Excludes.Refusal) -> String {
+        let why = word(
+            refused.reason,
+            [
+                "link": "the file is a link", "unreadable": "it cannot be read",
+                "not-a-file": "it is not a regular file", "other-owner": "another account owns it",
+                "writable": "others can write to it", "too-large": "it is larger than 64 KiB",
+                "not-utf8": "it is not text in UTF-8", "takes-back": "it starts with !, and nothing is taken back in",
+                "control-character": "it holds a control character", "trailing-backslash": "it ends in a backslash",
+                "open-class": "it has a [ that is never closed", "open-group": "it has a { that is never closed",
+                "double-star": "it has ** inside a name",
+            ])
+        let place = refused.line.map { "Line \($0) cannot be used: " } ?? "The file cannot be used: "
+        return place + why + ". Nothing is backed up until it is mended."
     }
 
     public static func targetReason(_ reason: String) -> String {

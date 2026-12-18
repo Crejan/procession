@@ -140,7 +140,7 @@ impl Daemon {
         let asking = Asking {
             id: format!("q-{:08x}-{}", self.boot as u32, state.next_question),
             conn,
-            targets: self.config.target.iter().map(|t| t.name.clone()).collect(),
+            targets: self.config().target.iter().map(|t| t.name.clone()).collect(),
             deadline: unix(SystemTime::now() + self.deadline),
             closed: None,
         };
@@ -151,7 +151,8 @@ impl Daemon {
 
     /// Put the open question on the owner's screen, wait until something closes it, and take it off.
     fn put(&self, owner: &dyn Owner, program: Option<&str>) -> Result<(), Refusal> {
-        let targets: Vec<&str> = self.config.target.iter().map(|t| t.name.as_str()).collect();
+        let config = self.config();
+        let targets: Vec<&str> = config.target.iter().map(|t| t.name.as_str()).collect();
         let reason = owner::reason("show and restore files", &targets, program);
         let until = self.question_time() + self.deadline;
         let mut prompt = owner.ask(&reason);

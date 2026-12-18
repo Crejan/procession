@@ -48,11 +48,12 @@ impl Daemon {
         task: Maintenance,
         target: &str,
     ) -> Result<(), Refusal> {
-        let Some(declared) = self.config.target(target) else { return Err((Code::NotFound, None)) };
+        let config = self.config();
+        let Some(declared) = config.target(target) else { return Err((Code::NotFound, None)) };
         if task == Maintenance::Prune && declared.retention.is_none() {
             return Err((Code::Refused, Some("no-retention")));
         }
-        if task == Maintenance::Verify && pairs_of(&self.config, target).is_empty() {
+        if task == Maintenance::Verify && pairs_of(&self.config(), target).is_empty() {
             return Err((Code::Refused, Some("no-pair")));
         }
         let plan = Plan::Maintain { task, target: target.to_owned(), scheduled: false };
@@ -69,11 +70,11 @@ impl Daemon {
             Maintenance::Check => due(*task, ledger.maintenance(target, *task), now),
             // at most every 24 hours, where the target has a retention (a Mac always has one)
             Maintenance::Prune => {
-                self.config.target(target).is_some_and(|t| t.retention.is_some())
+                self.config().target(target).is_some_and(|t| t.retention.is_some())
                     && due(*task, ledger.maintenance(target, *task), now)
             }
             Maintenance::Verify => {
-                !pairs_of(&self.config, target).is_empty() && due(*task, ledger.maintenance(target, *task), now)
+                !pairs_of(&self.config(), target).is_empty() && due(*task, ledger.maintenance(target, *task), now)
             }
         })?;
         Some(Plan::Maintain { task, target: target.to_owned(), scheduled: true })
@@ -106,14 +107,14 @@ impl Daemon {
     fn say_what_keeps(&self, keeping: Keeping) {
         let mut told = self.retention_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let binds = keeping.by_site.then_some(keeping.retention);
-        if *told != binds && self.config.own_site_retention && binds.is_some() {
+        if *told != binds && self.config().own_site_retention && binds.is_some() {
             log("the site's retention binds: `[site.retention]` of the settings file is not used");
         }
         *told = binds;
     }
 
     fn target_event(&self, ledger: &Ledger, target: &str) {
-        if self.config.target(target).is_none() {
+        if self.config().target(target).is_none() {
             return;
         }
         if let Ok(value) = serde_json::to_value(TargetHealth::of(ledger, target)) {
@@ -132,7 +133,7 @@ impl Daemon {
         }
         let schedule = self.schedule.as_ref().ok_or(())?;
         // `forced`: the job follows a backup that waited for a quiet moment
-        let holds = schedule.policy.holds(true, schedule.platform.as_ref(), || self.config.reachable(target));
+        let holds = schedule.policy.holds(true, schedule.platform.as_ref(), || self.config().reachable(target));
         Ok(holds.first().copied().map(MaintenanceCause::hold))
     }
 
@@ -156,7 +157,7 @@ impl Daemon {
         };
         let marker = match kind.filter(|_| held.is_none()) {
             None => None,
-            Some(kind) => match self.begin(id, kind, pairs_of(&self.config, target), Some(target)) {
+            Some(kind) => match self.begin(id, kind, pairs_of(&self.config(), target), Some(target)) {
                 Some(marker) => Some(marker),
                 None => {
                     self.finish(id, Finish::failed());
@@ -232,13 +233,14 @@ impl Daemon {
 
     /// Do the work itself. Nothing the engine says leaves this function but counts and a cause.
     fn run_maintenance(&self, task: Maintenance, target: &str) -> (Judged, Option<Report>) {
-        let open = || self.runner.open(&self.config, target);
-        let declared = self.config.target(target);
+        let open = || self.runner.open(&self.config(), target);
+        let config = self.config();
+        let declared = config.target(target);
         match task {
             Maintenance::Prune => {
                 let result = declared
                     .ok_or_else(|| crate::repo::plain("no retention"))
-                    .and_then(|t| self.runner.retention(&self.config, t))
+                    .and_then(|t| self.runner.retention(&self.config(), t))
                     .and_then(|k| k.ok_or_else(|| crate::repo::plain("no retention")))
                     .and_then(|keeping| {
                         self.say_what_keeps(keeping);
@@ -267,9 +269,9 @@ impl Daemon {
                 let seed = seed();
                 let zfs = p_reserve_core::zfs::System::default();
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let tests: Vec<Tested> = rotated(&self.config, pairs_of(&self.config, target), now)
+                let tests: Vec<Tested> = rotated(&self.config(), pairs_of(&self.config(), target), now)
                     .iter()
-                    .map(|pair| verify_pair(&self.config, pair, seed, &zfs, &open, &mut left))
+                    .map(|pair| verify_pair(&self.config(), pair, seed, &zfs, &open, &mut left))
                     .collect();
                 if !left.is_empty() {
                     log(&format!("verify {target}: a copy of a dump could not be removed from its scratch directory"));

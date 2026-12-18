@@ -263,6 +263,8 @@ struct PreserveWindow: View {
             SetupPane(model: model, setup: setup)
         } else if model.state.status == nil {
             EmptyNote("Not connected")
+        } else if pane == "sources" {
+            SourcesPane(model: model)
         } else if pane == "snapshots" {
             SnapshotsPane(model: model, browser: model.browser)
         } else if pane == "jobs" {

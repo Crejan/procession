@@ -19,7 +19,7 @@ func windowChecks(scratch: String) {
         session.start()
         defer { session.stop() }
         let panes = PreservePanes.listed(for: PreserveState())
-        expectEqual(panes.map { $0.id }, ["backup", "snapshots", "jobs", "repository", "setup"], "the panes at the start")
+        expectEqual(panes.map { $0.id }, ["backup", "sources", "snapshots", "jobs", "repository", "setup"], "the panes at the start")
         // No preserve: the link says so.
         let none = try seen.wait("preserve is not running") { $0.link == .down(.notRunning) }
         expectEqual(PreservePanes.listed(for: none), panes, "the panes where preserve is not running")

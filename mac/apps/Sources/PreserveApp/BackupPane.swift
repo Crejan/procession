@@ -41,6 +41,10 @@ private struct PairRow: View {
             ForEach(Array(health.reasons.enumerated()), id: \.offset) { reason in
                 Line(Words.reason(reason.element, held: health.lastSnapshot))
                     .foregroundColor(.secondary)
+                // A backup of nothing is the person's own list of what is left out, or no folder: say where to look.
+                if reason.element.word == "empty-snapshot", model.state.can("settings") {
+                    Button("What is backed up") { model.pane = "sources" }
+                }
             }
             if model.state.can("schedule"), let entry = status.schedule?.entry(health.pair) {
                 Line(schedule(entry))

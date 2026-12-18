@@ -3,6 +3,7 @@
 //! The verbs are declared in [`VERBS`]; `health`, the verbs that read a repository, `run`, `reprovision`, `prune`,
 //! `check`, `verify` and `serve` are implemented, the rest are not yet. What each will do is in `SPEC.md`.
 
+mod choices;
 mod config;
 #[cfg(test)]
 mod guard;

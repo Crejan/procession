@@ -125,7 +125,7 @@ impl Daemon {
             Request::Maintain { target, .. } => Some(target.as_str()),
             _ => None,
         };
-        if target.is_some_and(|target| self.config.target(target).is_none()) {
+        if target.is_some_and(|target| self.config().target(target).is_none()) {
             return self.refuse(conn, Some(id), Code::NotFound, None);
         }
         let mut state = self.lock();
@@ -198,7 +198,7 @@ impl Daemon {
     /// `target.from-site`. The password just made is in this one answer and nowhere else of the daemon's: not in a
     /// log, an event or a job.
     fn take_from_site(&self) -> Result<Value, Refusal> {
-        let Targets::Site(site) = &self.config.from else { return Err((Code::Unsupported, None)) };
+        let Targets::Site(site) = &self.config().from else { return Err((Code::Unsupported, None)) };
         match site.take_from_site() {
             Ok(Some(password)) => Ok(json!({"target": site::NAME, "password": password})),
             Ok(None) => Ok(json!({"target": site::NAME})),
@@ -294,7 +294,7 @@ impl Daemon {
                 return Ok(engine);
             }
         }
-        let opened = self.runner.open(&self.config, target);
+        let opened = self.runner.open(&self.config(), target);
         let mut state = self.lock();
         // A connection that closed while the repository was opened must not leave it held.
         let there = reader.is_there(&state);

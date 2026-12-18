@@ -4,7 +4,7 @@
 # Look.swift is compiled only then, and package.sh gives no such flag, so the release build holds none of it), and opens it
 # twice against the preserve serve of the launch agent that runs on this Mac, and asks one question per window:
 #   fixed        the app as it starts. Two windows open: "preserve", and "preserve frozen copy", which is the same side bar
-#                (PaneWindow with the same five panes) drawn from a copy of the first connected state that nothing writes into.
+#                (PaneWindow with the same six panes) drawn from a copy of the first connected state that nothing writes into.
 #   notice-only  the app against a directory in which no preserve answers: the notice and no other change from the connection.
 # Each question is whether the window shows the side bar with Backup, Snapshots, Jobs, Repository and Setup. The app writes,
 # in the look build only, three dumps of every window (the window is up; right after the first state; two seconds later), each
@@ -268,12 +268,12 @@ look() {
   say "NOW: a window titled preserve is open (if not: the drive symbol in the menu bar, Open window)."
   [ "$frozen" != 1 ] || say "A second window titled preserve frozen copy opens by itself a moment after the first (it may lie over it: move it)."
   say "$what"
-  say "Wait ten seconds, and click each of the five panes of the window preserve."
+  say "Wait ten seconds, and click each of the six panes of the window preserve."
   sleep 10
-  ask "$name preserve" "Does the window preserve show the side bar with its five panes, Backup, Snapshots, Jobs, Repository and Setup?"
+  ask "$name preserve" "Does the window preserve show the side bar with its six panes, Backup, What is backed up, Snapshots, Jobs, Repository and Setup?"
   SEEN=$YN FROZEN_SEEN=''
   if [ "$frozen" = 1 ]; then
-    ask "$name preserve frozen copy" "Does the window preserve frozen copy show the side bar with its five panes? (Clicks there change nothing in it.)"
+    ask "$name preserve frozen copy" "Does the window preserve frozen copy show the side bar with its six panes? (Clicks there change nothing in it.)"
     FROZEN_SEEN=$YN
   fi
   if [ "$SEEN" = n ]; then
@@ -302,7 +302,7 @@ RESULT="$RESULT fixed=$SEEN"
 RESULT="$RESULT layout-fixed=$LAYOUT"
 # The other candidate, answered before for a window that draws, and kept as the dump of one that does: the notice alone.
 mkdir "$W/none" || stop "cannot make $W/none"
-look notice-only 0 "It should show the side bar with the five panes, a notice that preserve is not running, and on its
+look notice-only 0 "It should show the side bar with the six panes, a notice that preserve is not running, and on its
 right the words Not connected. Nothing else comes from the connection." --socket-dir "$W/none"
 RESULT="$RESULT notice-only=$SEEN layout-notice-only=$LAYOUT"
 say ""

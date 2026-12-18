@@ -11,6 +11,9 @@ public enum PreserveError: Error, Equatable, Sendable {
     /// preserve's `error` in place of an answer: its code, its fixed word for the reason, and the job that holds a
     /// repository where the code is `busy`.
     case refused(code: String, reason: String?, job: String?)
+    /// A refusal of a change of what is backed up that says where: the number of the line of the excludes that is
+    /// refused, or the member that is out of bounds.
+    case refusedAt(code: String, reason: String?, line: Int64?, member: String?)
     /// What came back is not what this app speaks.
     case badAnswer(String)
     case transport(SocketFailure)
@@ -176,7 +179,12 @@ final class PreserveConnection: @unchecked Sendable {
     }
 
     private static func refusal(_ message: JSONValue) -> PreserveError {
-        .refused(code: message["code"].string ?? "?", reason: message["reason"].string, job: message["job"].string)
+        if message["line"].int != nil || message["member"].string != nil {
+            return .refusedAt(
+                code: message["code"].string ?? "?", reason: message["reason"].string, line: message["line"].int,
+                member: message["member"].string)
+        }
+        return .refused(code: message["code"].string ?? "?", reason: message["reason"].string, job: message["job"].string)
     }
 
     private func locked<T>(_ body: () -> T) -> T {

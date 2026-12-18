@@ -149,6 +149,42 @@ public final class PreserveSession: @unchecked Sendable {
 
     public func verify(_ target: Escaped) { tellReading("verify", target) }
 
+    // What is backed up. Each change names the `revision` of the part the app shows; where another front end or the
+    // person's own hand was first, preserve refuses and the app shows what is now.
+
+    /// The folder `path` as one more source, named after it. Only a folder in the person's home is taken.
+    public func addSource(folder path: String) {
+        guard let settings = locked({ state.status?.settings }) else { return }
+        let name = SourceNames.name(for: path, avoiding: settings.sources.list.map { $0.name.raw })
+        tell(
+            "sources.add",
+            ["name": .string(name), "path": .string(Outside.escape(path)), "base": .string(settings.sources.revision)])
+    }
+
+    public func removeSource(_ name: Escaped) {
+        guard let settings = locked({ state.status?.settings }) else { return }
+        tell("sources.remove", ["name": .string(name.raw), "base": .string(settings.sources.revision)])
+    }
+
+    /// Back to the default: the person's home.
+    public func resetSources() {
+        guard let settings = locked({ state.status?.settings }) else { return }
+        tell("sources.reset", ["base": .string(settings.sources.revision)])
+    }
+
+    /// The whole of the person's own list of what is left out, one line each.
+    public func setExcludes(_ lines: [String]) {
+        guard let settings = locked({ state.status?.settings }) else { return }
+        tell(
+            "excludes.set", ["lines": .array(lines.map { .string($0) }), "base": .string(settings.excludes.revision)])
+    }
+
+    /// Back to the built-in list.
+    public func resetExcludes() {
+        guard let settings = locked({ state.status?.settings }) else { return }
+        tell("excludes.reset", ["base": .string(settings.excludes.revision)])
+    }
+
     /// The only answer the app can give to a question.
     public func decline(_ question: String) { tell("decline", ["question": .string(question)]) }
 
@@ -277,7 +313,9 @@ public final class PreserveSession: @unchecked Sendable {
                 self.wake.signal()
             })
         var topics = ["health", "targets"]
-        for (word, topic) in [("jobs", "jobs"), ("schedule", "schedule"), ("questions", "questions")]
+        for (word, topic) in [
+            ("jobs", "jobs"), ("schedule", "schedule"), ("questions", "questions"), ("settings", "settings"),
+        ]
         where connection.can.contains(word) {
             topics.append(topic)
         }
@@ -369,6 +407,8 @@ public final class PreserveSession: @unchecked Sendable {
                     upsert(&status.targets, try PreserveTarget(message["target"]))
                 case "schedule":
                     status.schedule = try PreserveSchedule(message["schedule"])
+                case "settings":
+                    status.settings = try PreserveSettings(message["settings"])
                 case "questions":
                     let question = try PreserveQuestion(message["question"])
                     if question.closed == nil {

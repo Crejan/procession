@@ -194,6 +194,8 @@ fn serve(options: &Options) -> Result<(), String> {
         // Every run would be held for good: say so now.
         return Err("[schedule] idle_for, external_power and network cannot be read on this system".to_owned());
     }
+    // A file of choices that cannot be used ends the start, as a configuration that cannot be used does.
+    let choices = crate::choices::Choices::of(&config)?;
     let books = crate::write::open_books(&config, options.ledger.as_deref()).map_err(|f| f.detail)?;
     // Jobs that began and never ended are told before anything is served.
     for found in books.recover().map_err(|e| e.to_string())? {
@@ -214,7 +216,8 @@ fn serve(options: &Options) -> Result<(), String> {
         Arc::new(Engine { machine: p_reserve_core::snapshot::machine::Machine::system }),
         HAS_ENGINE,
         Reading::of_this_system(),
-    );
+    )
+    .with_choices(choices);
     if let Some(policy) = schedule {
         if !HAS_ENGINE {
             log("this build has no repository engine: no schedule is kept");

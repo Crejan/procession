@@ -40,6 +40,7 @@ use crate::write::Stopped;
 mod browse;
 mod question;
 mod restore;
+mod settings;
 mod upkeep;
 
 /// The jobs kept in memory once they are finished.
@@ -325,6 +326,8 @@ struct State {
     conns: HashMap<u64, Conn>,
     /// The schedule's view, in the configuration's order of pairs.
     standing: Vec<Standing>,
+    /// What the subscribers of the topic `settings` were last told, on a Mac.
+    settings: Option<Value>,
     /// When a pair's last backup job ended without a snapshot (a cancelled one leaves no ledger entry).
     gave_up: HashMap<Pair, SystemTime>,
     /// The repositories that have been read, by target.
@@ -521,7 +524,10 @@ impl Finish {
 }
 
 pub struct Daemon {
-    config: Config,
+    /// What the daemon serves by: the configuration it read, with what a Mac's person chose laid over it (`settings`).
+    config: Mutex<Arc<Config>>,
+    /// On a Mac: what the choices are laid over, and the place of the person's own files.
+    mac: Option<settings::Mac>,
     books: Books,
     runner: Arc<dyn Runner>,
     boot: u64,
@@ -577,9 +583,14 @@ impl Daemon {
         if engine && matches!(config.from, Targets::Site(_)) {
             can.push("target-from-site");
         }
+        if matches!(config.from, Targets::Site(_)) {
+            can.push("settings");
+        }
         let opening = config.target.iter().map(|t| (t.name.clone(), Mutex::new(()))).collect();
-        Daemon {
-            config,
+        let mac = settings::Mac::of(&config);
+        let daemon = Daemon {
+            mac,
+            config: Mutex::new(Arc::new(config)),
             books,
             runner,
             boot: unix(now),
@@ -598,7 +609,11 @@ impl Daemon {
             opening,
             stop: AtomicBool::new(false),
             state: Mutex::new(State::default()),
-        }
+        };
+        // what is told of the settings from now on is what differs from this
+        let settings = daemon.settings_json();
+        daemon.lock().settings = settings;
+        daemon
     }
 
     /// The time a question's deadline is measured by: the real clock's.
@@ -645,10 +660,14 @@ impl Daemon {
 
     /// One look of the schedule at every declared pair: start what is due and held by nothing, note what is held.
     pub fn tick(self: &Arc<Self>, now: SystemTime) {
+        {
+            let mut state = self.lock();
+            self.notice_settings(&mut state);
+        }
         let Some(schedule) = &self.schedule else { return };
         let mut seen = BTreeSet::new();
         let mut standing = Vec::new();
-        for declared in &self.config.pair {
+        for declared in &self.config().pair {
             let pair = Pair::new(&declared.source, &declared.target);
             if !seen.insert(pair.clone()) {
                 continue;
@@ -703,7 +722,7 @@ impl Daemon {
             Due::Now { forced } => forced,
         };
         let mut holds =
-            schedule.policy.holds(forced, schedule.platform.as_ref(), || self.config.reachable(&pair.target));
+            schedule.policy.holds(forced, schedule.platform.as_ref(), || self.config().reachable(&pair.target));
         if holds.is_empty() {
             match self.start_job(Plan::Scheduled(pair.clone()), None) {
                 Ok(_) => return Some(Stand::Running),
@@ -813,7 +832,7 @@ impl Daemon {
         match request {
             Request::Hello { .. } => {}
             Request::Status => self.status(conn, &id),
-            Request::Health => match self.health(&self.books.load(), self.config.from.limits()) {
+            Request::Health => match self.health(&self.books.load(), self.config().from.limits()) {
                 Ok(health) => self.reply(conn, &id, health),
                 Err(()) => self.refuse(conn, Some(&id), Code::Failed, None),
             },
@@ -849,6 +868,9 @@ impl Daemon {
             Request::Subscribe { topics } if topics.contains(&Topic::Questions) && !self.can.contains(&"questions") => {
                 self.refuse(conn, Some(&id), Code::Unsupported, Some("topic"));
             }
+            Request::Subscribe { topics } if topics.contains(&Topic::Settings) && self.mac.is_none() => {
+                self.refuse(conn, Some(&id), Code::Unsupported, Some("topic"));
+            }
             Request::Subscribe { topics } => self.subscribe(conn, &id, Watch::Topics(topics)),
             Request::Attach { job } => self.attach(conn, &id, &job),
             Request::Unsubscribe { subscription } => {
@@ -866,15 +888,16 @@ impl Daemon {
             }
             Request::Cancel { job } => self.cancel(conn, &id, &job),
             Request::Backup { source, target } => {
-                let declared = self.config.pair.iter().any(|p| p.source == source && p.target == target);
+                let declared = self.config().pair.iter().any(|p| p.source == source && p.target == target);
                 let plan = Plan::Backup(Pair::new(source, target));
                 self.start_reply(conn, &id, if declared { Some(plan) } else { None });
             }
             Request::Reprovision { target } => {
-                let plan = self.config.target(&target).map(|_| Plan::Reprovision(target));
+                let plan = self.config().target(&target).map(|_| Plan::Reprovision(target));
                 self.start_reply(conn, &id, plan);
             }
             Request::Decline { question } => self.decline(conn, &id, &question),
+            Request::Settings(change) => self.change_settings(conn, &id, &change),
             // `check` and `verify` came through the gate above; a prune shows no name and asks nothing.
             Request::Maintain { task: Maintenance::Prune, ref target } => {
                 if let Err((code, reason)) = self.request_maintenance(conn, &id, Maintenance::Prune, target) {
@@ -890,7 +913,7 @@ impl Daemon {
     }
 
     fn targets(&self, state: &State) -> Vec<Value> {
-        self.config.target.iter().map(|t| state.target_json(&t.name)).collect()
+        self.config().target.iter().map(|t| state.target_json(&t.name)).collect()
     }
 
     fn start_reply(self: &Arc<Self>, conn: u64, id: &str, plan: Option<Plan>) {
@@ -910,7 +933,7 @@ impl Daemon {
     }
 
     fn sources(&self) -> Vec<Value> {
-        self.config
+        self.config()
             .source
             .iter()
             .map(|s| {
@@ -930,7 +953,7 @@ impl Daemon {
         let ledger = ledger.as_ref().map_err(|e| {
             log(&format!("the ledger cannot be read: {}", p_reserve_core::text::for_log(&e.to_string())))
         })?;
-        let health = assess_declared(&self.config, ledger, SystemTime::now(), site)
+        let health = assess_declared(&self.config(), ledger, SystemTime::now(), site)
             .map_err(|e| log(&format!("the limits are not usable: {}", p_reserve_core::text::for_log(&e))))?;
         let mut value = serde_json::to_value(&health).map_err(|_| ())?;
         value["exit_code"] = json!(health.exit_code());
@@ -939,11 +962,13 @@ impl Daemon {
 
     fn status(&self, conn: u64, id: &str) {
         // Asked before the lock: pledge may take its time.
-        let site = self.config.from.limits();
+        let site = self.config().from.limits();
         // Asked before the lock is taken: it looks at the machine, not at the daemon's state.
         let access = self.runner.file_access();
         // The ledger is read while the lock is held: whatever event the answer's `seq` covers has its entry in it.
         let mut state = self.lock();
+        // a hand edit of the person's excludes is news to whoever follows the settings, before this answer's `seq`
+        self.notice_settings(&mut state);
         let Ok(health) = self.health(&self.books.load(), site) else {
             state.send(conn, proto::error(Some(id), Code::Failed, None, None));
             return;
@@ -967,6 +992,9 @@ impl Daemon {
         }
         if let Some(access) = access {
             result["file_access"] = json!(access.name());
+        }
+        if let Some(settings) = self.settings_json() {
+            result["settings"] = settings;
         }
         state.send(conn, answer_bytes(id, result));
     }
@@ -1049,6 +1077,10 @@ impl Daemon {
             return Err(Refused::Unsupported);
         }
         let mut state = self.lock();
+        if matches!(plan, Plan::Backup(_) | Plan::Scheduled(_)) {
+            // the excludes a backup reads are the file as it is now
+            self.notice_settings(&mut state);
+        }
         // What is asked under the person's yes starts nothing for a connection that is gone.
         let under_a_yes = matches!(kind, Kind::Restore | Kind::Maintain(Maintenance::Check | Maintenance::Verify));
         if under_a_yes && asked_by.is_some_and(|(conn, _)| !state.conns.contains_key(&conn)) {
@@ -1117,7 +1149,7 @@ impl Daemon {
             Plan::Backup(pair) | Plan::Scheduled(pair) => (JobKind::Backup, vec![pair.clone()]),
             Plan::Reprovision(target) => (
                 JobKind::Reprovision,
-                self.config
+                self.config()
                     .pair
                     .iter()
                     .filter(|p| p.target == *target)
@@ -1139,7 +1171,7 @@ impl Daemon {
         match plan {
             Plan::Restore(_) | Plan::Maintain { .. } => unreachable!("returned above"),
             Plan::Backup(pair) | Plan::Scheduled(pair) => {
-                let (run, summary) = match self.runner.backup(&self.config, pair) {
+                let (run, summary) = match self.runner.backup(&self.config(), pair) {
                     Ok(summary) => (summary.run(), Some(summary)),
                     Err(stopped) => {
                         let words = crate::write::run_words(&stopped);
@@ -1181,7 +1213,7 @@ impl Daemon {
                 )
             }
             Plan::Reprovision(target) => {
-                let result = self.runner.reprovision(&self.config, target);
+                let result = self.runner.reprovision(&self.config(), target);
                 // A reprovision records no run: the marker goes, the ledger is not touched.
                 self.end(Some(marker));
                 let (outcome, repository, cause) = match result {
@@ -1222,8 +1254,8 @@ impl Daemon {
     }
 
     fn health_event(&self, ledger: &Ledger, pair: &Pair) {
-        let site = self.config.from.limits();
-        let Ok(health) = assess_declared(&self.config, ledger, SystemTime::now(), site) else { return };
+        let site = self.config().from.limits();
+        let Ok(health) = assess_declared(&self.config(), ledger, SystemTime::now(), site) else { return };
         let Some(one) = health.pairs.iter().find(|p| p.source == pair.source && p.target == pair.target) else {
             return;
         };
@@ -2411,7 +2443,7 @@ mod tests {
     /// As [`scheduled`], with one pair, `home -> a`, and a retention on its target.
     fn kept() -> (World, Arc<Machine>) {
         let (mut w, machine) = scheduled();
-        let config = &mut Arc::get_mut(&mut w.daemon).unwrap().config;
+        let config = Arc::make_mut(Arc::get_mut(&mut w.daemon).unwrap().config.get_mut().unwrap());
         config.pair.truncate(1);
         config.target[0].retention = Some(crate::config::RetentionConfig {
             keep_last: Some(p_reserve_core::engine::Keep::Count(3)),
@@ -2702,5 +2734,215 @@ mod tests {
         let refused = client.ask(r#"{"schema_version":1,"type":"subscribe","id":"2","topics":["schedule"]}"#);
         assert_eq!((refused["code"].clone(), refused["reason"].clone()), ("unsupported".into(), "topic".into()));
         assert!(w.entered.try_recv().is_err());
+    }
+
+    /// A Mac's daemon over a home of its own: `home` has `Work`, `Documents/Notes` and preserve's own state directory,
+    /// the sources are the default's (`home`) or those a file declares.
+    struct MacWorld {
+        root: std::path::PathBuf,
+        home: std::path::PathBuf,
+        daemon: Arc<Daemon>,
+        _w: World,
+    }
+
+    fn mac_world(file: Option<&str>) -> MacWorld {
+        use crate::site::model::{Model, answer};
+
+        let w = world();
+        let root = w.root.clone();
+        let home = root.join("Users/kim");
+        for dir in ["Work", "Documents/Notes", "Library/Application Support/p-reserve"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        let state = home.join("Library/Application Support/p-reserve");
+        std::fs::set_permissions(&state, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let mac = Model::new(Ok(answer())).mac_at(Some(&home), &state, &root.join("agent.sock"));
+        let absent = root.join("absent.toml");
+        let config = match file {
+            None => Config::for_daemon(None, &absent, &mac).unwrap(),
+            Some(text) => {
+                let path = root.join("p-reserve.toml");
+                std::fs::write(&path, text.replace("HOME", home.to_str().unwrap())).unwrap();
+                std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+                Config::load(&path, &mac).unwrap().unwrap()
+            }
+        };
+        let choices = crate::choices::Choices::of(&config).unwrap();
+        let books = crate::write::open_books(&config, None).ok().unwrap();
+        let (entered_tx, _entered) = channel();
+        let (_go, go_rx) = channel();
+        let runner =
+            Gated { entered: Mutex::new(entered_tx), go: Mutex::new(go_rx), reads: Arc::new(Reads::default()) };
+        let daemon = Daemon::new(config, books, Arc::new(runner), true, Reading::Free).with_choices(choices);
+        MacWorld { root, home, daemon: Arc::new(daemon), _w: w }
+    }
+
+    impl Client {
+        fn change(&mut self, kind: &str, members: Value) -> Value {
+            let mut line = json!({"schema_version": 1, "type": kind, "id": "c"});
+            line.as_object_mut().unwrap().extend(members.as_object().unwrap().clone());
+            self.ask(&line.to_string())
+        }
+
+        fn settings(&mut self) -> Value {
+            self.request_of("status")["result"]["settings"].clone()
+        }
+    }
+
+    #[test]
+    fn a_part_set_in_the_file_or_bound_by_the_site_is_not_changed_over_the_socket() {
+        let m = mac_world(Some(
+            "[[source]]\nname = \"mine\"\npath = \"HOME/Work\"\n[[pair]]\nsource = \"mine\"\ntarget = \"site\"\n",
+        ));
+        let mut client = Client::new(&m.daemon);
+        let before = client.settings();
+        assert_eq!(before["sources"]["from"], "file");
+        let base = before["sources"]["revision"].clone();
+        let path = m.home.join("Documents").display().to_string();
+        for (kind, members) in [
+            ("sources.add", json!({"name": "docs", "path": path, "base": base})),
+            ("sources.remove", json!({"name": "mine", "base": base})),
+            ("sources.reset", json!({"base": base})),
+        ] {
+            let refused = client.change(kind, members);
+            assert_eq!((&refused["code"], &refused["reason"]), (&json!("refused"), &json!("set-in-file")), "{kind}");
+        }
+        assert_eq!(client.settings(), before);
+        assert!(!m.home.join("Library/Application Support/p-reserve/choices.json").exists());
+        // and where the daemon is no Mac's, none of the requests is served
+        let w = world();
+        let mut host = Client::new(&w.daemon);
+        assert_eq!(host.change("sources.reset", json!({"base": "x"}))["code"], "unsupported");
+        assert_eq!(host.change("excludes.reset", json!({"base": "x"}))["code"], "unsupported");
+        assert!(!w.daemon.can.contains(&"settings"));
+    }
+
+    #[test]
+    fn an_exclude_line_a_backup_would_refuse_is_refused_when_set() {
+        let m = mac_world(None);
+        let mut client = Client::new(&m.daemon);
+        let file = m.home.join(".backup_excludes");
+        let base = client.settings()["excludes"]["revision"].clone();
+        for (lines, line) in [
+            (json!(["Downloads", "!keep"]), 2),
+            (json!(["[a"]), 1),
+            (json!(["ok", "ok", "two\nlines"]), 3),
+            (json!(["a\tb"]), 1),
+        ] {
+            let refused = client.change("excludes.set", json!({"lines": lines, "base": base}));
+            assert_eq!((&refused["reason"], &refused["line"]), (&json!("excludes-line"), &json!(line)), "{lines}");
+            assert!(!file.exists(), "a refused line is written nowhere: {lines}");
+        }
+        // a list a backup takes is the person's file, as it was sent, and the default list no longer applies
+        let set = client.change("excludes.set", json!({"lines": ["# mine", "", "Secrets"], "base": base}));
+        assert_eq!(set["result"]["excludes"]["lines"], json!(["# mine", "", "Secrets"]), "{set}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n\nSecrets\n");
+        assert_eq!(std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(&file).unwrap()) & 0o777, 0o600);
+        let site = m.daemon.mac.as_ref().unwrap().site.clone();
+        let own = site.excludes_file();
+        let listed = p_reserve_core::leave_out::list(&m.home.join("Work"), &[], own.as_deref()).unwrap();
+        assert_eq!(listed, ["Secrets"]);
+    }
+
+    #[test]
+    fn a_change_on_a_stale_revision_is_refused() {
+        let m = mac_world(None);
+        let mut client = Client::new(&m.daemon);
+        let seen = client.settings();
+        let (sources, excludes) = (seen["sources"]["revision"].clone(), seen["excludes"]["revision"].clone());
+        // another front end, or a hand edit, came first
+        std::fs::write(m.home.join(".backup_excludes"), "Mine\n").unwrap();
+        std::fs::set_permissions(m.home.join(".backup_excludes"), std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let stale = client.change("excludes.set", json!({"lines": ["Other"], "base": excludes}));
+        assert_eq!((&stale["code"], &stale["reason"]), (&json!("refused"), &json!("changed")));
+        assert_eq!(stale["settings"]["excludes"]["lines"], json!(["Mine"]));
+        let path = m.home.join("Work").display().to_string();
+        let added = client.change("sources.add", json!({"name": "work", "path": path, "base": sources}));
+        assert_eq!(added["result"]["sources"]["list"].as_array().unwrap().len(), 2, "{added}");
+        let again = client.change("sources.add", json!({"name": "work2", "path": path, "base": sources}));
+        assert_eq!(
+            (&again["reason"], again["settings"]["sources"]["from"].clone()),
+            (&json!("changed"), json!("person"))
+        );
+        assert_eq!(std::fs::read_to_string(m.home.join(".backup_excludes")).unwrap(), "Mine\n");
+    }
+
+    #[test]
+    fn every_change_reaches_every_subscriber_whole() {
+        let m = mac_world(None);
+        let (mut one, mut two) = (Client::new(&m.daemon), Client::new(&m.daemon));
+        let topics = r#"{"schema_version":1,"type":"subscribe","id":"s","topics":["settings"]}"#;
+        assert_eq!(one.ask(topics)["type"], "answer");
+        assert_eq!(two.ask(topics)["type"], "answer");
+        let seen = one.settings();
+        let path = m.home.join("Work").display().to_string();
+        let added =
+            one.change("sources.add", json!({"name": "work", "path": path, "base": seen["sources"]["revision"]}));
+        assert_eq!(added["type"], "answer", "{added}");
+        let (told_one, told_two) = (one.next(), two.next());
+        assert_eq!((told_one["topic"].clone(), told_one["settings"].clone()), ("settings".into(), two.settings()));
+        assert_eq!(told_two["settings"], told_one["settings"]);
+        assert_eq!(told_two["settings"]["sources"]["list"].as_array().unwrap().len(), 2);
+        // a hand edit of the excludes file is told at the next look, to both, whole
+        std::fs::write(m.home.join(".backup_excludes"), "Mine\n[a\n").unwrap();
+        std::fs::set_permissions(m.home.join(".backup_excludes"), std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        one.say(r#"{"schema_version":1,"type":"status","id":"1"}"#);
+        // the event comes before the answer whose `seq` covers it
+        let (told_one, told_two) = (one.next(), two.next());
+        let status = one.next();
+        assert_eq!(status["result"]["settings"]["excludes"]["refused"], json!({"reason": "open-class", "line": 2}));
+        assert_eq!(told_one["settings"], status["result"]["settings"]);
+        assert_eq!(told_two["settings"], told_one["settings"]);
+        // a change that changes nothing says nothing: the next look finds what was told
+        assert!(one.out.try_recv().is_err() && two.out.try_recv().is_err());
+        one.request_of("status");
+        assert!(two.out.try_recv().is_err());
+    }
+
+    #[test]
+    fn no_path_inside_the_always_left_out_list_becomes_a_source() {
+        let m = mac_world(None);
+        let mut client = Client::new(&m.daemon);
+        let base = client.settings()["sources"]["revision"].clone();
+        let at = |path: &std::path::Path| path.display().to_string();
+        let state = m.home.join("Library/Application Support/p-reserve");
+        std::fs::create_dir_all(state.join("inner")).unwrap();
+        std::os::unix::fs::symlink(&state, m.home.join("Work/sneaky")).unwrap();
+        // preserve's own state directory, what lies in it and a link to it: none is ever a source, whatever the list
+        for path in [at(&state), at(&state.join("inner")), at(&m.home.join("Work/sneaky"))] {
+            let refused = client.change("sources.add", json!({"name": "kept", "path": path, "base": base}));
+            assert_eq!(refused["reason"], "always-left-out", "{path} {refused}");
+        }
+        let one = client.change("sources.add", json!({"name": "work", "path": at(&m.home.join("Work")), "base": base}));
+        assert_eq!(one["result"]["sources"]["list"].as_array().unwrap().len(), 2, "{one}");
+        let base = one["result"]["sources"]["revision"].clone();
+        let inside =
+            client.change("sources.add", json!({"name": "in", "path": at(&m.home.join("Work/x")), "base": base}));
+        assert_eq!(inside["reason"], "not-a-directory");
+        std::fs::create_dir(m.home.join("Work/x")).unwrap();
+        let inside =
+            client.change("sources.add", json!({"name": "in", "path": at(&m.home.join("Work/x")), "base": base}));
+        assert_eq!(inside["reason"], "overlaps", "{inside}");
+        let none = client.change("sources.remove", json!({"name": "home", "base": base}));
+        let base = none["result"]["sources"]["revision"].clone();
+        let last = client.change("sources.remove", json!({"name": "work", "base": base}));
+        assert_eq!(last["reason"], "last-source", "{last}");
+        // outside the home, a file, a path that is not there, a name there is
+        let (outside, file) = (at(&m.root), at(&m.home.join("Work/none")));
+        let refused = client.change("sources.add", json!({"name": "o", "path": outside, "base": base}));
+        assert_eq!((&refused["reason"], &refused["member"]), (&json!("out-of-bounds"), &json!("path")));
+        assert_eq!(
+            client.change("sources.add", json!({"name": "o", "path": file, "base": base}))["reason"],
+            "not-a-directory"
+        );
+        let documents = at(&m.home.join("Documents"));
+        assert_eq!(
+            client.change("sources.add", json!({"name": "work", "path": documents, "base": base}))["reason"],
+            "exists"
+        );
+        let bad = client.change("sources.add", json!({"name": "Big", "path": documents, "base": base}));
+        assert_eq!((&bad["code"], &bad["reason"]), (&json!("bad-request"), &json!("name")));
     }
 }

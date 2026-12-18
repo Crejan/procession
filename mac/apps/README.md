@@ -14,7 +14,7 @@ and no updater: a new release comes by the package.
 | `PledgeModel` | pledge's side of `control.sock`: commands, events, the record, the session that keeps the state current | Foundation |
 | `PledgeApp` (`pledge-app`) | pledge's app: keys, the VPN, programs, delegations, the record | SwiftUI, a Mac |
 | `PreserveModel` | preserve's side of its socket: state and events, jobs, reading and restore, and what the setup asks of pledge | Foundation |
-| `PreserveApp` (`preserve-app`) | preserve's app: backup, snapshots, jobs, repository, setup | SwiftUI, a Mac |
+| `PreserveApp` (`preserve-app`) | preserve's app: backup, what is backed up, snapshots, jobs, repository, setup | SwiftUI, a Mac |
 | `FrontChecks` (`front-checks`) | the checks of what needs no Apple framework | Foundation |
 
 ## Build and check
@@ -112,7 +112,8 @@ in, and not its program signed ad hoc, is `package-run.sh --phase preserve-app`.
 What a person sees and does with it is looked at with `--rc 2` only, against the
 person's own preserve and pledge, in
 `crates/p-reserve/mac/hand-test/first-backup-run.sh`: its properties `appsetup`,
-`app` and `appaccess`.
+`app`, `appaccess`, `appcounts` and `appsettings` (the folders and the list of what is left out changed in the
+app, with a part that `p-reserve.toml` declares shown and not changeable).
 
 ## pledge's app
 
@@ -218,6 +219,14 @@ and shows nothing old where it is not connected.
   and reasons (for `empty-snapshot` "The last backup holds no files. Check what is left out.", for `snapshot-shrank`
   the two counts), its schedule, its running job; "Back up now" and "Cancel". Full Disk Access that is missing is
   a notice with a button to its pane of System Settings.
+- **What is backed up**: the folders that are backed up and where they come from (the default home folder, the
+  person's own choice, or `p-reserve.toml`), "Add a folder..." (inside the home folder), "Remove" (never the last one) and
+  "Back up my home folder"; below them the list of what is left out of every folder, as an editor over
+  `~/.backup_excludes` (the standard list shown as lines until it is saved), "Save", "Read again" and "Use the standard
+  list...". Each change names the `revision` of what the app showed; the app checks nothing itself and shows preserve's
+  refusal in words, a refused line by its number. A part `p-reserve.toml` declares is shown and not offered for change.
+  "What is backed up" is also what a backup of nothing (`empty-snapshot`) leads to, by a button on the pair. The schedule
+  and the retention are not changed in the app yet.
 - **Snapshots**: the snapshots of a target, with the files and size of each where it has them, their folders, a preview of the first
   64 KiB of a file as text, and the restore of one entry to a new place. It
   remembers, while it runs, where its own restores write: the job names no path.
@@ -233,8 +242,8 @@ and shows nothing old where it is not connected.
   quitting asks once more.
 
 Where macOS asks the person (reading or restoring, check, restore test), the app
-shows the question in every pane and offers only to decline it. The app declares
-nothing to back up, edits no schedule or retention, and sends no notification.
+shows the question in every pane and offers only to decline it. The app edits no schedule
+or retention and sends no notification; it changes what is backed up only through the pane above.
 Names and paths from preserve are shown and sent back as preserve wrote them;
 pledge's strings and a file's own bytes are shown in the escaped form of
 `p-ermit`'s rule, a preview's line breaks kept.
@@ -249,7 +258,7 @@ the checkout. It builds preserve's app from the checkout once as the look build 
 it twice: as it starts (the window preserve, and a second window preserve frozen copy,
 the same PaneWindow drawn from a copy of the first connected state that nothing writes
 into), and against a directory in which no preserve answers. It asks one question per
-window: whether the side bar with the five panes is there. It takes y, yes, n and no in
+window: whether the side bar with the six panes is there. It takes y, yes, n and no in
 any case and asks again for anything else. After each window run it reads the last text
 dump itself and says per window whether the split view is as high as the content of its
 window; the RESULT line carries that as `layout-fixed=preserve=ok,...` beside the

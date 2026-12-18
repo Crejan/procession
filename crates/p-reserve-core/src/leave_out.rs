@@ -84,6 +84,45 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+impl Refused {
+    /// The reason as a word that is fixed, for a front end that words it itself; the number of a line is in
+    /// [`Refused::line`].
+    pub fn code(&self) -> &'static str {
+        match self {
+            Refused::File(why) | Refused::Line(_, why) => {
+                const CODES: [(&str, &str); 11] = [
+                    ("it is a link", "link"),
+                    ("it cannot be read", "unreadable"),
+                    ("it is not a regular file", "not-a-file"),
+                    ("it is owned by another account", "other-owner"),
+                    ("group or others can write it", "writable"),
+                    ("it is larger than 64 KiB", "too-large"),
+                    ("it is not UTF-8", "not-utf8"),
+                    ("holds a control character", "control-character"),
+                    ("ends in a backslash", "trailing-backslash"),
+                    ("has a `[` that is never closed", "open-class"),
+                    ("has a `{` that is never closed", "open-group"),
+                ];
+                if why.starts_with("starts with `!`") {
+                    return "takes-back";
+                }
+                if why.starts_with("has `**` inside a name") {
+                    return "double-star";
+                }
+                CODES.iter().find(|(text, _)| text == why).map_or("refused", |(_, code)| code)
+            }
+        }
+    }
+
+    /// The line (counted from 1) that is refused, where it is one.
+    pub fn line(&self) -> Option<usize> {
+        match self {
+            Refused::File(_) => None,
+            Refused::Line(number, _) => Some(*number),
+        }
+    }
+}
+
 /// The patterns of the text of the person's file: one per line; an empty line and a line that starts with `#` are
 /// skipped, white space at both ends of a line is not part of the pattern.
 pub fn parse(text: &str) -> Result<Vec<String>, Refused> {
@@ -138,9 +177,10 @@ fn unreadable(pattern: &str) -> Option<&'static str> {
         .then_some("has `**` inside a name: it stands for whole directory names")
 }
 
-/// The person's file at `path`, checked as the settings files are: a regular file (not a link), owned by the running
-/// user, no group or other write bit, at most [`MAX_BYTES`], UTF-8. `Ok(None)` where there is none.
-pub fn read(path: &Path) -> Result<Option<Vec<String>>, Refused> {
+/// The text of the person's file at `path`, checked as the settings files are: a regular file (not a link), owned by
+/// the running user, no group or other write bit, at most [`MAX_BYTES`], UTF-8. `Ok(None)` where there is none. The
+/// lines are not looked at.
+pub fn read_text(path: &Path) -> Result<Option<String>, Refused> {
     let mut options = std::fs::OpenOptions::new();
     // a link is not followed, and a pipe in its place does not block
     options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
@@ -166,8 +206,31 @@ pub fn read(path: &Path) -> Result<Option<Vec<String>>, Refused> {
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BYTES {
         return Err(Refused::File("it is larger than 64 KiB"));
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| Refused::File("it is not UTF-8"))?;
-    parse(text).map(Some)
+    String::from_utf8(bytes).map(Some).map_err(|_| Refused::File("it is not UTF-8"))
+}
+
+/// The person's file at `path` as its patterns ([`read_text`], then [`parse`]). `Ok(None)` where there is none.
+pub fn read(path: &Path) -> Result<Option<Vec<String>>, Refused> {
+    read_text(path)?.map(|text| parse(&text)).transpose()
+}
+
+/// The file's text for `lines` as the person's editor would hold them: one per line, a newline after each. A line that
+/// holds a newline is two, so the one that does is [`Refused::Line`] with its number (from 1), as is any line [`parse`]
+/// would refuse, and a text over [`MAX_BYTES`] is refused as a file: what is set is what a backup would read.
+pub fn text_of(lines: &[String]) -> Result<String, Refused> {
+    if let Some(index) = lines.iter().position(|line| line.contains(['\n', '\r'])) {
+        return Err(Refused::Line(index + 1, "holds a control character"));
+    }
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_BYTES {
+        return Err(Refused::File("it is larger than 64 KiB"));
+    }
+    parse(&text)?;
+    Ok(text)
 }
 
 /// The pattern that names `path`, which lies below `root`, from `root`'s root: `/` and the names, with what a glob
@@ -194,12 +257,14 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// What a backup of the tree at `root` leaves out: the `always` paths that lie below it, and, for the person's home,
-/// the person's own list in place of [`DEFAULT`], never both. A source that is not the home gets the always list alone.
-pub fn list(root: &Path, always: &[PathBuf], home: bool) -> Result<Vec<String>, Refused> {
+/// What a backup of the tree at `root` leaves out: the `always` paths that lie below it, and, where the person's own
+/// file is named (`own`, a Mac's `~/.backup_excludes`), that file's patterns in place of [`DEFAULT`], never both. The
+/// list is the same for every source of a Mac; a pattern that starts with `/` names a path from the root of the source
+/// it is matched in. Without `own`, as on a host, nothing is left out but the `always` paths.
+pub fn list(root: &Path, always: &[PathBuf], own: Option<&Path>) -> Result<Vec<String>, Refused> {
     let mut patterns: Vec<String> = always.iter().filter_map(|path| anchored(root, path)).collect();
-    if home {
-        match read(&root.join(FILE_NAME))? {
+    if let Some(own) = own {
+        match read(own)? {
             Some(own) => patterns.extend(own),
             None => patterns.extend(DEFAULT.iter().map(|pattern| (*pattern).to_owned())),
         }
@@ -238,6 +303,10 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
+    fn own_file(home: &tempfile::TempDir) -> PathBuf {
+        home.path().join(FILE_NAME)
+    }
+
     fn has(list: &[String], pattern: &str) -> bool {
         list.iter().any(|own| own == pattern)
     }
@@ -246,17 +315,20 @@ mod tests {
     fn a_persons_own_excludes_replace_the_default_whole() {
         let home = tempfile::tempdir().unwrap();
         let always = [home.path().join("Library/Application Support/p-reserve")];
-        let without = list(home.path(), &always, true).unwrap();
+        let without = list(home.path(), &always, Some(&own_file(&home))).unwrap();
         assert!(has(&without, "Downloads") && has(&without, "*.iso"), "the default list where there is no file");
 
         write(home.path(), "# mine\n\n  Secrets  \nnotes/**/old\n", 0o600);
-        let own = list(home.path(), &always, true).unwrap();
+        let own = list(home.path(), &always, Some(&own_file(&home))).unwrap();
         assert!(has(&own, "Secrets") && has(&own, "notes/**/old"));
         assert!(!has(&own, "Downloads") && !has(&own, "node_modules"), "not one line of the default list is left");
 
         // an empty file leaves out nothing but what is always left out
         write(home.path(), "", 0o600);
-        assert_eq!(list(home.path(), &always, true).unwrap(), ["/Library/Application Support/p-reserve"]);
+        assert_eq!(
+            list(home.path(), &always, Some(&own_file(&home))).unwrap(),
+            ["/Library/Application Support/p-reserve"]
+        );
     }
 
     #[test]
@@ -266,11 +338,11 @@ mod tests {
             [("!keep\n", 0o600), ("a\nb\n!c\n", 0o600), ("ok\n", 0o666), ("ok\n", 0o620), ("[a\n", 0o600)]
         {
             write(home.path(), text, mode);
-            assert!(list(home.path(), &[], true).is_err(), "{text:?} {mode:o}");
+            assert!(list(home.path(), &[], Some(&own_file(&home))).is_err(), "{text:?} {mode:o}");
         }
         write(home.path(), "a\nb\n!c\n", 0o600);
         assert_eq!(
-            list(home.path(), &[], true).unwrap_err(),
+            list(home.path(), &[], Some(&own_file(&home))).unwrap_err(),
             Refused::Line(3, "starts with `!`: no pattern takes something back in")
         );
 
@@ -278,15 +350,21 @@ mod tests {
         let path = home.path().join(FILE_NAME);
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("/etc/hostname", &path).unwrap();
-        assert_eq!(list(home.path(), &[], true).unwrap_err(), Refused::File("it is a link"));
+        assert_eq!(list(home.path(), &[], Some(&own_file(&home))).unwrap_err(), Refused::File("it is a link"));
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert_eq!(list(home.path(), &[], true).unwrap_err(), Refused::File("it is not a regular file"));
+        assert_eq!(
+            list(home.path(), &[], Some(&own_file(&home))).unwrap_err(),
+            Refused::File("it is not a regular file")
+        );
         std::fs::remove_dir(&path).unwrap();
         write(home.path(), &"x\n".repeat(40_000), 0o600);
-        assert_eq!(list(home.path(), &[], true).unwrap_err(), Refused::File("it is larger than 64 KiB"));
+        assert_eq!(
+            list(home.path(), &[], Some(&own_file(&home))).unwrap_err(),
+            Refused::File("it is larger than 64 KiB")
+        );
         std::fs::write(&path, [0xff, 0xfe, b'\n']).unwrap();
-        assert_eq!(list(home.path(), &[], true).unwrap_err(), Refused::File("it is not UTF-8"));
+        assert_eq!(list(home.path(), &[], Some(&own_file(&home))).unwrap_err(), Refused::File("it is not UTF-8"));
     }
 
     #[test]
@@ -297,7 +375,9 @@ mod tests {
         let elsewhere = Path::new("/var/db/pledge");
         for own in ["", "# nothing\n", "Downloads\n"] {
             write(home.path(), own, 0o600);
-            let patterns = list(home.path(), &[state.clone(), pledge.clone(), elsewhere.to_owned()], true).unwrap();
+            let patterns =
+                list(home.path(), &[state.clone(), pledge.clone(), elsewhere.to_owned()], Some(&own_file(&home)))
+                    .unwrap();
             assert!(has(&patterns, "/Library/Application Support/p-reserve"), "{own:?}");
             assert!(has(&patterns, "/Library/Application Support/pledge"), "{own:?}");
             assert_eq!(
@@ -306,8 +386,13 @@ mod tests {
                 "only what lies below the root"
             );
         }
-        // a source that is not the home takes no excludes file, and still leaves out what is always left out
-        write(home.path(), "Documents\n", 0o600);
-        assert_eq!(list(home.path(), &[state], false).unwrap(), ["/Library/Application Support/p-reserve"]);
+        // every source of a Mac takes the person's list, matched from its own root, and leaves out what is always left out
+        write(home.path(), "Documents\n/cache\n", 0o600);
+        let other = home.path().join("Work");
+        let patterns =
+            list(&other, &[other.join("Library/Application Support/p-reserve")], Some(&own_file(&home))).unwrap();
+        assert_eq!(patterns, ["/Library/Application Support/p-reserve", "Documents", "/cache"]);
+        // and without the person's list, as on a host, nothing but what is always left out
+        assert_eq!(list(home.path(), &[state], None).unwrap(), ["/Library/Application Support/p-reserve"]);
     }
 }
