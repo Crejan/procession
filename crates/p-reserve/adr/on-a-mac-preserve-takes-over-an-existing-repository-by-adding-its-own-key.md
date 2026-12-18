@@ -2,10 +2,12 @@
 id: on-a-mac-preserve-takes-over-an-existing-repository-by-adding-its-own-key
 title: On a Mac preserve takes over an existing repository by adding its own key with the old password, given once, and the old key goes at the switch
 date: 2026-12-18
-status: proposed
+status: accepted
 ---
 
 # On a Mac preserve takes over an existing repository by adding its own key with the old password, given once, and the old key goes at the switch
+
+Accepted on 2026-12-18 by the operator, option B.
 
 Sources are `path:line` on procession `agent/main` at `82dfb2d`, c-it-work
 `agent/main` at `2e6d349` and the crate `rustic_core` 0.14.0, the version
@@ -281,7 +283,7 @@ the switch is written as a step:
 
 ### Whose decision
 
-The choice between A and B, and that Atticus does not keep reading, set what
+Option B is decided (the operator, 2026-12-18). The choice between A and B, and that Atticus does not keep reading, set what
 protects the Mac's history against a second pruner: a risk the operator owns,
 within the operator's own direction of 2026-12-18. The sub-account (point 2)
 works out the accepted rule of one confined account per person and is the
