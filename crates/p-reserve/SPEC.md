@@ -817,7 +817,8 @@ read_groups = 12         # split the data into N parts; each check reads one
   whole repository; without `read_groups` only the structure is checked. A repository that is not sound is exit 3,
   with the engine's findings on stderr in text output (never in JSON); a warning is shown and does not change the
   exit code. Same start marker, and a record for the target. `--format json` gives one `check` record: `target`, `sound`,
-  `errors`, `warnings` and `read_subset` (`[n, m]` or `null`).
+  `errors`, `warnings` and `read_subset` (`[n, m]` or `null`). `--metrics <file> --backup <name>` also writes the four
+  families fundament's rule reads ("On a host").
 - `verify` is the restore test of every declared pair. Of a tree it takes the latest snapshot of the source in the
   target, picks one regular file of it (a size of up to 64 MiB; the pick moves with the day) and compares the SHA-256 of
   what the repository gives back with that of the file in the source. The file is read out of the snapshot into
@@ -963,8 +964,9 @@ are.
 - **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
   root, 0644, no secret in it; so "every pair of the file" is the entry, and preserve gets no entry argument.
   The units run `preserve run`, `prune`, `check` and `verify` with `--config <file>`, `run` also with
-  `--ledger <textfile dir>/fundament_backup_<entry>.prom`; `metric_prefix = "fundament_"` keeps the three
-  families' names. At converge the role runs `preserve reprovision <target> --config <file> --format json` for every
+  `--ledger <textfile dir>/fundament_backup_<entry>.prom`, `check` also with
+  `--metrics <textfile dir>/fundament_backup_check_<entry>.prom --backup <entry>`; `metric_prefix = "fundament_"`
+  keeps the three families' names. At converge the role runs `preserve reprovision <target> --config <file> --format json` for every
   entry (the file names the target, and as `ledger` the textfile `run` writes), shows exit 0 with `repository`
   `unknown` as no change with a warning that names the entry and the target, and, after a seed, runs
   `preserve snapshots <target>`, whose output stays empty for an empty repository. Exit codes stay what the units
@@ -1169,9 +1171,26 @@ identity = "/etc/fundament/backup/chat.key"
   no dataset source of the file names it, and only the datasets directly below a source are listed, so a child has to
   be declared before its own children are looked at; the listing runs once per dataset source, after the last pair
   and outside the group lock.
-- **`check --metrics <file>`** (P7, not in the set dai step one needs): the four families the rule
-  `BackupCheckCompleted` reads, `<prefix>backup_check_last_run_timestamp_seconds`, `..._last_success`,
-  `..._duration_seconds` and `..._errors`, with the labels `backup` and `target`, written atomically, 0644.
+- **`check --metrics <file> --backup <name>`** (P7, built; not in the set dai step one needs): the four families the
+  rule `BackupCheckCompleted` reads, `<prefix>backup_check_last_run_timestamp_seconds`, `..._last_success`,
+  `..._duration_seconds` and `..._errors`, with the labels `backup` and `target`, written atomically, 0644 whatever
+  the umask (a temporary file beside it, synced, renamed), the prefix the configuration's `metric_prefix`
+  (`fundament_` in a host's file). The file holds these four families, one sample each, and nothing else (the
+  kit's `check_metrics`, fundament `kit/backup_engines/verify.py:76-108`): the time is the whole second the check
+  ended, `last_success` 1 for sound and 0 for not, the duration whole seconds from after the lock to the end, and
+  `errors` the error findings of the engine (a warning is not one). `target` is the target's name, as in the ledger
+  (the record's names: `restic:<repo>` becomes `<repo>`), and `backup` is the entry's, given by `--backup <name>`
+  (a plain word) because no key of the file holds it: fundament derives it for the file name
+  `fundament_backup_check_<entry>.prom` and the unit line (decided by the mayor on 2026-12-18, as `--register` was;
+  the record's Corrections). Either flag without the other is a usage error (exit 4).
+  A check that fails writes them too: not sound, and a check that could not begin for a target the configuration
+  declares (the password file unreadable, the repository not opened) with `last_success` 0 and one error; the
+  rule announces it as a failed check. A verb that ends before it has its target to look at (usage, a lock not
+  had, no yes on a Mac, an unknown target, a configuration refused) writes no file, the rule that holds for the
+  ledger, so the last file stays the last check that happened. A file that cannot be written is said on stderr and
+  ends the verb with exit 3, as the register's line does; the check's own result is in the ledger by then. Not
+  proven here: the rule and the exporter reading the file on a real host, and `backup` and the file's name as
+  fundament will render them (F2).
 - **`.backup_excludes` on a host** (P10, built; no key). A tree source or a dataset source of a host (any system but a
   Mac) leaves out what the file `.backup_excludes` in its own root names: the tree's path, or for a dataset the snapshot's
   mount (the frozen file, as the kit reads `<mount>/.backup_excludes`). It is read anew at each backup. No file leaves out
@@ -1214,7 +1233,7 @@ identity = "/etc/fundament/backup/chat.key"
   absent as a writer does; only the writes are the writer's. It never makes the repository (`repository` is `absent`,
   exit 0, stderr says it was not made because this instance is not its writer) and `seed` is always false. `check`,
   `verify`, `snapshots`, `ls`, `restore` and `health` are unaffected.
-- **Not built.** `check --metrics` (P7). Until P11 holds, no existing repository switches from the kit to preserve (the
+- **Not built.** Until P11 holds, no existing repository switches from the kit to preserve (the
   rule of one program that prunes, below).
 
 ## What the two predecessors require

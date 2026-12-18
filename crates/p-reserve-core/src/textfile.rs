@@ -236,6 +236,63 @@ pub fn render(ledger: &Ledger, prefix: &str) -> String {
     out
 }
 
+/// How the last check of a target ended, for `check --metrics`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckResult {
+    /// When the check ended.
+    pub ended: SystemTime,
+    /// How long it took.
+    pub took: Duration,
+    /// Whether it found the repository sound.
+    pub sound: bool,
+    /// The error findings it reported (an engine error line counts one).
+    pub errors: u64,
+}
+
+/// The four families of a check, the ones the rule `BackupCheckCompleted` reads (fundament's kit writes them under its
+/// prefix): `backup_check_last_run_timestamp_seconds`, `backup_check_last_success` (1 sound, 0 not),
+/// `backup_check_duration_seconds` and `backup_check_errors`, one sample each, labelled `backup` and `target`. Times
+/// are whole seconds. The file holds nothing else.
+pub fn render_check(prefix: &str, backup: &str, target: &str, result: &CheckResult) -> String {
+    let labels = format!("backup=\"{}\",target=\"{}\"", escape_label(backup), escape_label(target));
+    let ended = result.ended.duration_since(SystemTime::UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
+    let families = [
+        ("last_run_timestamp_seconds", "Unix time the last check of a backup target ended", ended),
+        (
+            "last_success",
+            "Whether the last check of a backup target found it sound (1=ok, 0=not)",
+            u64::from(result.sound),
+        ),
+        ("duration_seconds", "How long the last check of a backup target took", result.took.as_secs()),
+        ("errors", "Error lines the last check of a backup target reported", result.errors),
+    ];
+    let mut out = String::new();
+    for (name, help, value) in families {
+        let _ = writeln!(out, "# HELP {prefix}backup_check_{name} {help}");
+        let _ = writeln!(out, "# TYPE {prefix}backup_check_{name} gauge");
+        let _ = writeln!(out, "{prefix}backup_check_{name}{{{labels}}} {value}");
+    }
+    out
+}
+
+/// Write [`render_check`] to `path` atomically, mode 0644 whatever the umask. `backup` and `target` are plain words
+/// ([`is_name`]); the prefix is as for [`Textfile::new`].
+pub fn write_check(
+    path: &Path,
+    prefix: &str,
+    backup: &str,
+    target: &str,
+    result: &CheckResult,
+) -> Result<(), TextfileError> {
+    Textfile::new(path, prefix)?;
+    if !is_name(backup) || !is_name(target) {
+        return Err(TextfileError::BadName);
+    }
+    let text = render_check(prefix, backup, target, result);
+    write_atomic(path, text.as_bytes(), FILE_MODE)
+        .map_err(|source| TextfileError::Write { path: path.display().to_string(), source })
+}
+
 /// What the lines of one maintenance entry have said so far.
 #[derive(Default)]
 struct Maintained {

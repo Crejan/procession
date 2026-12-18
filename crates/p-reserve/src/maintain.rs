@@ -37,10 +37,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use p_reserve_core::books::Books;
 use p_reserve_core::engine::CheckSummary;
+use p_reserve_core::ledger::is_name;
 use p_reserve_core::lock::Locks;
 use p_reserve_core::maintenance::{Maintenance, MaintenanceCause, MaintenanceResult};
 use p_reserve_core::marker::JobKind;
 use p_reserve_core::register;
+use p_reserve_core::textfile::{self, CheckResult};
 use p_reserve_core::verify::{Verdict, check_part, verify_dump, verify_source, verify_zfs};
 use p_reserve_core::zfs::{self, Zfs};
 use p_reserve_core::{Cause, Outcome, Pair};
@@ -79,7 +81,7 @@ impl Verb {
                 "usage: preserve prune <target> [--dry-run] [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
             }
             Verb::Check => {
-                "usage: preserve check <target> [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
+                "usage: preserve check <target> [--metrics FILE --backup NAME] [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
             }
             Verb::Verify => {
                 "usage: preserve verify [--register FILE] [--config FILE] [--ledger FILE] [--lock-wait SECONDS] [--format text|json]\n"
@@ -92,6 +94,8 @@ struct Options {
     config: PathBuf,
     ledger: Option<PathBuf>,
     register: Option<PathBuf>,
+    metrics: Option<PathBuf>,
+    backup: Option<String>,
     json: bool,
     dry_run: bool,
     lock_wait: Duration,
@@ -103,6 +107,8 @@ fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
         config: default_config(),
         ledger: None,
         register: None,
+        metrics: None,
+        backup: None,
         json: false,
         dry_run: false,
         lock_wait: Duration::ZERO,
@@ -117,6 +123,17 @@ fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
             "--ledger" => options.ledger = Some(value("a file")?.into()),
             "--dry-run" if verb == Verb::Prune => options.dry_run = true,
             "--register" if verb == Verb::Verify => options.register = Some(value("a file")?.into()),
+            "--metrics" if verb == Verb::Check => options.metrics = Some(value("a file")?.into()),
+            "--backup" if verb == Verb::Check => {
+                let name = value("a name")?;
+                if !is_name(name) {
+                    return Err(format!(
+                        "{} is not a plain word [a-z0-9][a-z0-9._-]{{0,63}}",
+                        p_reserve_core::text::shown(name)
+                    ));
+                }
+                options.backup = Some(name.to_owned());
+            }
             "--format" => {
                 options.json = match value("text or json")? {
                     "json" => true,
@@ -135,6 +152,9 @@ fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
     }
     if verb != Verb::Verify && options.target.is_none() {
         return Err("wrong number of arguments".to_owned());
+    }
+    if options.metrics.is_some() != options.backup.is_some() {
+        return Err("--metrics and --backup go together".to_owned());
     }
     Ok(options)
 }
@@ -383,28 +403,39 @@ fn check(
     if declared {
         consent("check files", &[name], reading)?;
     }
-    let unopened = |failure: Failure| {
+    // a check that could not begin is a failed one for whoever reads the metrics, with one error
+    let mut unopened = |failure: Failure, began: Option<Instant>| {
         if declared {
             note(&session.books, name, Maintenance::Check, failed(&failure))?;
+            let took = began.map_or(Duration::ZERO, |began| began.elapsed());
+            if let Err(why) = publish(options, &session.config, name, took, false, 1) {
+                let _ = writeln!(err, "preserve check: the metrics are not written: {why}");
+            }
         }
         Err::<u8, Failure>(failure)
     };
     let (target, at, password) = match target_of(&session.config, name) {
         Ok(found) => found,
-        Err(failure) => return unopened(failure),
+        Err(failure) => return unopened(failure, None),
     };
     let mut locks = Locks::default();
     lock(&mut locks, target, options.lock_wait, "check")?;
+    let began = Instant::now();
     let part = check_part(target.check.and_then(|c| c.read_groups).unwrap_or(0), unix_now());
     let engine = match crate::repo::engine(&at, &password) {
         Ok(engine) => engine,
-        Err(failure) => return unopened(failure),
+        Err(failure) => return unopened(failure, Some(began)),
     };
     let job = session.job(JobKind::Check, pairs_of(&session.config, &target.name), Some(&target.name));
     let marker = session.books.begin(&job).map_err(|e| plain(e.to_string()))?;
     let result = engine.check(part).map_err(Failure::from);
     note(&session.books, &target.name, Maintenance::Check, judged_check(&result))?;
     marker.end().map_err(|e| plain(e.to_string()))?;
+    let (sound, errors) = match &result {
+        Ok(summary) => (summary.sound(), summary.errors.len() as u64),
+        Err(_) => (false, 1),
+    };
+    let unpublished = publish(options, &session.config, &target.name, began.elapsed(), sound, errors).err();
     let summary = result?;
     if options.json {
         #[derive(Serialize)]
@@ -441,7 +472,27 @@ fn check(
             let _ = writeln!(err, "preserve check: {}: {line}", target.name);
         }
     }
-    Ok(if summary.sound() { 0 } else { EXIT_FAILED })
+    if let Some(why) = &unpublished {
+        let _ = writeln!(err, "preserve check: the metrics are not written: {why}");
+    }
+    Ok(if summary.sound() && unpublished.is_none() { 0 } else { EXIT_FAILED })
+}
+
+/// Write the four families of `check --metrics`, where the options ask for them: the check of `target` ended now
+/// and took `took`. A file that cannot be written is the answer (its path is not in it).
+fn publish(
+    options: &Options,
+    config: &Config,
+    target: &str,
+    took: Duration,
+    sound: bool,
+    errors: u64,
+) -> Result<(), String> {
+    let (Some(file), Some(backup)) = (&options.metrics, &options.backup) else {
+        return Ok(());
+    };
+    let result = CheckResult { ended: SystemTime::now(), took, sound, errors };
+    textfile::write_check(file, config.prefix(), backup, target, &result).map_err(|e| e.to_string())
 }
 
 /// How the restore test of one pair ended.

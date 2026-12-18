@@ -257,6 +257,61 @@ fn a_check_reads_the_data_back_and_a_pack_damaged_in_place_makes_it_fail_with_th
 }
 
 #[test]
+fn a_check_with_metrics_writes_the_four_families_the_rule_reads_whole_and_a_failed_check_writes_them_too() {
+    use std::os::unix::fs::MetadataExt;
+
+    let w = World::new();
+    let dir = w.root.join("textfile");
+    mkdir(&dir);
+    let file = dir.join("fundament_backup_check_chat.prom");
+    let args = ["check", "good", "--metrics", file.to_str().unwrap(), "--backup", "chat"];
+    // the four values of the one sample of each family, by the rule's names (the config's prefix is the default)
+    let read = || -> Vec<(String, String)> {
+        let text = fs::read_to_string(&file).unwrap();
+        let mut found = Vec::new();
+        for line in text.lines().filter(|line| !line.starts_with('#')) {
+            let (name, value) = line.rsplit_once(' ').unwrap();
+            let (name, labels) = name.split_once('{').unwrap();
+            assert_eq!(labels, "backup=\"chat\",target=\"good\"}", "{text}");
+            found.push((name.trim_start_matches("preserve_backup_check_").to_owned(), value.to_owned()));
+        }
+        found
+    };
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let sound = w.preserve(&args);
+    assert_eq!(code(&sound), Some(0), "{sound:?}");
+    let found = read();
+    let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["last_run_timestamp_seconds", "last_success", "duration_seconds", "errors"]);
+    assert!(found[0].1.parse::<u64>().unwrap() >= before, "{found:?}");
+    assert_eq!((found[1].1.as_str(), found[3].1.as_str()), ("1", "0"), "{found:?}");
+    // 0644 whatever the umask, and nothing else was left in the directory
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o7777, 0o644);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+    // a byte flipped in the middle of the largest pack: the check fails and says so in the same four families
+    let (largest, mut bytes) = w
+        .repository()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with(w.root.join("repo/data")))
+        .max_by_key(|(_, bytes)| bytes.len())
+        .unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::write(&largest, bytes).unwrap();
+    let broken = w.preserve(&args);
+    assert_eq!(code(&broken), Some(3), "{broken:?}");
+    let found = read();
+    assert_eq!(found[1].1, "0", "{found:?}");
+    assert!(found[3].1.parse::<u64>().unwrap() >= 1, "{found:?}");
+
+    // each key alone is a usage error
+    let alone = w.preserve(&["check", "good", "--metrics", file.to_str().unwrap()]);
+    assert_eq!(code(&alone), Some(4), "{alone:?}");
+    assert_eq!(code(&w.preserve(&["check", "good", "--backup", "chat"])), Some(4));
+}
+
+#[test]
 fn the_restore_test_proves_a_file_and_says_so_when_it_could_prove_nothing_and_fails_what_differs() {
     let w = World::new();
     let proved = w.preserve(&["verify", "--format", "json"]);

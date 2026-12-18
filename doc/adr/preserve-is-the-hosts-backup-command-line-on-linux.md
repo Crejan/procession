@@ -385,3 +385,10 @@ start from this record's keys before P1 to P5 land.
   and no pair, and no freshness alert would name the gap. A dataset made between two converges is no longer backed
   up by itself: the run that meets it ends failed and names it (`crates/p-reserve/SPEC.md`, `[source.zfs]`, "A
   dataset no source names"), and fundament declares it at the next converge. The decision is unchanged.
+- 2026-12-18: section 2's row for the check result metrics says `--metrics <file>`, the four families and the labels the
+  rule reads today, and leaves open where the label `backup` comes from: the rule reads the entry's name, `check` takes
+  a target, and no key of the entry's file holds the name (a tree's source name is derived, the target is the
+  repository's). `check` takes `--backup <name>`, a plain word, required with `--metrics` and refused without it, which
+  fundament renders beside the file name `fundament_backup_check_<entry>.prom`; the label `target` is the target's
+  name, as section 4 says for the ledger (`crates/p-reserve/SPEC.md`, "On a host", `check --metrics`). Decided by the
+  mayor on 2026-12-18, as `--register` was, for the operator to object. The decision is unchanged.
