@@ -20,10 +20,10 @@ use std::time::SystemTime;
 use rustic_backend::BackendOptions;
 use rustic_core::jiff::civil::Date;
 use rustic_core::jiff::{Span, Zoned};
-use rustic_core::repofile::{IndexId, Node as RepoNode, NodeType, SnapshotFile, SnapshotId};
+use rustic_core::repofile::{IndexId, KeyId, Node as RepoNode, NodeType, SnapshotFile, SnapshotId};
 use rustic_core::{
     BackupOptions, CheckOptions, ConfigOptions, Credentials, FileType, ForgetGroups, Grouped, IndexedFullStatus,
-    KeepOptions, KeyOptions, LimitOption, LocalDestination, LsOptions, PathList, PruneOptions, ReadBackend,
+    KeepOptions, KeyOptions, LimitOption, LocalDestination, LsOptions, OpenStatus, PathList, PruneOptions, ReadBackend,
     ReadSubsetOption, Repository, RepositoryBackends, RepositoryOptions, RestoreOptions, RusticError,
     SnapshotGroupCriterion, SnapshotOptions,
 };
@@ -736,6 +736,197 @@ fn reprovision_backends(
     repo.init(&Credentials::password(password), &KeyOptions::default(), &ConfigOptions::default())
         .map_err(|e| seen(named(&e)))?;
     Ok(Reprovisioned::Initialised)
+}
+
+/// The newest snapshot of a repository that was taken over, as it is recorded. Another program's snapshot has what that
+/// program wrote: `program_version` is empty where it wrote none (restic records it since 0.17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Newest {
+    pub id: String,
+    pub time: SystemTime,
+    pub host: String,
+    pub paths: Vec<String>,
+    pub tags: Vec<String>,
+    pub program_version: String,
+}
+
+/// What [`adopt`] found and did. No value of a key or of a password: a key is named by its id, the hash of its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adopted {
+    /// The repository's id and format version.
+    pub repository: String,
+    pub version: u32,
+    /// The ids of the keys before and after, sorted.
+    pub keys_before: Vec<String>,
+    pub keys_after: Vec<String>,
+    /// The key the old password opened.
+    pub old_key: String,
+    /// The key preserve's password opens.
+    pub own_key: String,
+    /// The key this run added, where preserve's password did not open the repository yet.
+    pub added: Option<String>,
+    /// The key this run deleted: the old key, with `retire`, where it is not preserve's own.
+    pub deleted: Option<String>,
+    /// How many snapshots the repository holds, and the newest.
+    pub snapshots: u64,
+    pub newest: Option<Newest>,
+    /// The snapshot the next backup of the path asked for would take as its parent (same host, same path), where a path
+    /// was asked for.
+    pub parent: Option<String>,
+}
+
+/// Take over the repository at `location`, which `old` opens, for the password `own`. Never initialises. Where `own` opens
+/// no key yet, it adds one (`rustic_core`'s `add_key`), and goes on only once `own` alone opens the repository. With
+/// `retire`, and only then, it deletes the key `old` opened, unless that is the key `own` opens, and finds that `old`
+/// opens nothing any more. No other key is touched. A second run adds nothing.
+///
+/// `next` is the path whose next backup the answer is about (its `parent`).
+///
+/// # Errors
+///
+/// `no-repository` where the location holds none, `wrong-password` where `old` opens no key (nothing was changed), else
+/// the engine's own outcome. Where a step after the first write fails, the words say what was done.
+pub fn adopt(
+    location: &Location,
+    old: &str,
+    own: &str,
+    retire: bool,
+    next: Option<&Path>,
+) -> Result<Adopted, EngineError> {
+    let mut options = BackendOptions::default().repository(location.repository.as_str());
+    options.options = location.options.clone();
+    let backends = options.to_backends().map_err(|e| named(&e))?;
+    adopt_backends(&backends, old, own, retire, next)
+}
+
+/// [`adopt`] on an SFTP server, through [`SftpBackend`].
+pub fn adopt_sftp(
+    options: &SftpOptions,
+    old: &str,
+    own: &str,
+    retire: bool,
+    next: Option<&Path>,
+) -> Result<Adopted, EngineError> {
+    let backends = RepositoryBackends::new(Arc::new(connect(options)?), None);
+    adopt_backends(&backends, old, own, retire, next)
+}
+
+fn adopt_backends(
+    backends: &RepositoryBackends,
+    old: &str,
+    own: &str,
+    retire: bool,
+    next: Option<&Path>,
+) -> Result<Adopted, EngineError> {
+    let open = |password: &str| -> Result<Repository<OpenStatus>, EngineError> {
+        let repo = Repository::new(&repository_options(), backends).map_err(|e| named(&e))?;
+        match repo.config_id() {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(fail(Outcome::NoRepository, "the location holds no repository")),
+            Err(e) => return Err(named(&e)),
+        }
+        repo.open(&Credentials::password(password)).map_err(|e| named(&e))
+    };
+    let keys = |repo: &Repository<OpenStatus>| -> Result<Vec<String>, EngineError> {
+        let mut ids: Vec<String> =
+            repo.list::<KeyId>().map_err(|e| named(&e))?.map(|id| id.to_hex().to_string()).collect();
+        ids.sort_unstable();
+        Ok(ids)
+    };
+    let key_of = |repo: &Repository<OpenStatus>| {
+        (*repo.key_id()).ok_or_else(|| fail(Outcome::Failed, "the repository was opened without a key id"))
+    };
+
+    // Nothing is changed before the old password has opened a key.
+    let by_old = open(old)?;
+    let old_key = key_of(&by_old)?;
+    let keys_before = keys(&by_old)?;
+
+    let (by_own, added) = match open(own) {
+        Ok(repo) => (repo, None),
+        Err(e) if e.outcome == Outcome::WrongPassword => {
+            let id = by_old.add_key(own, &KeyOptions::default()).map_err(|e| named(&e))?;
+            let repo = open(own).map_err(|e| {
+                fail(
+                    Outcome::Failed,
+                    format!(
+                        "preserve's key {} was added and preserve's password does not open the repository with it: {}",
+                        id.to_hex().as_str(),
+                        e.detail
+                    ),
+                )
+            })?;
+            (repo, Some(id))
+        }
+        Err(e) => return Err(e),
+    };
+    let own_key = key_of(&by_own)?;
+    if let Some(id) = added
+        && id != own_key
+    {
+        return Err(fail(Outcome::Failed, "preserve's password opens another key than the one that was added"));
+    }
+
+    // The old key goes only through a repository opened with preserve's key: no program deletes the key it is using.
+    let deleted = if retire && old_key != own_key {
+        by_own.delete_key(&old_key).map_err(|e| named(&e))?;
+        let done =
+            |what: &str| fail(Outcome::Failed, format!("key {} was deleted, and {what}", old_key.to_hex().as_str()));
+        match open(old) {
+            Err(e) if e.outcome == Outcome::WrongPassword => {}
+            Ok(_) => return Err(done("the old password still opens the repository")),
+            Err(e) => return Err(done(&format!("the old password could not be tried: {}", e.detail))),
+        }
+        if key_of(&open(own).map_err(|e| done(&format!("preserve's password no longer opens it: {}", e.detail)))?)?
+            != own_key
+        {
+            return Err(done("preserve's password opens another key"));
+        }
+        Some(old_key)
+    } else {
+        None
+    };
+
+    let mut snapshots = by_own.get_all_snapshots().map_err(|e| named(&e))?;
+    snapshots.sort_by_key(|s| s.time.timestamp());
+    let hex = |id: KeyId| id.to_hex().to_string();
+    let parent = match next {
+        None => None,
+        Some(path) => {
+            let host = SnapshotOptions::default().to_snapshot().map_err(|e| named(&e))?.hostname;
+            let wanted = path.to_str().map(str::to_owned);
+            snapshots
+                .iter()
+                .rev()
+                .find(|s| {
+                    s.hostname == host
+                        && s.label.is_empty()
+                        && wanted.as_deref().is_some_and(|w| s.paths.iter().map(ToString::to_string).eq([w.to_owned()]))
+                })
+                .map(|s| s.id.to_hex().to_string())
+        }
+    };
+    let newest = snapshots.last().map(|s| Newest {
+        id: s.id.to_hex().to_string(),
+        time: SystemTime::from(s.time.timestamp()),
+        host: s.hostname.clone(),
+        paths: s.paths.iter().map(ToString::to_string).collect(),
+        tags: s.tags.iter().map(ToString::to_string).collect(),
+        program_version: s.program_version.clone(),
+    });
+    Ok(Adopted {
+        repository: by_own.config().id.to_hex().to_string(),
+        version: by_own.config().version,
+        keys_before,
+        keys_after: keys(&by_own)?,
+        old_key: hex(old_key),
+        own_key: hex(own_key),
+        added: added.map(hex),
+        deleted: deleted.map(hex),
+        snapshots: snapshots.len() as u64,
+        newest,
+        parent,
+    })
 }
 
 struct Counting<'a> {

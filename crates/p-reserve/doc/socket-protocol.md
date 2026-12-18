@@ -420,3 +420,7 @@ daemon does not list them in `can`, and no front end reads a file instead.
     `fresh_within`), `idle_for` (above 30 minutes) or `rules` (no rule, a rule of 0, a count above 100000); for
     `retention.preview` `out-of-bounds` carries no `member`. A change that cannot be written is `failed` with the reason
     `write`, and nothing changed.
+- 2026-12-18: `preserve adopt site [--retire]`, the takeover of an existing repository by adding preserve's own key
+  (`crates/p-reserve/SPEC.md`, "Reading a repository", on a Mac's target), is a verb of the command line and has no request on
+  this socket: the app's own setup code is deferred, so the person runs it in Terminal at the switch. `can` lists
+  nothing for it.

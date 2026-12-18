@@ -241,3 +241,72 @@ fn continues_a_repository_restic_wrote() {
     assert!(preserve.iter().all(|id| !left.contains(id)));
     w.restic(&["check", "--read-data"]);
 }
+
+#[test]
+fn a_first_backup_over_snapshots_restic_wrote_of_the_same_tree_under_another_path_stores_no_blob_the_repository_holds()
+{
+    use p_reserve_core::engine::Engine as _;
+    use p_reserve_core::rustic::{Location, RusticEngine, adopt};
+
+    if !restic_available() {
+        return skip("no `restic` binary on the path");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = World { _dir: dir, root: root.clone() };
+    let tree = root.join("mount/home");
+    fs::create_dir_all(tree.join("d")).unwrap();
+    write_mode(&tree.join("d/big.bin"), noise(600_000, 7), 0o644);
+    write_mode(&tree.join("small.txt"), "a small file\n", 0o644);
+    w.restic(&["init"]);
+    // the old program backed up a mount of its own, under that mount's path
+    w.restic(&["backup", tree.to_str().unwrap()]);
+    let before = w.snapshots().len();
+
+    // preserve takes the repository over and backs up the same files under the path they have on the Mac
+    let own = "preserve-own-password";
+    let location = Location::local(w.repo().to_str().unwrap());
+    let next = Path::new("/Users/someone");
+    let adopted = adopt(&location, PASSWORD, own, true, Some(next)).unwrap();
+    assert_eq!((adopted.parent.as_deref(), adopted.snapshots), (None, 1), "another path has no parent");
+    let engine = RusticEngine::open(&location, own).unwrap();
+    let stored = engine.backup_as(&tree, next, &["home".to_owned()], &[]).unwrap();
+    // what a backup stores that the repository holds already is nothing: the data and the trees are found by their hashes
+    assert!(stored.added_bytes < 4096, "the backup stored {} bytes that the repository holds", stored.added_bytes);
+    assert_eq!(stored.files, 2);
+
+    // restic is the judge: with preserve's password, over everything both programs wrote, and the old key is gone
+    let own_file = root.join("own");
+    write_mode(&own_file, own, 0o600);
+    let out = Command::new("restic")
+        .args(["--quiet", "--no-cache", "-r"])
+        .arg(w.repo())
+        .args(["check", "--read-data"])
+        .env("RESTIC_PASSWORD_FILE", &own_file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        !Command::new("restic")
+            .args(["--quiet", "--no-cache", "-r"])
+            .arg(w.repo())
+            .arg("snapshots")
+            .env("RESTIC_PASSWORD", PASSWORD)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let listed: serde_json::Value = serde_json::from_slice(
+        &Command::new("restic")
+            .args(["--quiet", "--no-cache", "--json", "-r"])
+            .arg(w.repo())
+            .arg("snapshots")
+            .env("RESTIC_PASSWORD_FILE", &own_file)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), before + 1);
+}

@@ -375,6 +375,31 @@ order"); `[site]` is refused elsewhere.
   random bytes (43 characters) and gives it in that one output or answer, never
   again, and in no log, event or job. A password that is there is never
   replaced. An output or answer that is lost leaves the password in its file.
+- `preserve adopt site [--retire] [--config FILE] [--format text|json]` (macOS only; elsewhere a usage error, exit 4;
+  no request of the daemon) takes over a repository another program, Atticus, made, by adding preserve's own key (record
+  `on-a-mac-preserve-takes-over-an-existing-repository-by-adding-its-own-key`, option B, accepted by the operator on
+  2026-12-18). The old password is read once, from the terminal without echo or as one line of standard input of at most
+  1 KiB, and goes into no argument (an argument it does not take is not echoed), environment variable, log, event, job
+  or record. Before anything the verb asks the device owner's yes. In order: preserve's `repository-password` must be
+  there (else `not-run`, naming `target-from-site`); a location with no repository is `no-repository`, and nothing is
+  made; the old password opens a key or the verb is `wrong-password` and nothing changed; where preserve's password
+  opens no key yet, preserve adds one and then opens the repository with its own password alone, or the verb is
+  `failed` and says what was added; with `--retire`, and only then, the key the old password opened is deleted through
+  the repository opened with preserve's key (the key a program uses is never the one it deletes), unless the old
+  password opened preserve's own key, and the verb finds that the old password opens nothing and preserve's still
+  does. No other key is touched, `repository-password` is never written, and a second run adds nothing. Without
+  `--retire` the old program keeps opening and writing the repository. The JSON record `adopt` carries the
+  repository's id and version, `keys` (`before`, `after`, `own`, `old`, `added`, `deleted`, `others`: ids only), the
+  number of snapshots, the `newest` snapshot (time, host, paths, tags, `program_version`, empty where the program
+  recorded none) and `parent`: whether the next backup of the source `home` finds a parent (same host, same path), and
+  which snapshot. The sweep's tests of it are
+  `adopt_never_initialises_never_replaces_the_password_and_deletes_only_the_key_the_old_password_opened`,
+  `the_old_password_reaches_no_argument_log_or_record` and
+  `after_retire_the_old_password_opens_nothing_and_preserves_does`, each against a repository restic 0.18.0 wrote in
+  the account of a local `sshd`, and
+  `a_first_backup_over_snapshots_restic_wrote_of_the_same_tree_under_another_path_stores_no_blob_the_repository_holds`
+  (a key the engine added opens the repository for restic; 1.4 KB, trees only, stored for a 600 KB file). Not run on a
+  Mac; where the switch is run is the hand session's own script (the record `a-macs-hand-session-writes-only-beside-a-real-repository-and-the-switch-follows-it`, D3).
 
 Built and tested on Linux against a model of pledge's answer, a model of
 libxpc and a local `sshd`, type-checked for macOS, never run on a Mac. The
@@ -1417,6 +1442,9 @@ to show of it is in `mac/hand-test/first-backup-run.sh` (`appsetup`, `app`,
   Atticus or fundament still writes to a repository, p-reserve reads it
   (browse, restore, verify) and does not prune. The switch of the writer is
   one step per repository, not a gradual one.
+  On a Mac the switch is `preserve adopt site --retire` ("Reading a repository"): the key the old program opens with
+  is deleted, so that it can neither write nor prune, and the rule holds by the repository and not by the old
+  program's settings.
 - `unlock` does not exist while the engine is rustic, which takes no restic
   locks; a lock left by a restic client stays that client's to clear. The
   hazard is the other direction: a restic client's `prune` beside p-reserve's

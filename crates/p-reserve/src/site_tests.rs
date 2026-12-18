@@ -229,3 +229,312 @@ fn on_a_mac_every_verb_takes_the_sites_target_from_pledge_before_it_opens_the_re
     let (code, records) = mac.verb(&["snapshots", "site"]);
     assert_eq!((code, records[0]["outcome"].as_str()), (3, Some("no-repository")), "{records:?}");
 }
+
+// What `preserve adopt` does to a repository another program made, with restic as that program and as the judge. It
+// needs `restic` and an `sshd`; without either it says SKIPPED (`PRESERVE_TESTS_STRICT` makes that a failure).
+
+mod adopt {
+    use std::collections::BTreeSet;
+    use std::process::Output;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::adopt::{self as verb, OldPassword};
+    use crate::owner::fake::Person;
+    use crate::owner::{self, Reading};
+
+    const OLD: &str = "old-program-password-7Qz-sentinel";
+    const THIRD: &str = "third-key-password-4Kd-sentinel";
+
+    /// What the person types.
+    struct Typed {
+        password: &'static str,
+        reads: AtomicUsize,
+    }
+
+    impl Typed {
+        fn new(password: &'static str) -> Typed {
+            Typed { password, reads: AtomicUsize::new(0) }
+        }
+    }
+
+    impl OldPassword for Typed {
+        fn read(&self) -> Result<String, String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(self.password.to_owned())
+        }
+    }
+
+    fn restic_there() -> bool {
+        Command::new("restic").arg("version").output().is_ok_and(|o| o.status.success())
+    }
+
+    /// The Mac, and the repository of "the old program" in the account, which preserve has not touched: made by restic
+    /// with the key `OLD`, a second key `THIRD`, and one snapshot of the home.
+    struct World {
+        mac: Mac,
+        repo: PathBuf,
+        own_file: PathBuf,
+        snapshot: String,
+    }
+
+    impl World {
+        fn start() -> Option<World> {
+            let mac = Mac::start()?;
+            if !restic_there() {
+                eprintln!("SKIPPED adopt test: no `restic` binary on the path; this test did not run");
+                assert!(std::env::var_os("PRESERVE_TESTS_STRICT").is_none(), "SKIPPED in strict mode: no restic");
+                return None;
+            }
+            mac.pledge.says(Ok(mac.there.clone()));
+            let mut shown = Vec::new();
+            assert_eq!(site::run(&["--format", "json"], &mac.targets, &mut shown, &mut Vec::new()), 0);
+            let repo = mac.root.join("login/chat");
+            let own_file = mac.root.join("Application Support/repository-password");
+            let world = World { mac, repo, own_file, snapshot: String::new() };
+            Some(world)
+        }
+
+        fn restic(&self, password: &str, args: &[&str]) -> Output {
+            Command::new("restic")
+                .args(["--quiet", "--no-cache", "-r"])
+                .arg(&self.repo)
+                .args(args)
+                .env("RESTIC_PASSWORD", password)
+                .output()
+                .unwrap()
+        }
+
+        fn restic_ok(&self, password: &str, args: &[&str]) -> Output {
+            let out = self.restic(password, args);
+            assert!(out.status.success(), "restic {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            out
+        }
+
+        /// The old program writes its repository: two keys, one snapshot of the home.
+        fn written_by_the_old_program(&mut self) {
+            self.restic_ok(OLD, &["init"]);
+            let third = self.mac.root.join("third-password");
+            write_mode(&third, THIRD, 0o600);
+            self.restic_ok(OLD, &["key", "add", "--new-password-file", third.to_str().unwrap()]);
+            self.restic_ok(OLD, &["backup", self.mac.root.join("home").to_str().unwrap()]);
+            let listed: Value = serde_json::from_slice(&self.restic_ok(OLD, &["snapshots", "--json"]).stdout).unwrap();
+            self.snapshot = listed[0]["id"].as_str().unwrap().to_owned();
+        }
+
+        /// The ids of the repository's keys.
+        fn keys(&self) -> BTreeSet<String> {
+            let listed: Value = serde_json::from_slice(&self.restic_ok(OLD, &["key", "list", "--json"]).stdout)
+                .or_else(|_| serde_json::from_slice(&self.restic_ok(THIRD, &["key", "list", "--json"]).stdout))
+                .unwrap();
+            listed.as_array().unwrap().iter().map(|k| k["id"].as_str().unwrap().to_owned()).collect()
+        }
+
+        /// The id of the key that `password` opens, as restic says it.
+        fn key_of(&self, password: &str) -> String {
+            let listed: Value =
+                serde_json::from_slice(&self.restic_ok(password, &["key", "list", "--json"]).stdout).unwrap();
+            let current: Vec<&Value> = listed.as_array().unwrap().iter().filter(|k| k["current"] == true).collect();
+            assert_eq!(current.len(), 1, "{listed}");
+            current[0]["id"].as_str().unwrap().to_owned()
+        }
+
+        /// The files of the repository, with their sizes, for "changed nothing".
+        fn files(&self) -> BTreeSet<(String, u64)> {
+            let mut found = BTreeSet::new();
+            let mut stack = vec![self.repo.clone()];
+            while let Some(dir) = stack.pop() {
+                for entry in fs::read_dir(&dir).unwrap() {
+                    let entry = entry.unwrap();
+                    if entry.file_type().unwrap().is_dir() {
+                        stack.push(entry.path());
+                    } else {
+                        let name = entry.path().strip_prefix(&self.repo).unwrap().display().to_string();
+                        found.insert((name, entry.metadata().unwrap().len()));
+                    }
+                }
+            }
+            found
+        }
+
+        /// `preserve adopt site` with `flags`, its exit code, its JSON records and stderr.
+        fn adopt(&self, reading: &Reading, flags: &[&str], old: &Typed) -> (u8, Vec<Value>, String) {
+            let config = self.mac.config.to_str().unwrap();
+            let args: Vec<&str> = [&["site"][..], flags, &["--config", config, "--format", "json"]].concat();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = verb::run_on(&args, &self.mac.targets, reading, old, &mut out, &mut err);
+            let records = String::from_utf8(out)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}")))
+                .collect();
+            let err = String::from_utf8(err).unwrap();
+            eprintln!("adopt {flags:?}: {code}: {err}");
+            (code, records, err)
+        }
+    }
+
+    #[test]
+    fn adopt_never_initialises_never_replaces_the_password_and_deletes_only_the_key_the_old_password_opened() {
+        let Some(mut world) = World::start() else { return };
+        let own_before = fs::read(&world.own_file).unwrap();
+        let free = Reading::Free;
+
+        // Nothing is there to adopt: nothing is made, and the password file stays.
+        let (code, records, _) = world.adopt(&free, &["--retire"], &Typed::new(OLD));
+        assert_eq!((code, records[0]["outcome"].as_str()), (3, Some("no-repository")), "{records:?}");
+        assert!(!world.repo.exists(), "adopt made a repository");
+
+        world.written_by_the_old_program();
+        let (old_key, third_key) = (world.key_of(OLD), world.key_of(THIRD));
+        let keys = world.keys();
+        let files = world.files();
+        assert_eq!(keys.len(), 2);
+
+        // The person's yes comes first: with a no the old password is not even read, and nothing changes.
+        let person = std::sync::Arc::new(Person::default());
+        person.say(Some(false));
+        let asks = Reading::Asks(std::sync::Arc::clone(&person) as std::sync::Arc<dyn owner::Owner>);
+        let typed = Typed::new(OLD);
+        let (code, _, _) = world.adopt(&asks, &["--retire"], &typed);
+        assert_eq!((code, typed.reads.load(Ordering::SeqCst), person.prompts()), (3, 0, 1));
+        assert_eq!(world.files(), files);
+
+        // A password that opens no key: refused, nothing written.
+        let (code, records, _) = world.adopt(&free, &["--retire"], &Typed::new("not-any-key-of-this-repository"));
+        assert_eq!((code, records[0]["outcome"].as_str()), (3, Some("wrong-password")), "{records:?}");
+        assert_eq!(world.files(), files);
+
+        // Without --retire preserve's key is added, and every key that was there stays: restic opens with all three.
+        let (code, records, _) = world.adopt(&free, &[], &Typed::new(OLD));
+        assert_eq!(code, 0, "{records:?}");
+        let added = records[0]["keys"]["added"].as_str().expect("a key was added").to_owned();
+        assert_eq!(records[0]["keys"]["old"], old_key.as_str());
+        assert_eq!(records[0]["keys"]["deleted"], Value::Null);
+        assert_eq!(world.keys(), keys.iter().cloned().chain([added.clone()]).collect());
+        let own = fs::read_to_string(&world.own_file).unwrap();
+        for password in [OLD, THIRD, own.trim_end()] {
+            world.restic_ok(password, &["snapshots"]);
+        }
+        // The repository is the one restic wrote, and it holds only what restic wrote and the key.
+        assert_eq!(records[0]["snapshots"], 1);
+        assert_eq!(records[0]["newest"]["id"], world.snapshot.as_str());
+        assert!(records[0]["newest"]["program_version"].as_str().unwrap().starts_with("restic"), "{records:?}");
+        // restic's snapshot is of the home at the path preserve backs up: its parent is found
+        assert_eq!(records[0]["parent"]["snapshot"], world.snapshot.as_str(), "{records:?}");
+
+        // With --retire only the old key goes: not the third, not preserve's.
+        let (code, records, _) = world.adopt(&free, &["--retire"], &Typed::new(OLD));
+        assert_eq!(code, 0, "{records:?}");
+        assert_eq!(records[0]["keys"]["added"], Value::Null, "a second run adds nothing");
+        assert_eq!(records[0]["keys"]["deleted"], old_key.as_str());
+        let left: BTreeSet<String> = [third_key, added].into_iter().collect();
+        assert_eq!(world.keys_with(THIRD), left);
+        // the person's file is the one that was made, byte for byte
+        assert_eq!(fs::read(&world.own_file).unwrap(), own_before);
+    }
+
+    impl World {
+        /// As [`World::keys`], opened with `password` (the old one may be gone).
+        fn keys_with(&self, password: &str) -> BTreeSet<String> {
+            let listed: Value =
+                serde_json::from_slice(&self.restic_ok(password, &["key", "list", "--json"]).stdout).unwrap();
+            listed.as_array().unwrap().iter().map(|k| k["id"].as_str().unwrap().to_owned()).collect()
+        }
+    }
+
+    #[test]
+    fn the_old_password_reaches_no_argument_log_or_record() {
+        let Some(mut world) = World::start() else { return };
+        world.written_by_the_old_program();
+        let free = Reading::Free;
+        let wrong = "wrong-password-typed-by-mistake-9Hj-sentinel";
+        let mut shown = String::new();
+
+        // Every way the verb ends: a refused password, a takeover that keeps the old key, one that deletes it, and the
+        // arguments that would carry a password. What it said, in either format, is read for both words.
+        let (_, _, err) = world.adopt(&free, &[], &Typed::new(wrong));
+        shown.push_str(&err);
+        for flags in [&[][..], &["--retire"]] {
+            let (code, records, err) = world.adopt(&free, flags, &Typed::new(OLD));
+            assert_eq!(code, 0, "{records:?}");
+            shown.push_str(&format!("{records:?}{err}"));
+        }
+        let config = world.mac.config.to_str().unwrap();
+        let mut text = Vec::new();
+        assert_eq!(
+            verb::run_on(
+                &["site", "--config", config],
+                &world.mac.targets,
+                &free,
+                &Typed::new(OLD),
+                &mut text,
+                &mut Vec::new()
+            ),
+            3,
+            "the old key is gone, so a text run ends wrong-password"
+        );
+        shown.push_str(&String::from_utf8(text).unwrap());
+        for args in
+            [vec!["site", "--old-password", OLD], vec!["site", &format!("--old-password={OLD}")], vec!["site", OLD]]
+        {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = verb::run_on(&args, &world.mac.targets, &free, &Typed::new(OLD), &mut out, &mut err);
+            assert_eq!(code, 4, "{args:?}");
+            shown.push_str(&format!("{}{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err)));
+        }
+        for word in [OLD, wrong] {
+            assert!(!shown.contains(word), "{word} was shown");
+        }
+
+        // Nor is it in any file this run made: preserve's state, the ledger, the repository, the account.
+        let mut stack = vec![world.mac.root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    stack.push(entry.path());
+                } else if kind.is_file() {
+                    let bytes = fs::read(entry.path()).unwrap();
+                    for word in [OLD, wrong] {
+                        assert!(
+                            !bytes.windows(word.len()).any(|w| w == word.as_bytes()),
+                            "{word} is in {}",
+                            entry.path().display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn after_retire_the_old_password_opens_nothing_and_preserves_does() {
+        let Some(mut world) = World::start() else { return };
+        world.written_by_the_old_program();
+        let (code, records, _) = world.adopt(&Reading::Free, &["--retire"], &Typed::new(OLD));
+        assert_eq!(code, 0, "{records:?}");
+        assert!(records[0]["keys"]["deleted"].is_string(), "{records:?}");
+
+        // restic with the old password is refused, and the refusal changes nothing
+        let files = world.files();
+        let refused = world.restic(OLD, &["snapshots"]);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("wrong password"), "{refused:?}");
+        assert_eq!(world.files(), files);
+        // preserve's own opens it: for restic, and for preserve, which lists the snapshot restic wrote
+        let own = fs::read_to_string(&world.own_file).unwrap();
+        let listed: Value =
+            serde_json::from_slice(&world.restic_ok(own.trim_end(), &["snapshots", "--json"]).stdout).unwrap();
+        assert_eq!(listed[0]["id"], world.snapshot.as_str());
+        world.restic_ok(own.trim_end(), &["check"]);
+        let (code, records) = world.mac.verb(&["snapshots", "site"]);
+        assert_eq!(code, 0, "{records:?}");
+        assert_eq!(records[0]["snapshots"][0]["id"], world.snapshot.as_str());
+        // and the old password still opens nothing when it is typed again
+        let (code, records, _) = world.adopt(&Reading::Free, &["--retire"], &Typed::new(OLD));
+        assert_eq!((code, records[0]["outcome"].as_str()), (3, Some("wrong-password")), "{records:?}");
+        assert_eq!(world.files(), files);
+    }
+}

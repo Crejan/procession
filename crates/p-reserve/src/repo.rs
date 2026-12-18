@@ -110,24 +110,24 @@ fn parse(verb: Verb, args: &[&str]) -> Result<Options, String> {
     Ok(options)
 }
 
-fn unix(time: SystemTime) -> u64 {
+pub(crate) fn unix(time: SystemTime) -> u64 {
     time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn rfc3339(time: SystemTime) -> String {
+pub(crate) fn rfc3339(time: SystemTime) -> String {
     humantime::format_rfc3339_seconds(SystemTime::UNIX_EPOCH + Duration::from_secs(unix(time))).to_string()
 }
 
 /// The most characters of the escaped form shown per field (a path can be 4096 bytes, and an escaped byte is up to six
 /// characters). Proposed numbers: a name 1024, a path 8192, a host or a tag 512, an argument echoed 8192.
-const NAME_CHARS: usize = 1024;
-const PATH_CHARS: usize = 8192;
-const HOST_CHARS: usize = 512;
-const TAG_CHARS: usize = 512;
+pub(crate) const NAME_CHARS: usize = 1024;
+pub(crate) const PATH_CHARS: usize = 8192;
+pub(crate) const HOST_CHARS: usize = 512;
+pub(crate) const TAG_CHARS: usize = 512;
 
 /// What is shown of a string from outside: the escape form, cut at a bound, and whether anything was escaped or cut.
-struct Shown {
-    text: String,
+pub(crate) struct Shown {
+    pub(crate) text: String,
     flagged: bool,
     clipped: bool,
 }
@@ -138,7 +138,7 @@ impl From<p_reserve_core::text::Clipped> for Shown {
     }
 }
 
-fn show(text: &str, max: usize) -> Shown {
+pub(crate) fn show(text: &str, max: usize) -> Shown {
     p_reserve_core::text::escape_clipped(text, max).into()
 }
 
@@ -148,7 +148,7 @@ fn show_bytes(bytes: &[u8], max: usize) -> Shown {
 
 impl Shown {
     /// For text output: a cut is marked with an ellipsis.
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         if self.clipped { format!("{}…", self.text) } else { self.text.clone() }
     }
 }

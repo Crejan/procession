@@ -1,8 +1,11 @@
 //! `preserve`: the command line of p-reserve.
 //!
-//! The verbs are declared in [`VERBS`]; `health`, the verbs that read a repository, `run`, `reprovision`, `prune`,
+//! The verbs are declared in [`VERBS`]; `health`, the verbs that read a repository, `run`, `reprovision`, `prune`, `adopt`,
 //! `check`, `verify` and `serve` are implemented, the rest are not yet. What each will do is in `SPEC.md`.
 
+// takes a repository over by its engine
+#[cfg(feature = "engine-rustic")]
+mod adopt;
 mod choices;
 mod config;
 #[cfg(test)]
@@ -55,6 +58,11 @@ const VERBS: &[Verb] = &[
         name: "target-from-site",
         summary: "on a Mac: take the site's backup target; its repository password is made and shown once",
         implemented: cfg!(target_os = "macos"),
+    },
+    Verb {
+        name: "adopt",
+        summary: "on a Mac: take over an existing repository by adding preserve's own key; --retire deletes the old key",
+        implemented: repo::HAS_ENGINE && cfg!(target_os = "macos"),
     },
 ];
 
@@ -137,6 +145,10 @@ fn main() -> ExitCode {
             &mut std::io::stdout().lock(),
             &mut std::io::stderr().lock(),
         )),
+        #[cfg(feature = "engine-rustic")]
+        ["adopt", rest @ ..] => {
+            ExitCode::from(adopt::run(rest, &mut std::io::stdout().lock(), &mut std::io::stderr().lock()))
+        }
         [verb, ..] if VERBS.iter().any(|known| known.name == *verb) => {
             eprintln!("preserve {verb}: not implemented yet");
             ExitCode::from(health::EXIT_USAGE)

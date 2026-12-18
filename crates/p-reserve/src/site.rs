@@ -511,7 +511,7 @@ impl Site {
     }
 
     /// Ask pledge now, and pin the answer's host key.
-    fn link(&self) -> Result<Link, Failure> {
+    pub(crate) fn link(&self) -> Result<Link, Failure> {
         let answer = self.answer().map_err(Without::failure)?;
         // Nothing is made on a machine that was not set up.
         if fs::symlink_metadata(self.password_file()).is_err() {
