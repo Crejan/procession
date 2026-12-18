@@ -17,7 +17,7 @@
 //! asks nobody's yes.
 
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use p_reserve_core::health::TargetHealth;
 use p_reserve_core::maintenance::{Maintenance, MaintenanceCause, MaintenanceResult, due};
@@ -28,7 +28,7 @@ use p_reserve_core::{Ledger, Outcome, Pair};
 use super::browse::Refusal;
 use super::{Daemon, Finish, Plan, Report, log, unix};
 use crate::config::Keeping;
-use crate::maintain::{Judged, Tested, failed, judged_check, judged_tests, pairs_of, seed, verify_pair};
+use crate::maintain::{Judged, Tested, failed, judged_check, judged_tests, pairs_of, rotated, seed, verify_pair};
 use crate::repo::Failure;
 use crate::serve::proto::{Code, Topic};
 
@@ -265,9 +265,11 @@ impl Daemon {
             Maintenance::Verify => {
                 let mut left = Vec::new();
                 let seed = seed();
-                let tests: Vec<Tested> = pairs_of(&self.config, target)
+                let zfs = p_reserve_core::zfs::System::default();
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let tests: Vec<Tested> = rotated(&self.config, pairs_of(&self.config, target), now)
                     .iter()
-                    .map(|pair| verify_pair(&self.config, pair, seed, &open, &mut left))
+                    .map(|pair| verify_pair(&self.config, pair, seed, &zfs, &open, &mut left))
                     .collect();
                 if !left.is_empty() {
                     log(&format!("verify {target}: a copy of a dump could not be removed from its scratch directory"));

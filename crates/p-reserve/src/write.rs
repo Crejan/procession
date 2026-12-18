@@ -14,9 +14,11 @@
 //! worse happened; `reprovision` ends with exit 75.
 
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use p_reserve_core::books::Books;
 use p_reserve_core::dump::{self, Dump};
@@ -27,16 +29,19 @@ use p_reserve_core::marker::{Job, JobKind};
 use p_reserve_core::snapshot::fda::{self, Access};
 use p_reserve_core::snapshot::machine::Machine;
 use p_reserve_core::snapshot::source;
+use p_reserve_core::zfs::{self, Mounted};
 use p_reserve_core::{Cause, Outcome, Pair, Run};
 use serde::Serialize;
 
-use crate::config::{Config, DumpConfig, TargetConfig, default_config, read_secret};
+use crate::config::{Config, DumpConfig, TargetConfig, ZfsConfig, default_config, read_secret};
 use crate::health::{EXIT_FAILED, EXIT_USAGE};
 use crate::instances::{DumpRecord, Provisioned};
 use crate::repo::{EXIT_LOCKED, ErrorBody, Failure, HAS_ENGINE, lock, lock_wait, plain};
 use crate::site::{Located, Targets};
 
 const SCHEMA_VERSION: u32 = 1;
+/// How long a run keeps its hands off a group lock between two datasets.
+const GROUP_YIELD: Duration = Duration::from_secs(2);
 /// The exit code of a run whose worst pair stored a snapshot with files it could not read.
 pub const EXIT_INCOMPLETE: u8 = 1;
 
@@ -254,6 +259,237 @@ fn back_up_dump(
     Ok(Backed { summary, from_snapshot: false, note })
 }
 
+/// The datasets directly below the dataset sources of this run that no dataset source of the file names, and whether
+/// every listing answered. Each is said on stderr. A listing that did not answer is a failure of the run, not nothing.
+fn undeclared_children(
+    config: &Config,
+    done: &[Done],
+    zfs: &dyn zfs::Zfs,
+    err: &mut impl Write,
+) -> (Vec<String>, bool) {
+    let declared: Vec<&str> = config.source.iter().filter_map(|s| s.zfs.as_ref()).map(|z| z.dataset.as_str()).collect();
+    let mut listed = true;
+    let mut found = Vec::new();
+    for dataset in done.iter().filter_map(|d| config.source(&d.pair.source)).filter_map(|s| s.zfs.as_ref()) {
+        match zfs.children(&dataset.dataset) {
+            Ok(children) => {
+                for child in children.into_iter().filter(|child| !declared.contains(&child.as_str())) {
+                    let shown = p_reserve_core::text::for_log(&child);
+                    let _ = writeln!(
+                        err,
+                        "preserve run: {shown}: a dataset below {} that no source of the file names",
+                        dataset.dataset
+                    );
+                    found.push(child);
+                }
+            }
+            Err(why) => {
+                listed = false;
+                let _ =
+                    writeln!(err, "preserve run: the datasets below {} could not be listed: {why}", dataset.dataset);
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    (found, listed)
+}
+
+/// Back up one dataset from its newest snapshot, mounted read-only at its own path and recorded under it, tagged with
+/// the dataset and with `snap:<name>`. The group lock, where there is one, is held from the choice of the snapshot to
+/// its unmount, so that whatever else works on the same snapshots (`zfs_send`) waits for this dataset only. A command
+/// of ZFS that does not answer, a dataset with no snapshot, a mount that did not take and a store past its `deadline`
+/// fail the pair, and the snapshot is unmounted all the same.
+///
+/// With a `deadline` the store runs in a child process of its own (`preserve __store`, [`store_child`]) in a process
+/// group, which is killed at the deadline: the engine runs in this process and cannot be stopped from outside, and the
+/// ssh of an SFTP target is a grandchild that must go with it. `child` is the program that is started for it.
+pub(crate) fn back_up_dataset(
+    config: &Config,
+    pair: &Pair,
+    machine: &Machine,
+    wait: Duration,
+    child: &Path,
+) -> Result<Backed, Stopped> {
+    let failed = |detail: String| Stopped::from(Failure { outcome: Outcome::Failed, detail, cause: None });
+    let (source, dataset) = config
+        .source(&pair.source)
+        .and_then(|source| source.zfs.as_ref().map(|dataset| (source, dataset)))
+        .ok_or_else(|| plain(format!("no dataset source called {:?} in the configuration", pair.source)))?;
+    let target = config
+        .target(&pair.target)
+        .ok_or_else(|| plain(format!("no target called {:?} in the configuration", pair.target)))?;
+    // Located first: where pledge gives no target, that is why the pair fails.
+    let at = config.locate(target)?;
+    let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
+    let mut group = Locks::default();
+    if let Some(file) = &dataset.group_lock {
+        let holder = format!("preserve run pid {}", std::process::id());
+        group.take(file, wait, &holder).map_err(|e| Stopped::from(Failure::from(e)))?;
+    }
+    let snapshot = match machine.zfs.newest_snapshot(&dataset.dataset) {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return Err(failed(format!("{} has no snapshot", dataset.dataset))),
+        Err(why) => return Err(failed(why)),
+    };
+    let mounted = Mounted::new(&*machine.zfs, &snapshot, &dataset.read_path()).map_err(failed)?;
+    let stored = match (dataset.deadline, &config.loaded_from) {
+        (Some(seconds), Some(file)) => {
+            store_in_child(child, file, &source.name, &target.name, &snapshot, Duration::from_secs(seconds))
+        }
+        _ => crate::repo::engine(&at, &password).and_then(|engine| {
+            let tags = zfs::tags(&dataset.dataset, &snapshot);
+            engine.backup_as(mounted.path(), &dataset.read_path(), &tags, &[]).map_err(Failure::from)
+        }),
+    };
+    let note = mounted.leave().err().map(|why| format!("{why}; the snapshot is unmounted by the next run"));
+    drop(group);
+    Ok(Backed { summary: stored?, from_snapshot: true, note })
+}
+
+/// The internal verb `preserve __store <config> <source> <target>`, started by a run under a deadline and by nothing
+/// else: it stores what is mounted at the dataset's path and says what it stored as one JSON line on its standard
+/// output. It is no part of the contract. It refuses to run at a terminal and without the snapshot's name on its
+/// standard input, which a person typing it has no reason to give.
+pub(crate) fn store_child(args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
+    // SAFETY: `isatty` takes a descriptor number and reads nothing through a pointer.
+    if unsafe { libc::isatty(0) } == 1 {
+        let _ = writeln!(err, "preserve __store: this is not a verb to type; a run starts it");
+        return EXIT_USAGE;
+    }
+    let [config, source, target] = args else {
+        let _ = writeln!(err, "preserve __store: wrong number of arguments");
+        return EXIT_USAGE;
+    };
+    let mut snapshot = String::new();
+    let _ = std::io::stdin().lock().take(4096).read_to_string(&mut snapshot);
+    let snapshot = snapshot.trim();
+    let stored = (|| -> Result<BackupSummary, Failure> {
+        if !HAS_ENGINE {
+            return Err(plain("this build has no repository engine (built without the engine-rustic feature)"));
+        }
+        let config = Config::load_or_empty(Path::new(config), &Targets::of_this_system())
+            .map_err(|e| plain(e.to_string()))?
+            .ok_or_else(|| plain("the configuration does not exist"))?;
+        let dataset = config
+            .source(source)
+            .and_then(|s| s.zfs.as_ref())
+            .ok_or_else(|| plain(format!("no dataset source called {:?}", p_reserve_core::text::shown(source))))?;
+        if snapshot.split_once('@').is_none_or(|(of, name)| of != dataset.dataset || name.is_empty()) {
+            return Err(plain("the snapshot named on standard input is not one of the dataset"));
+        }
+        let (_, at, password) = crate::maintain::target_of(&config, target)?;
+        let engine = crate::repo::engine(&at, &password)?;
+        let tags = zfs::tags(&dataset.dataset, snapshot);
+        Ok(engine.backup_as(&dataset.read_path(), &dataset.read_path(), &tags, &[])?)
+    })();
+    let io = |e: std::io::Error| {
+        let _ = writeln!(std::io::stderr(), "preserve __store: cannot write the result: {e}");
+    };
+    match stored {
+        Ok(summary) => {
+            if let Err(e) =
+                serde_json::to_writer(&mut *out, &summary).map_err(std::io::Error::from).and_then(|()| writeln!(out))
+            {
+                io(e);
+                return EXIT_FAILED;
+            }
+            0
+        }
+        Err(failure) => {
+            #[derive(Serialize)]
+            struct Refused<'a> {
+                outcome: &'static str,
+                detail: &'a str,
+            }
+            let body = Refused { outcome: failure.outcome.name(), detail: &failure.detail };
+            if let Err(e) =
+                serde_json::to_writer(&mut *out, &body).map_err(std::io::Error::from).and_then(|()| writeln!(out))
+            {
+                io(e);
+            }
+            EXIT_FAILED
+        }
+    }
+}
+
+/// What the child of [`back_up_dataset`] said of a store.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Told {
+    Stored(BackupSummary),
+    Refused { outcome: Outcome, detail: String },
+}
+
+/// The program the child is started as: this one.
+pub(crate) fn store_program() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/proc/self/exe"))
+}
+
+/// Run the store in a child of its own process group until `deadline`, then kill the group. A child that ends in time
+/// says what it stored on its standard output.
+fn store_in_child(
+    child: &Path,
+    config: &Path,
+    source: &str,
+    target: &str,
+    snapshot: &str,
+    deadline: Duration,
+) -> Result<BackupSummary, Failure> {
+    use p_ermit::spawn::StdioOnly as _;
+    let failed = |detail: String| Failure { outcome: Outcome::Failed, detail, cause: None };
+    let mut started = Command::new(child)
+        .args(["__store"])
+        .arg(config)
+        .args([source, target])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .stdio_only()
+        .spawn()
+        .map_err(|e| failed(format!("cannot start the store: {e}")))?;
+    let group = started.id() as libc::pid_t;
+    if let Some(mut stdin) = started.stdin.take() {
+        // The child reads one line; a child that has gone is found by its wait.
+        let _ = writeln!(stdin, "{snapshot}");
+    }
+    let said = started.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.take(1 << 20).read_to_string(&mut text);
+            text
+        })
+    });
+    let until = Instant::now() + deadline;
+    let status = loop {
+        match started.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                // SAFETY: `killpg` takes the number of the group this call started and no pointer.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+                let _ = started.kill();
+                let _ = started.wait();
+                break None;
+            }
+        }
+    };
+    // The group is gone with the child that was its leader, whatever the way it ended in: what it started goes too.
+    // SAFETY: as above.
+    unsafe { libc::killpg(group, libc::SIGKILL) };
+    let text = said.and_then(|reader| reader.join().ok()).unwrap_or_default();
+    let Some(status) = status else {
+        return Err(failed(format!("deadline: the store was stopped after {} s", deadline.as_secs())));
+    };
+    match serde_json::from_str::<Told>(text.lines().last().unwrap_or_default()) {
+        Ok(Told::Stored(summary)) if status.success() => Ok(summary),
+        Ok(Told::Refused { outcome, detail }) => {
+            Err(Failure { outcome, detail: p_reserve_core::text::for_log(&detail), cause: None })
+        }
+        _ => Err(failed(format!("the store ended without saying what it stored ({status})"))),
+    }
+}
+
 /// Back up one source into one target. The repository is opened for this pair alone: an engine's index does not hold
 /// what its own backup stored, so a second pair through it would store its blobs again. On a Mac a source on the
 /// Data volume is read from a snapshot the root helper mounts and recorded under its own path, and the hold is
@@ -261,6 +497,16 @@ fn back_up_dump(
 /// did not choose: it does not start (a ledger entry `failed`, cause `no-file-access`). A check that cannot tell
 /// does not stop it; the caller says so. `run` and the daemon's jobs both come through here.
 pub(crate) fn back_up(config: &Config, pair: &Pair, machine: &Machine) -> Result<Backed, Stopped> {
+    back_up_waiting(config, pair, machine, Duration::ZERO)
+}
+
+/// [`back_up`], waiting up to `wait` for the group lock of a dataset.
+pub(crate) fn back_up_waiting(
+    config: &Config,
+    pair: &Pair,
+    machine: &Machine,
+    wait: Duration,
+) -> Result<Backed, Stopped> {
     if machine.access == Some(Access::Missing) {
         let detail = "the backup did not start".to_owned();
         return Err(Stopped { run: Run::failed_because(Cause::NoFileAccess), detail });
@@ -276,6 +522,9 @@ pub(crate) fn back_up(config: &Config, pair: &Pair, machine: &Machine) -> Result
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
     if let Some(dump) = &source.dump {
         return back_up_dump(config, &source.name, dump, target, &password);
+    }
+    if source.zfs.is_some() {
+        return back_up_dataset(config, pair, machine, wait, &store_program());
     }
     // What a Mac leaves out, read now and refused before anything is opened or stored: a person's file that cannot be
     // used is no reason to take the default list in its place.
@@ -386,11 +635,37 @@ fn backups(
     if machine.access == Some(Access::Unknown) {
         let _ = writeln!(err, "preserve run: Full Disk Access could not be checked; the run goes on");
     }
+    // A run that was killed leaves its snapshot mounted: they are released before the first pair, as the kit did.
+    let own: Vec<PathBuf> =
+        session.config.source.iter().filter_map(|s| s.zfs.as_ref()).map(ZfsConfig::read_path).collect();
+    for note in zfs::release_stale(&*machine.zfs, &own) {
+        let _ = writeln!(err, "preserve run: {note}");
+    }
+    let mut group_busy: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut yielded = false;
     for pair in pairs {
+        let group_lock =
+            session.config.source(&pair.source).and_then(|s| s.zfs.as_ref()).and_then(|z| z.group_lock.clone());
+        if yielded && group_lock.is_some() {
+            // The group lock was just given up: its other taker is woken and takes it.
+            std::thread::sleep(GROUP_YIELD);
+        }
+        // After one dataset did not get the group lock within the wait, the others of its file try once.
+        let wait = if group_lock.as_ref().is_some_and(|file| group_busy.contains_key(file)) {
+            Duration::ZERO
+        } else {
+            options.lock_wait
+        };
         let stored = match unlocked.get(pair.target.as_str()) {
             Some(failure) => Err(Stopped { run: Run::ended(failure.outcome), detail: failure.detail.clone() }),
-            None => back_up(&session.config, &pair, machine),
+            None => back_up_waiting(&session.config, &pair, machine, wait),
         };
+        yielded = group_lock.is_some();
+        if let (Err(stopped), Some(file)) = (&stored, &group_lock)
+            && stopped.run.outcome == Outcome::Locked
+        {
+            group_busy.entry(file.clone()).or_insert_with(|| stopped.detail.clone());
+        }
         let (run, snapshot, read, detail) = match stored {
             Ok(backed) => (
                 backed.summary.run(),
@@ -408,7 +683,13 @@ fn backups(
         done.push(Done { pair, run, snapshot, read, detail });
     }
     marker.end().map_err(|e| plain(e.to_string()))?;
-    let worst = Outcome::worst(done.iter().map(|d| d.run.outcome)).unwrap_or(Outcome::Ok);
+    // After every declared source is backed up: a dataset below one that no source names has no pair, so no alert
+    // would ever name the gap.
+    let (undeclared, listed) = undeclared_children(&session.config, &done, &*machine.zfs, err);
+    let mut worst = Outcome::worst(done.iter().map(|d| d.run.outcome)).unwrap_or(Outcome::Ok);
+    if (!undeclared.is_empty() || !listed) && worst.severity() < Outcome::Failed.severity() {
+        worst = Outcome::Failed;
+    }
     let code = match worst {
         Outcome::Ok | Outcome::Deferred => 0,
         Outcome::Incomplete => EXIT_INCOMPLETE,
@@ -422,6 +703,9 @@ fn backups(
         struct Body<'a> {
             outcome: &'static str,
             pairs: Vec<PairRecord<'a>>,
+            /// Datasets below a dataset source that no source of the file names.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            undeclared: Vec<String>,
         }
         let pairs = done
             .iter()
@@ -436,7 +720,7 @@ fn backups(
                 cause: d.run.cause.map(Cause::name),
             })
             .collect();
-        emit(out, "run", Body { outcome: worst.name(), pairs }).map_err(io)?;
+        emit(out, "run", Body { outcome: worst.name(), pairs, undeclared }).map_err(io)?;
         for d in done.iter().filter(|d| d.run.outcome == Outcome::Locked) {
             let detail = d.detail.as_deref().unwrap_or_default();
             let _ = writeln!(err, "preserve run: {} -> {}: {detail}", d.pair.source, d.pair.target);
@@ -657,6 +941,7 @@ mod snapshot_tests {
                 helper: Box::new(Model { mounts: mounts.clone(), refuse, trees, calls: Rc::clone(&self.calls) }),
                 volume: self.volume.clone(),
                 mounts,
+                zfs: Box::new(zfs::System::default()),
             }
         }
 
@@ -731,5 +1016,439 @@ mod snapshot_tests {
         let (_, j) = w.run(&machine);
         assert_eq!(j["pairs"][0]["outcome"], "failed", "{j}");
         assert_eq!(w.calls(), ["take", "release 1"]);
+    }
+}
+
+/// `run`, `verify` and the deadline on a model of ZFS: snapshots are directories, a mount copies one to the mount
+/// point, an unmount removes it, and the repository is a real one on the local disk. What only a host with ZFS shows
+/// (the real commands, a real mount, the device id of a fresh mount) is in the SPEC's "Risks, and what is known".
+#[cfg(all(test, feature = "engine-tests", not(target_os = "macos")))]
+mod zfs_tests {
+    use std::cell::RefCell;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use p_reserve_core::engine::Engine;
+    use p_reserve_core::rustic::{Location, Reprovisioned, RusticEngine, reprovision};
+    use p_reserve_core::zfs::Zfs;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::maintain::{Tested, rotated, verify_pair};
+
+    const PASSWORD: &str = "pw-for-the-zfs-test";
+
+    fn write_mode(path: &Path, text: &str, mode: u32) {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// Datasets with their snapshots (directories below `pool`, oldest first), and the table of what is mounted.
+    struct Model {
+        pool: PathBuf,
+        live: PathBuf,
+        snapshots: Vec<(String, Vec<String>)>,
+        mounted: RefCell<Vec<PathBuf>>,
+        calls: Rc<RefCell<Vec<String>>>,
+        /// A mount point that cannot be unmounted: it is in use.
+        busy: Option<PathBuf>,
+        /// Datasets below the others, as `zfs list -r -d 1` shows them.
+        children: Vec<String>,
+        listing_fails: bool,
+    }
+
+    impl Zfs for Model {
+        fn newest_snapshot(&self, dataset: &str) -> Result<Option<String>, String> {
+            let snapshots = self.snapshots.iter().find(|(name, _)| name == dataset).map(|(_, all)| all);
+            Ok(snapshots.and_then(|all| all.last()).map(|name| format!("{dataset}@{name}")))
+        }
+
+        fn children(&self, dataset: &str) -> Result<Vec<String>, String> {
+            if self.listing_fails {
+                return Err("zfs list failed: no answer".to_owned());
+            }
+            Ok(self
+                .children
+                .iter()
+                .filter(|name| name.rsplit_once('/').is_some_and(|(of, _)| of == dataset))
+                .cloned()
+                .collect())
+        }
+
+        fn mountpoint(&self, dataset: &str) -> Result<Option<PathBuf>, String> {
+            Ok(Some(self.live.join(dataset)))
+        }
+
+        fn mount(&self, snapshot: &str, at: &Path) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("mount {snapshot}"));
+            let (dataset, name) = snapshot.split_once('@').unwrap();
+            copy_dir(&self.pool.join(dataset).join(name), at);
+            self.mounted.borrow_mut().push(at.to_owned());
+            Ok(())
+        }
+
+        fn unmount(&self, at: &Path) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("unmount {}", at.file_name().unwrap().to_string_lossy()));
+            if self.busy.as_deref() == Some(at) {
+                return Err(format!("umount of {} failed: busy", at.display()));
+            }
+            self.mounted.borrow_mut().retain(|point| point != at);
+            let _ = fs::remove_dir_all(at);
+            Ok(())
+        }
+
+        fn mounts_below(&self, root: &Path) -> Result<Vec<PathBuf>, String> {
+            Ok(self.mounted.borrow().iter().filter(|point| point.starts_with(root)).cloned().collect())
+        }
+    }
+
+    struct World {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        config: PathBuf,
+        snap: PathBuf,
+        calls: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl World {
+        /// `datasets`: each has a snapshot `old` (a file `data.txt` that says so) and a snapshot `new` (a file that
+        /// says `new`, and a second, larger one), a live mount point with the snapshot's directory under `.zfs`, and a
+        /// source and a pair of its own to the target `good`. `extra` is added to every `[source.zfs]` table, and
+        /// `more` to the file.
+        fn new(datasets: &[&str], extra: &str, more: &str) -> World {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let snap = root.join("snap");
+            let mut text = format!("ledger = \"{}\"\n{more}\n", root.join("state/ledger.prom").display());
+            for dataset in datasets {
+                let name = dataset.replace('/', "-");
+                for (snapshot, content) in [("old", "old\n"), ("new", "new\n")] {
+                    for base in [
+                        root.join("pool").join(dataset).join(snapshot),
+                        root.join("live").join(dataset).join(".zfs/snapshot").join(snapshot),
+                    ] {
+                        fs::create_dir_all(base.join("d")).unwrap();
+                        fs::write(base.join("data.txt"), content).unwrap();
+                        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+                        let big: Vec<u8> = (0..200_000)
+                            .map(|_| {
+                                x ^= x << 13;
+                                x ^= x >> 7;
+                                x ^= x << 17;
+                                (x >> 24) as u8
+                            })
+                            .collect();
+                        fs::write(base.join("d/big.bin"), big).unwrap();
+                    }
+                }
+                text.push_str(&format!(
+                    "[[source]]\nname = \"{name}\"\n[source.zfs]\ndataset = \"{dataset}\"\nmount_root = \"{}\"\n{extra}\n\
+                     [[pair]]\nsource = \"{name}\"\ntarget = \"good\"\n\n",
+                    snap.display()
+                ));
+            }
+            write_mode(&root.join("good.pw"), &format!("{PASSWORD}\n"), 0o600);
+            text.push_str(&format!(
+                "[[target]]\nname = \"good\"\nrepository = \"{}\"\npassword_file = \"{}\"\n",
+                root.join("repo").display(),
+                root.join("good.pw").display()
+            ));
+            let config = root.join("p-reserve.toml");
+            write_mode(&config, &text, 0o644);
+            p_reserve_core::testing::without_a_cache();
+            let location = Location::local(root.join("repo").to_str().unwrap());
+            assert_eq!(reprovision(&location, PASSWORD).unwrap(), Reprovisioned::Initialised);
+            World { _dir: dir, root, config, snap, calls: Rc::default() }
+        }
+
+        fn zfs(&self, datasets: &[&str], busy: Option<PathBuf>) -> Model {
+            Model {
+                pool: self.root.join("pool"),
+                live: self.root.join("live"),
+                snapshots: datasets
+                    .iter()
+                    .map(|d| ((*d).to_owned(), vec!["old".to_owned(), "new".to_owned()]))
+                    .collect(),
+                mounted: RefCell::default(),
+                calls: Rc::clone(&self.calls),
+                busy,
+                children: Vec::new(),
+                listing_fails: false,
+            }
+        }
+
+        fn machine(&self, zfs: Model) -> Machine {
+            let mounts = self.root.join("run");
+            Machine {
+                access: None,
+                helper: Box::new(p_reserve_core::snapshot::source::Lazy::new(|| {
+                    Err(p_reserve_core::snapshot::source::HelperError::Unreachable("no helper".to_owned()))
+                })),
+                volume: self.root.join("vol"),
+                mounts,
+                zfs: Box::new(zfs),
+            }
+        }
+
+        fn options(&self, lock_wait: Duration) -> Options {
+            Options { config: self.config.clone(), ledger: None, json: true, lock_wait, target: None }
+        }
+
+        fn run(&self, machine: &Machine, lock_wait: Duration) -> (u8, serde_json::Value, String) {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = match backups(&self.options(lock_wait), &Targets::Configured, machine, &mut out, &mut err) {
+                Ok(code) => code,
+                Err(failure) => panic!("{}: {}", failure.outcome.name(), failure.detail),
+            };
+            let json =
+                serde_json::from_slice(&out).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out)));
+            (code, json, String::from_utf8_lossy(&err).into_owned())
+        }
+
+        fn engine(&self) -> RusticEngine {
+            RusticEngine::open(&Location::local(self.root.join("repo").to_str().unwrap()), PASSWORD).unwrap()
+        }
+
+        fn config(&self) -> Config {
+            Config::load_or_empty(&self.config, &Targets::Configured).unwrap().unwrap()
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    #[test]
+    fn a_dataset_is_stored_from_its_newest_snapshot_under_the_kits_path_and_tags_and_its_mount_is_released() {
+        let w = World::new(&["dpool/home"], "", "");
+        let (code, j, _) = w.run(&w.machine(w.zfs(&["dpool/home"], None)), Duration::ZERO);
+        assert_eq!(
+            (code, j["outcome"].as_str(), j["pairs"][0]["read"].as_str()),
+            (0, Some("ok"), Some("snapshot")),
+            "{j}"
+        );
+        assert_eq!(w.calls(), ["mount dpool/home@new", "unmount home"]);
+        let stored = w.engine().snapshots().unwrap();
+        let recorded = w.snap.join("dpool/home");
+        assert_eq!(stored[0].paths, [recorded.to_str().unwrap()], "the path the kit recorded, never another");
+        assert_eq!(stored[0].tags, ["dpool/home", "snap:new"]);
+        let into = w.root.join("restored");
+        w.engine().restore("latest", recorded.to_str().unwrap(), &into).unwrap();
+        assert_eq!(
+            fs::read_to_string(into.join("data.txt")).unwrap(),
+            "new\n",
+            "the newest snapshot, not an older one"
+        );
+        assert!(!recorded.exists(), "the mount point is gone with the mount");
+    }
+
+    #[test]
+    fn a_snapshot_left_mounted_by_a_killed_run_is_released_first_and_one_that_stays_busy_fails_its_pair() {
+        let w = World::new(&["dpool/home"], "", "");
+        let model = w.zfs(&["dpool/home"], None);
+        let at = w.snap.join("dpool/home");
+        fs::create_dir_all(&at).unwrap();
+        model.mounted.borrow_mut().push(at.clone());
+        let (code, j, _) = w.run(&w.machine(model), Duration::ZERO);
+        assert_eq!((code, j["outcome"].as_str()), (0, Some("ok")), "{j}");
+        assert_eq!(w.calls(), ["unmount home", "mount dpool/home@new", "unmount home"]);
+
+        let w = World::new(&["dpool/home"], "", "");
+        let model = w.zfs(&["dpool/home"], Some(w.snap.join("dpool/home")));
+        fs::create_dir_all(at_of(&w)).unwrap();
+        model.mounted.borrow_mut().push(at_of(&w));
+        let (code, j, err) = w.run(&w.machine(model), Duration::ZERO);
+        assert_eq!((code, j["pairs"][0]["outcome"].as_str()), (3, Some("failed")), "{j}");
+        assert!(err.contains("busy"), "{err}");
+        assert!(w.engine().snapshots().unwrap().is_empty(), "nothing was stored over a mount that hides another");
+    }
+
+    fn at_of(w: &World) -> PathBuf {
+        w.snap.join("dpool/home")
+    }
+
+    #[test]
+    fn a_group_lock_that_is_held_ends_the_run_with_75_names_the_holder_and_the_later_datasets_wait_no_longer() {
+        let lock = |w: &World| w.root.join("group.lock");
+        let w = World::new(&["dpool/a", "dpool/b"], "group_lock = \"@LOCK@\"", "");
+        let text = fs::read_to_string(&w.config).unwrap().replace("@LOCK@", lock(&w).to_str().unwrap());
+        write_mode(&w.config, &text, 0o644);
+        let mut holder = Locks::default();
+        holder.take(&lock(&w), Duration::ZERO, "zfs_send pid 4242").unwrap();
+        let began = Instant::now();
+        let (code, j, err) = w.run(&w.machine(w.zfs(&["dpool/a", "dpool/b"], None)), Duration::from_secs(3));
+        assert_eq!((code, j["outcome"].as_str()), (75, Some("locked")), "{j}");
+        for pair in j["pairs"].as_array().unwrap() {
+            assert_eq!(pair["outcome"], "locked", "{j}");
+        }
+        assert!(err.contains("zfs_send pid 4242"), "the holder is named: {err}");
+        assert!(began.elapsed() < Duration::from_secs(7), "the second dataset did not wait the whole wait again");
+        assert!(w.calls().is_empty(), "nothing was mounted without the lock");
+        drop(holder);
+        let (code, j, _) = w.run(&w.machine(w.zfs(&["dpool/a", "dpool/b"], None)), Duration::ZERO);
+        assert_eq!((code, j["outcome"].as_str()), (0, Some("ok")), "the lock is free again: {j}");
+    }
+
+    #[test]
+    fn a_store_past_its_deadline_fails_its_pair_ends_every_process_of_its_group_and_releases_the_mount() {
+        let w = World::new(&["dpool/home"], "deadline = 1", "");
+        let pids = w.root.join("pids");
+        let stub = w.root.join("hangs.sh");
+        write_mode(&stub, &format!("#!/bin/sh\nsleep 600 &\necho $! > {}\nexec sleep 600\n", pids.display()), 0o755);
+        let pair = Pair::new("dpool-home", "good");
+        let stopped = match back_up_dataset(
+            &w.config(),
+            &pair,
+            &w.machine(w.zfs(&["dpool/home"], None)),
+            Duration::ZERO,
+            &stub,
+        ) {
+            Err(stopped) => stopped,
+            Ok(_) => panic!("a store that never ends was stored"),
+        };
+        assert_eq!(
+            (stopped.run.outcome, stopped.detail.contains("deadline")),
+            (Outcome::Failed, true),
+            "{}",
+            stopped.detail
+        );
+        assert_eq!(w.calls(), ["mount dpool/home@new", "unmount home"]);
+        let grandchild: u32 = fs::read_to_string(&pids).unwrap().trim().parse().unwrap();
+        let alive = fs::read_to_string(format!("/proc/{grandchild}/stat")).is_ok_and(|stat| !stat.contains(") Z "));
+        assert!(!alive, "the process the child started is gone with it");
+    }
+
+    #[test]
+    fn a_dataset_below_a_source_that_no_source_names_is_named_after_every_declared_source_is_backed_up_and_fails_the_run()
+     {
+        let w = World::new(&["dpool/home", "dpool/home/kept"], "", "");
+        let mut model = w.zfs(&["dpool/home", "dpool/home/kept"], None);
+        model.children = vec!["dpool/home/kept".to_owned(), "dpool/home/new".to_owned()];
+        let (code, j, err) = w.run(&w.machine(model), Duration::ZERO);
+        assert_eq!((code, j["outcome"].as_str()), (3, Some("failed")), "{j}");
+        assert_eq!(j["undeclared"], serde_json::json!(["dpool/home/new"]));
+        for pair in j["pairs"].as_array().unwrap() {
+            assert_eq!(pair["outcome"], "ok", "the declared sources were backed up first: {j}");
+        }
+        assert!(err.contains("dpool/home/new") && !err.contains("dpool/home/kept"), "{err}");
+
+        // a listing that does not answer is no "nothing": the run fails and says which
+        let mut model = w.zfs(&["dpool/home", "dpool/home/kept"], None);
+        model.listing_fails = true;
+        let (code, j, err) = w.run(&w.machine(model), Duration::ZERO);
+        assert_eq!((code, j["outcome"].as_str()), (3, Some("failed")), "{j}");
+        assert!(err.contains("could not be listed"), "{err}");
+
+        let (code, j, _) = w.run(&w.machine(w.zfs(&["dpool/home", "dpool/home/kept"], None)), Duration::ZERO);
+        assert_eq!((code, j["outcome"].as_str(), j.get("undeclared")), (0, Some("ok"), None), "{j}");
+    }
+
+    #[test]
+    fn what_the_store_child_says_is_what_the_run_records_and_a_refusal_keeps_its_outcome() {
+        let w = World::new(&["dpool/home"], "deadline = 30", "");
+        let pair = Pair::new("dpool-home", "good");
+        let said = |body: &str, exit: u8| {
+            let stub = w.root.join("says.sh");
+            write_mode(&stub, &format!("#!/bin/sh\ncat > /dev/null\necho '{body}'\nexit {exit}\n"), 0o755);
+            back_up_dataset(&w.config(), &pair, &w.machine(w.zfs(&["dpool/home"], None)), Duration::ZERO, &stub)
+        };
+        let stored = said(r#"{"snapshot":"abc","added_bytes":5,"unreadable":2,"files":9}"#, 0).ok().unwrap();
+        assert_eq!(
+            (stored.summary.snapshot.as_str(), stored.summary.unreadable, stored.from_snapshot),
+            ("abc", 2, true)
+        );
+        let refused = said(r#"{"outcome":"wrong-password","detail":"no"}"#, 3).err().unwrap();
+        assert_eq!(refused.run.outcome, Outcome::WrongPassword);
+        let silent = said("not json", 0).err().unwrap();
+        assert_eq!(silent.run.outcome, Outcome::Failed);
+        assert_eq!(w.calls().iter().filter(|c| c.starts_with("unmount")).count(), 3, "every mount was released");
+    }
+
+    #[test]
+    fn the_restore_test_of_a_dataset_reads_a_file_of_the_snapshot_it_was_read_from_and_the_datasets_rotate_by_quarter()
+    {
+        let names = ["dpool/a", "dpool/b", "dpool/c"];
+        let w = World::new(&names, "", "");
+        let (code, j, _) = w.run(&w.machine(w.zfs(&names, None)), Duration::ZERO);
+        assert_eq!(code, 0, "{j}");
+        let config = w.config();
+        let zfs = w.zfs(&names, None);
+        let open = || Ok(Arc::new(w.engine()) as Arc<crate::repo::OpenedEngine>);
+        let mut err = Vec::new();
+        let pair = Pair::new("dpool-a", "good");
+        let tested = verify_pair(&config, &pair, 0, &zfs, &open, &mut err);
+        assert!(matches!(tested, Tested::Verified { .. }), "a copy that is what its snapshot holds");
+        // The snapshot it was read from is gone from this host: nothing to compare with, which is no pass.
+        fs::remove_dir_all(w.root.join("live/dpool/a/.zfs/snapshot/new")).unwrap();
+        assert!(matches!(verify_pair(&config, &pair, 0, &zfs, &open, &mut err), Tested::Skipped(..)));
+        // A snapshot that is not what was stored fails.
+        let pair = Pair::new("dpool-b", "good");
+        fs::write(w.root.join("live/dpool/b/.zfs/snapshot/new/d/big.bin"), b"changed").unwrap();
+        fs::write(w.root.join("live/dpool/b/.zfs/snapshot/new/data.txt"), b"changed\n").unwrap();
+        assert!(matches!(verify_pair(&config, &pair, 0, &zfs, &open, &mut err), Tested::Failed(..)));
+        // One dataset of three per quarter, and every dataset within three quarters.
+        let all: Vec<Pair> = config.pair.iter().map(|p| Pair::new(&p.source, &p.target)).collect();
+        let day = |year: u64, month: u64| (year - 1970) * 365 * 86_400 + (month - 1) * 30 * 86_400 + 40 * 86_400;
+        let mut seen = std::collections::BTreeSet::new();
+        for quarter in 0..3 {
+            let chosen = rotated(&config, all.clone(), day(2026, 1 + 3 * quarter));
+            assert_eq!(chosen.len(), 1);
+            seen.insert(chosen[0].source.clone());
+        }
+        assert_eq!(seen.len(), 3);
+    }
+
+    #[test]
+    fn a_backup_of_a_dataset_after_a_restic_backup_of_it_has_that_one_as_its_parent() {
+        if std::process::Command::new("restic").arg("version").output().is_err() {
+            assert!(std::env::var_os("PRESERVE_TESTS_STRICT").is_none(), "SKIPPED in strict mode: no restic");
+            eprintln!("SKIPPED: no `restic` binary on the path; this test did not run");
+            return;
+        }
+        let w = World::new(&["dpool/home"], "", "");
+        // restic writes the repository the kit wrote: it is initialised again, by restic, in place of preserve's
+        fs::remove_dir_all(w.root.join("repo")).unwrap();
+        let restic = |args: &[&str]| {
+            let out = std::process::Command::new("restic")
+                .args(["--quiet", "--no-cache", "-r"])
+                .arg(w.root.join("repo"))
+                .args(args)
+                .env("RESTIC_PASSWORD", PASSWORD)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "restic {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        restic(&["init"]);
+        // the kit's run: the newest snapshot mounted at the kit's path (here under the test's mount root)
+        let at = w.snap.join("dpool/home");
+        copy_dir(&w.root.join("pool/dpool/home/new"), &at);
+        restic(&["backup", at.to_str().unwrap(), "--tag", "dpool/home", "--tag", "snap:new"]);
+        fs::remove_dir_all(&at).unwrap();
+        let listed = |json: String| serde_json::from_str::<Vec<serde_json::Value>>(&json).unwrap();
+        let first = listed(restic(&["snapshots", "--json"]))[0]["id"].as_str().unwrap().to_owned();
+        let (code, j, _) = w.run(&w.machine(w.zfs(&["dpool/home"], None)), Duration::ZERO);
+        assert_eq!((code, j["outcome"].as_str()), (0, Some("ok")), "{j}");
+        let all = listed(restic(&["snapshots", "--json"]));
+        assert_eq!(all.len(), 2);
+        let second = all.iter().find(|s| s["id"] != first.as_str()).unwrap();
+        assert_eq!(second["parent"], first.as_str(), "the first backup after a switch finds its parent: {second}");
+        restic(&["check"]);
     }
 }

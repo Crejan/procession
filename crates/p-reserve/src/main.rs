@@ -125,6 +125,10 @@ fn main() -> ExitCode {
         ["prune", rest @ ..] => run_maintain(maintain::Verb::Prune, rest),
         ["check", rest @ ..] => run_maintain(maintain::Verb::Check, rest),
         ["verify", rest @ ..] => run_maintain(maintain::Verb::Verify, rest),
+        // started by a run under a deadline; not a verb of the catalogue
+        ["__store", rest @ ..] => {
+            ExitCode::from(write::store_child(rest, &mut std::io::stdout().lock(), &mut std::io::stderr().lock()))
+        }
         ["serve", rest @ ..] => ExitCode::from(serve::run(rest)),
         ["target-from-site", rest @ ..] => ExitCode::from(site::run(
             rest,

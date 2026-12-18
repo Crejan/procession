@@ -1557,6 +1557,7 @@ mod tests {
                 path: Some(root.join("home")),
                 snapshot: None,
                 dump: None,
+                zfs: None,
             }],
             ..Config::default()
         };

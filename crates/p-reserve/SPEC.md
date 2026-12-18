@@ -765,7 +765,7 @@ next scheduled backup that stores, not before. A cancel of one of these jobs, or
 requested backup is followed by nothing, and without `[schedule]` nothing runs by itself (a Mac has one by default).
 
 Not built (for a host, the keys are fixed in "On a host: the contract with fundament" below): a lock
-that keeps two runs of one ledger apart (the daemon takes no `lock_file`), a deadline per pair, an exclude list on a
+that keeps two runs of one ledger apart (the daemon takes no `lock_file`), a deadline per pair of a tree or a dump (a dataset has one), an exclude list on a
 host (a Mac's is built), a restore test of a source that is an APFS snapshot (the file is then compared with the snapshot, not with a tree that is
 read live).
 
@@ -846,8 +846,8 @@ Decided on 2026-12-07 ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-comm
 host preserve's one-shot verbs replace restic and fundament's kit for every restic target. fundament keeps the
 schedule, the units, sanoid, `zfs_send`, the quota probe and the collectors; a host whose entries have a
 `zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]`, `lock_file`,
-`--lock-wait`, `[source.dump]` in `run`, `reprovision` and `verify`, and `--register` are built (tested on Linux,
-not on a host) and nothing else; the other keys below are fixed so that fundament can render them before they
+`--lock-wait`, `[source.dump]` in `run`, `reprovision` and `verify`, `--register`, and `[source.zfs]` in `run` and
+`verify` are built (tested on Linux against a model of ZFS, not on a host) and nothing else; the other keys below are fixed so that fundament can render them before they
 are.
 
 - **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
@@ -869,7 +869,7 @@ The keys a host needs, each with the piece of the ADR's section 8 that builds it
 ```toml
 [[source]]
 name = "chat"
-[source.dump]                 # instead of `path`: a source is a tree or a dump
+[source.dump]                 # instead of `path`: a source is a tree, a dump or a dataset (`[source.zfs]`, below)
 command = ["fundament-zulip-dump"]
 directory = true              # false: the command's standard output is the dump
 path = "/var/lib/fundament/dumps/chat.dump"
@@ -986,13 +986,81 @@ identity = "/etc/fundament/backup/chat.key"
   that tests nothing (a lock not had, a configuration that does not load or declares no pair) writes no line; one
   whose repository cannot be opened writes `fail` with why. A line that cannot be written is said on stderr and
   ends the run with exit 3.
+- **`[source.zfs]`** (P9, built), instead of `path` and `[source.dump]`: one dataset of a host, read from its newest
+  snapshot.
+  ```toml
+  [[source]]
+  name = "dpool-home"           # a plain word: a dataset's "/" is not one, so fundament derives the name
+  [source.zfs]
+  dataset = "dpool/home"        # required
+  mount_root = "/mnt/restic-snap"   # left out: this, the kit's, so that its parent is found
+  group_lock = "/run/backup-offsite.lock"   # shared with zfs_send; left out: no group lock
+  deadline = 14400              # whole seconds the backup of this dataset may take; left out: none
+  ```
+  `run` of a dataset source, as fundament's kit does it: the repository is opened, then under the group lock the
+  newest snapshot of the dataset itself is found (`zfs list -H -t snapshot -o name -s creation -d 1`), mounted
+  read-only at `<mount_root>/<dataset>` (`mount -t zfs -o ro`), stored under that path with the tags `<dataset>` and
+  `snap:<name>` (the name after the `@`), and unmounted. The path and the host are what the kit's restic used, so that
+  the first backup after a switch finds the kit's last snapshot as its parent. A `zfs` that does not answer, a
+  dataset with no snapshot, a mount that did not take and a store that ended in anything but a snapshot fail the pair
+  (`failed`); the next dataset is still tried. The programs are `/usr/sbin/zfs`, `/usr/bin/mount` and
+  `/usr/bin/umount`, each under 60 s, and there is no key for them (the kit has none either); a test stands in for
+  them through `p_reserve_core::zfs::Zfs`. `[source.zfs]` takes no `snapshot` key and is refused on a Mac.
+  **The group lock** is a file preserve and `zfs_send` both take with `flock`; preserve takes it per dataset, from
+  the choice of the snapshot to its unmount, and gives it up between two datasets with a pause of 2 s, so that the
+  other taker is woken and gets it. It waits for `--lock-wait` and writes `preserve run pid <number>` as the holder.
+  A lock not had is the pair's outcome `locked` with the holder named on stderr, and `run` exits 75 where every pair
+  that stored nothing is `locked`, as for a target's lock. After one dataset of a lock file was not had within the
+  wait, the later datasets of that file try it once without waiting (the kit ended the whole run there). A
+  `group_lock` is not a target's `lock_file`: one program holds a lock file once.
+  **A stale mount.** At the start of `run` every mount at or below the mount point of this file's own datasets is
+  unmounted, deepest first (the kit unmounted everything below `mount_root`, which would take a live mount of another
+  entry's run): a run that was killed leaves its snapshot mounted. A mount that stays (it is in use) is said on stderr,
+  and the pair of its dataset fails that run: mounting over it would hide it.
+  **The deadline** bounds the store, not the `zfs` and `mount` commands. The engine runs in this process and cannot be
+  stopped from outside, so a pair with a `deadline` stores in a child process of its own (`preserve __store <file>
+  <source> <target>`, the snapshot's name on its standard input, one JSON line on its standard output), started in a
+  process group of its own; at the deadline the group is killed (the `ssh` of an SFTP target is a grandchild), the
+  pair fails with the word `deadline` on stderr, the snapshot is unmounted, and the run goes on. The child is no part
+  of the contract: it refuses to run at a terminal and with a snapshot that is not the dataset's. A pair without a
+  `deadline` stores in the process. The kit's `dataset_timeout` also bounds trees and dumps; P9 builds the deadline for
+  datasets only.
+  **`verify`** of a dataset takes the datasets in turn by quarter: of the dataset pairs verified, sorted by dataset,
+  `verify_datasets` (a top-level key, at least 1, 1 where left out) are tested, starting at `(year * 4 + (month - 1) /
+  3)` modulo their number on the local date, so that no state is kept and every dataset is tested within as many
+  quarters as there are datasets per `verify_datasets`; where they are no more than that, each is tested once. Trees
+  and dumps are tested every time. A dataset is compared with the snapshot it was read from: the newest snapshot of
+  the repository tagged with the dataset names it by its `snap:` tag; the first regular file of 1 B to 64 MiB under
+  `<mountpoint>/.zfs/snapshot/<name>` (`zfs get -H -o value mountpoint`; the files of a directory before its
+  subdirectories, in the order of the names; at most 20 000 files looked at) is read back out of the repository and
+  compared by SHA-256, nothing is written to a disk. `skipped` (never a pass): the stored snapshot has no `snap:` tag,
+  the dataset has no mount point or the snapshot is gone from the host, no file of that size is found. `failed`: the
+  repository holds no snapshot of it, a `zfs` that does not answer, a file that cannot be read back, a difference. The
+  register's `<how>` is `sha256 round-trip` once where a file has datasets and trees both. The kit's skip for a file
+  that is absent from the backup because the dataset has a `.backup_excludes` comes with P10.
+  Refused at load: a dataset that is not parts of letters, digits and `_ . : -` joined by `/` (no `@`, no `#`, no
+  empty part), a `mount_root` that is not absolute, has `..` or is `/`, a `mount_root` that differs between the
+  sources of one file (a run releases what is mounted below its own datasets), two sources of one dataset, a
+  `deadline` of 0, a `snapshot` key, `verify_datasets` of 0.
+  **A dataset no source names.** The kit lists the descendants of a root dataset at every run; preserve is given each
+  dataset by name and fundament renders them, so a dataset made between two converges has no source and no pair, and
+  no freshness alert names the gap. The mayor's decision of 2026-12-18 is a guard in `run`: after every declared
+  source is backed up, `zfs list -H -o name -r -d 1` of each dataset source lists the datasets directly below it, and
+  one that no dataset source of the file names ends the run `failed` and is named on stderr, one line each. The
+  declared sources are backed up all the same. Decided by the mayor on 2026-12-18 as the working out of that
+  decision: exit 3, as a failed pair; the `run` record in JSON has `outcome` `failed` and a member `undeclared` with
+  the names (left out where there are none) and its `pairs` as they are; no ledger entry is written for such a dataset
+  (it has no pair, and a pair would invent a name), so the declared pairs keep what they stored; a listing that does
+  not answer fails the run the same way and says which dataset it was, and undoes nothing; a dataset counts only where
+  no dataset source of the file names it, and only the datasets directly below a source are listed, so a child has to
+  be declared before its own children are looked at; the listing runs once per dataset source, after the last pair
+  and outside the group lock.
 - **`check --metrics <file>`** (P7, not in the set dai step one needs): the four families the rule
   `BackupCheckCompleted` reads, `<prefix>backup_check_last_run_timestamp_seconds`, `..._last_success`,
   `..._duration_seconds` and `..._errors`, with the labels `backup` and `target`, written atomically, 0644.
-- **Later** (P8 to P10): `keep_within` as a duration and `max_repack`; `[source.zfs]` with
-  the dataset group lock shared with `zfs_send` and the ZFS verify by quarter; `.backup_excludes` on a host (a Mac
-  has it: "A Mac without a settings file"), the upload window and `writer`. Until P8 to P11 hold, no existing repository switches from the kit to preserve (the rule
-  of one program that prunes, below).
+- **Later** (P8 and P10): `keep_within` as a duration and `max_repack`; `.backup_excludes` on a host (a Mac has it:
+  "A Mac without a settings file"), the upload window and `writer`. Until P8, P10 and P11 hold, no existing repository
+  switches from the kit to preserve (the rule of one program that prunes, below).
 
 ## What the two predecessors require
 
@@ -1189,7 +1257,7 @@ The rest was not tried.
 | SFTP | `rustic_backend` reaches SFTP through OpenDAL, which drives the system `ssh` (the `openssh` crate). Unix only; no password login; host keys through a `known_hosts` strategy. | Run: a key file with strict checking works; an agent works with `key` naming the public half (`SSH_AUTH_SOCK` is inherited). Read: OpenDAL's sftp takes only `endpoint`, `root`, `user`, `key`, `known_hosts_strategy`. **A pinned `known_hosts` file cannot be passed**: strict checking fails unless the host key is in the real `~/.ssh/known_hosts` (run, A1/A2); no `-F`, no extra `-o`. Built: the backend of our own that spawns `ssh -s sftp` (below), so the pinned file is the only source of host keys. Open: open time and memory (the run did not finish). |
 | Maturity | `rustic_core` 0.13.0 and `rustic_backend` 0.7.0 (August 2026). rustic's own comparison page lists few tests against restic's coverage. | Its current stability statement; an older README advised against production use. |
 | Toolchain | `rustic_core` and `rustic_backend` state a minimum rustc of 1.91. | Decided: the workspace has one `rust-version` for all crates, raised to what its dependencies need (1.91). The dependency closure of `rustic_core` 0.14.0 and `rustic_backend` 0.8.0 (default features, OpenDAL included) builds offline from the unpacked registry; adding it took 4 min 17 s of a debug build on a loaded machine (about 700 crates in all), and a test build of the three p-reserve crates with optimised dependencies about 30 min on the same machine. Debug-build dependencies make the key derivation and the index load about 30 times slower (140 s against 4 s): the workspace wants `[profile.dev.package."*"] opt-level = 2` (requested from the orchestrator). |
-| Fresh snapshot mounts | restic needs `device-id-for-hardlinks`, or every run from a freshly mounted ZFS snapshot rewrites every tree. | Read from the source, not run: rustic's `set_devid` defaults to `hardlink` (the device id only for hardlinks), and its parent match compares size, mtime, ctime and inode, not the device. Run against a real fresh mount. |
+| Fresh snapshot mounts | restic needs `device-id-for-hardlinks`, or every run from a freshly mounted ZFS snapshot rewrites every tree. | Read from the source, not run: rustic's `set_devid` defaults to `hardlink` (the device id only for hardlinks), and its parent match compares size, mtime, ctime and inode, not the device. Run against a real fresh mount. P9 builds the mount and the read from it, shown in the guest with a model of ZFS and with restic writing the first snapshot at a stand-in path (the next backup has it as its parent); the device id and a real mount are not shown here: a run on a host with ZFS (the trial machine of fundament has one) is the check. |
 | macOS metadata | - | Extended attributes, ACLs, flags, resource forks, firmlinks, compared with restic. |
 | Index held open | Measured once, release build, a tiny local repository, on a machine with a load average of about 145: init and one snapshot 6.3 s, open and load the index 4.3 s (a debug build: 140 s, nearly all in dependencies, see the Toolchain row). Memory not measured. Observed with a repository written by restic 0.19.0 (local, temporary): the engine lists, reads and restores it with matching SHA-256; opening takes no lock and changes nothing; while a `restic backup` holds its lock the repository opens and reads normally (rustic neither waits nor refuses); a snapshot written after the open is listed at once (the list is read from the repository each time) but its data is not in the loaded index, so reading it fails with `failed` ("Tree ID ... not found in index") until the repository is opened again: the daemon must reopen when that happens, or when it learns of a new snapshot. Measured through the daemon on 2026-12-07 (release build, Linux, a local repository made by preserve, one data blob per file, load average about 20): at 100 000, 500 000 and 1 000 000 blobs (index files 3.9, 19 and 39 MiB) opening and the first `ls` took 0.4, 0.4 and 0.4 to 0.5 s, a later `ls` of 500 entries 4 to 6 ms; resident memory with the repository open was about 30, 70 and 105 to 145 MiB (11 MiB before), the peak while opening 140, 140 and 180 to 210 MiB, and after closing 30, 50 and 60 to 100 MiB stayed with the process. The daemon learns of another writer when a read fails (the reopen rule). | A repository on a server, where the index files and every tree not yet cached cross the network; memory on a Mac; a repository written by restic over years (the Atticus test repository: about 1.4 million files, 233 index files). |
 

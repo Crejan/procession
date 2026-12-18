@@ -39,6 +39,7 @@ pub mod textfile;
 #[cfg(test)]
 mod umask;
 pub mod verify;
+pub mod zfs;
 
 pub use freshness::{Freshness, Thresholds};
 pub use ledger::{Cause, Entry, Ledger, Pair, Run};

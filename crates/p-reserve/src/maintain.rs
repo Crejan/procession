@@ -41,7 +41,8 @@ use p_reserve_core::lock::Locks;
 use p_reserve_core::maintenance::{Maintenance, MaintenanceCause, MaintenanceResult};
 use p_reserve_core::marker::JobKind;
 use p_reserve_core::register;
-use p_reserve_core::verify::{Verdict, check_part, verify_dump, verify_source};
+use p_reserve_core::verify::{Verdict, check_part, verify_dump, verify_source, verify_zfs};
+use p_reserve_core::zfs::{self, Zfs};
 use p_reserve_core::{Cause, Outcome, Pair};
 use serde::Serialize;
 
@@ -158,15 +159,17 @@ fn unix_now() -> u64 {
 
 /// Run the verb; returns the process exit code.
 pub fn run(verb: Verb, args: &[&str], out: &mut impl Write, err: &mut impl Write) -> u8 {
-    run_on(verb, args, &Targets::of_this_system(), &Reading::of_this_system(), out, err)
+    run_on(verb, args, &Targets::of_this_system(), &Reading::of_this_system(), &zfs::System::default(), out, err)
 }
 
-/// [`run`] on a system whose targets come from `from` and where `reading` is what showing names of a repository takes.
+/// [`run`] on a system whose targets come from `from` and where `reading` is what showing names of a repository takes
+/// and `zfs` is what a dataset's restore test asks of the host.
 pub(crate) fn run_on(
     verb: Verb,
     args: &[&str],
     from: &Targets,
     reading: &Reading,
+    zfs: &dyn Zfs,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> u8 {
@@ -183,7 +186,7 @@ pub(crate) fn run_on(
         match verb {
             Verb::Prune => prune(&options, from, out),
             Verb::Check => check(&options, from, reading, out, err),
-            Verb::Verify => verify(&options, from, reading, out, err),
+            Verb::Verify => verify(&options, from, reading, zfs, out, err),
         }
     };
     match result {
@@ -256,6 +259,23 @@ fn note(books: &Books, target: &str, task: Maintenance, (result, cause): Judged)
 /// The pairs of `target` that the configuration declares: what a job on it that dies half-way leaves unknown.
 pub(crate) fn pairs_of(config: &Config, target: &str) -> Vec<Pair> {
     config.pair.iter().filter(|p| p.target == target).map(|p| Pair::new(&p.source, &p.target)).collect()
+}
+
+/// The pairs a restore test takes: a tree or a dump every time, and of the datasets (`[source.zfs]`) as many as
+/// `verify_datasets` says (1 where left out), the ones this quarter's turn has come to. The rotation keeps no state:
+/// it is the quarter of `now` that moves it.
+pub(crate) fn rotated(config: &Config, pairs: Vec<Pair>, now: u64) -> Vec<Pair> {
+    let dataset_of = |pair: &Pair| config.source(&pair.source).and_then(|s| s.zfs.as_ref()).map(|z| z.dataset.as_str());
+    let mut datasets: Vec<&str> = pairs.iter().filter_map(dataset_of).collect();
+    datasets.sort_unstable();
+    datasets.dedup();
+    let limit = config.verify_datasets.unwrap_or(1).max(1) as usize;
+    let date = register::local_date(now).unwrap_or_default();
+    let mut parts = date.split('-').map(|part| part.parse::<i64>().unwrap_or(0));
+    let (year, month) = (parts.next().unwrap_or(0), parts.next().unwrap_or(1));
+    let chosen =
+        zfs::quarter_rotation(&datasets, limit, i32::try_from(year).unwrap_or(0), u32::try_from(month).unwrap_or(1));
+    pairs.iter().filter(|pair| dataset_of(pair).is_none_or(|dataset| chosen.contains(&dataset))).cloned().collect()
 }
 
 fn io(e: std::io::Error) -> Failure {
@@ -439,6 +459,7 @@ pub(crate) fn verify_pair(
     config: &Config,
     pair: &Pair,
     seed: u64,
+    zfs: &dyn Zfs,
     open: &dyn Fn() -> Result<Arc<OpenedEngine>, Failure>,
     err: &mut dyn Write,
 ) -> Tested {
@@ -446,6 +467,10 @@ pub(crate) fn verify_pair(
         let source = config
             .source(&pair.source)
             .ok_or_else(|| plain(format!("no source called {:?} in the configuration", pair.source)))?;
+        // A dataset is compared with the snapshot it was read from, which is still there until sanoid takes it.
+        if let Some(dataset) = &source.zfs {
+            return Ok(verify_zfs(open()?.as_ref(), zfs, &dataset.dataset, &dataset.mount_root)?);
+        }
         // A dump is gone once it is stored: there is nothing live to compare with, so its own command reads it.
         let Some(dump) = &source.dump else {
             return Ok(verify_source(open()?.as_ref(), &source.name, source.root(), seed)?);
@@ -502,6 +527,7 @@ fn verify(
     options: &Options,
     from: &Targets,
     reading: &Reading,
+    zfs: &dyn Zfs,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<u8, Failure> {
@@ -534,16 +560,15 @@ fn verify(
         return Err(failure);
     }
     let seed = seed();
-    let done: Vec<(Pair, Tested)> = config
-        .pair
-        .iter()
-        .map(|p| {
-            let pair = Pair::new(&p.source, &p.target);
+    let pairs: Vec<Pair> = config.pair.iter().map(|p| Pair::new(&p.source, &p.target)).collect();
+    let done: Vec<(Pair, Tested)> = rotated(&config, pairs, unix_now())
+        .into_iter()
+        .map(|pair| {
             let open = || {
                 let (_, at, password) = target_of(&config, &pair.target)?;
                 crate::repo::engine(&at, &password).map(Arc::from)
             };
-            let result = verify_pair(&config, &pair, seed, &open, err);
+            let result = verify_pair(&config, &pair, seed, zfs, &open, err);
             (pair, result)
         })
         .collect();
@@ -686,7 +711,7 @@ mod tests {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let result = match verb {
                 Verb::Check => check(&options, &from, reading, &mut out, &mut err),
-                _ => verify(&options, &from, reading, &mut out, &mut err),
+                _ => verify(&options, &from, reading, &zfs::System::default(), &mut out, &mut err),
             };
             assert!(out.is_empty());
             result.unwrap_err().detail

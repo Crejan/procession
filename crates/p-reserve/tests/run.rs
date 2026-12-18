@@ -902,3 +902,53 @@ fn the_register_gets_one_line_per_run_of_the_restore_test_and_none_from_one_that
     assert_eq!((exit, pair["result"].clone()), (Some(3), "verified".into()), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("register"), "{out:?}");
 }
+
+#[test]
+fn the_store_child_of_a_dataset_stores_what_is_mounted_at_the_datasets_path_under_the_kits_tags_and_takes_no_other_snapshot()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mounted = root.join("snap/dpool/home");
+    mkdir(&mounted);
+    write_mode(&mounted.join("a.txt"), "hello\n", 0o644);
+    write_mode(&root.join("good.pw"), &format!("{PASSWORD}\n"), 0o600);
+    let config = root.join("p-reserve.toml");
+    write_mode(
+        &config,
+        &format!(
+            "ledger = \"{0}/state/ledger.prom\"\n[[source]]\nname = \"home\"\n[source.zfs]\ndataset = \"dpool/home\"\n\
+             mount_root = \"{0}/snap\"\n[[pair]]\nsource = \"home\"\ntarget = \"good\"\n\
+             [[target]]\nname = \"good\"\nrepository = \"{0}/repo\"\npassword_file = \"{0}/good.pw\"\n",
+            root.display()
+        ),
+        0o644,
+    );
+    p_reserve_core::testing::without_a_cache();
+    let made = Command::new(env!("CARGO_BIN_EXE_preserve"))
+        .args(["reprovision", "good", "--config", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(code(&made), Some(0), "{made:?}");
+    let store = |snapshot: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_preserve"))
+            .args(["__store", config.to_str().unwrap(), "home", "good"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), format!("{snapshot}\n").as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let wrong = store("dpool/other@new");
+    assert_eq!(code(&wrong), Some(3), "{wrong:?}");
+    assert!(String::from_utf8_lossy(&wrong.stdout).contains("outcome"), "{wrong:?}");
+    let stored = store("dpool/home@autosnap_1");
+    assert_eq!(code(&stored), Some(0), "{stored:?}");
+    assert_eq!(json(&stored)["files"], 1, "{stored:?}");
+    let location = Location::local(root.join("repo").to_str().unwrap());
+    let snapshots = RusticEngine::open(&location, PASSWORD).unwrap().snapshots().unwrap();
+    assert_eq!(snapshots.len(), 1, "the refused one stored nothing");
+    assert_eq!(snapshots[0].paths, [mounted.to_str().unwrap()]);
+    assert_eq!(snapshots[0].tags, ["dpool/home", "snap:autosnap_1"]);
+}

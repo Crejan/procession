@@ -202,6 +202,85 @@ pub fn verify_source(
     Ok(Verdict::Skipped(MaintenanceCause::SOURCE_CHANGED, "every file tried had changed since the snapshot"))
 }
 
+/// Test the restore of the newest snapshot of a dataset: one file of the snapshot the copy was read from
+/// ([`crate::zfs`]: the one named by its `snap:` tag, read where ZFS shows it under `.zfs/snapshot`) is read back out of
+/// the repository and compared by SHA-256 with it. A snapshot is not changed, so a difference is a fault of the copy.
+/// Nothing is written: the content goes into a hash, as a tree's does.
+///
+/// # Errors
+/// Only if the snapshots cannot be listed. Everything after that is a verdict.
+pub fn verify_zfs(
+    engine: &dyn Engine,
+    zfs: &dyn crate::zfs::Zfs,
+    dataset: &str,
+    mount_root: &Path,
+) -> Result<Verdict, EngineError> {
+    use crate::zfs::{SNAP_TAG, pick_file, read_path, snapshot_dir, stored_path};
+    let recorded = read_path(mount_root, dataset);
+    let Some(recorded_text) = recorded.to_str() else {
+        let cause = MaintenanceCause::failure(Outcome::NotRun, None);
+        return Ok(Verdict::Failed(cause, "the dataset's mount path is not UTF-8".to_owned()));
+    };
+    let snapshots = engine.snapshots()?;
+    let Some(latest) = snapshots
+        .iter()
+        .rev()
+        .find(|s| s.tags.iter().any(|t| t == dataset) && s.paths.iter().any(|p| p == recorded_text))
+    else {
+        let words = "the target holds no snapshot of the dataset".to_owned();
+        return Ok(Verdict::Failed(MaintenanceCause::NO_SNAPSHOT, words));
+    };
+    let Some(name) = latest.tags.iter().find_map(|t| t.strip_prefix(SNAP_TAG)) else {
+        let words = "backed up before the repository recorded which snapshot it read";
+        return Ok(Verdict::Skipped(MaintenanceCause::NOTHING_TO_COMPARE, words));
+    };
+    // A query that did not answer is not evidence about the dataset.
+    let dir = match snapshot_dir(zfs, dataset, name) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => {
+            let words = "the snapshot it was read from is gone from this host";
+            return Ok(Verdict::Skipped(MaintenanceCause::SOURCE_CHANGED, words));
+        }
+        Err(why) => return Ok(Verdict::Failed(MaintenanceCause::failure(Outcome::Failed, None), why)),
+    };
+    let Some(file) = pick_file(&dir) else {
+        return Ok(Verdict::Skipped(
+            MaintenanceCause::NOTHING_TO_COMPARE,
+            "the snapshot holds no file within the scan budget",
+        ));
+    };
+    let hashed = std::fs::symlink_metadata(&file).and_then(|before| hash_file(&file, &before));
+    let source_hash = match hashed {
+        Ok(Some(hash)) => hash,
+        Ok(None) => {
+            return Ok(Verdict::Skipped(MaintenanceCause::SOURCE_CHANGED, "the file picked changed while it was read"));
+        }
+        Err(e) => {
+            let words = format!("the file picked cannot be read: {e}");
+            return Ok(Verdict::Failed(MaintenanceCause::UNREADABLE, words));
+        }
+    };
+    let relative = file.strip_prefix(&dir).unwrap_or(&file).display().to_string();
+    let Some(stored) = stored_path(&recorded, &dir, &file).and_then(|p| p.to_str().map(str::to_owned)) else {
+        return Ok(Verdict::Failed(
+            MaintenanceCause::UNREADABLE,
+            "the file picked has no path in the snapshot".to_owned(),
+        ));
+    };
+    let mut restored = Hashing { hash: Sha256::new(), bytes: 0 };
+    if let Err(e) = engine.dump(&latest.id, &stored, &mut restored) {
+        let words = format!("the file cannot be read back: {}", e.detail);
+        return Ok(Verdict::Failed(MaintenanceCause::UNREADABLE, words));
+    }
+    let restored_hash: [u8; 32] = restored.hash.finalize().into();
+    Ok(if restored_hash == source_hash {
+        Verdict::Verified { snapshot: latest.id.clone(), path: relative, bytes: restored.bytes }
+    } else {
+        let words = format!("the file {relative} is not what the snapshot holds (checksum mismatch)");
+        Verdict::Failed(MaintenanceCause::MISMATCH, words)
+    })
+}
+
 /// The word in a dump's `verify` command that stands for the restored dump's path.
 const PATH_WORD: &str = "{path}";
 

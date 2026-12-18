@@ -379,3 +379,9 @@ start from this record's keys before P1 to P5 land.
   `scratch = "/var/lib/fundament/restore/chat.verify"`, as fundament renders
   them (fundament `python/model/src/fundament_model/backup_plan.py:372`,
   `:419-422`). The decision is unchanged.
+- 2026-12-18: section 4's row for ZFS sources says preserve decides what a source is, and section 2 says fundament
+  derives one plain-word source for each dataset. The kit lists the descendants of a root dataset at every run, so a
+  dataset made between two converges was backed up the next night; with preserve it is not, because it has no source
+  and no pair, and no freshness alert would name the gap. A dataset made between two converges is no longer backed
+  up by itself: the run that meets it ends failed and names it (`crates/p-reserve/SPEC.md`, `[source.zfs]`, "A
+  dataset no source names"), and fundament declares it at the next converge. The decision is unchanged.

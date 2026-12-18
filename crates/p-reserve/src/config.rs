@@ -77,6 +77,8 @@ pub struct Config {
     pub source: Vec<SourceConfig>,
     /// Where the start markers of writing jobs are kept; by default `markers` next to the ledger.
     pub marker_dir: Option<PathBuf>,
+    /// How many datasets (`[source.zfs]`) a `verify` tests; the others wait for another quarter. 1 where left out.
+    pub verify_datasets: Option<u32>,
     /// The schedule `preserve serve` keeps for the declared pairs. Without this table it keeps none.
     pub schedule: Option<ScheduleConfig>,
     /// `[site]`, on a Mac only.
@@ -87,6 +89,9 @@ pub struct Config {
     /// On a Mac: whether the file has a `[site.retention]`, which a retention the site sets does not leave in use.
     #[serde(skip)]
     pub(crate) own_site_retention: bool,
+    /// The file this was read from: the child that stores a dataset under a deadline reads it again.
+    #[serde(skip)]
+    pub(crate) loaded_from: Option<PathBuf>,
 }
 
 /// `[site]`: what the configuration says of the site's target. Where its repository is, and everything that reaches it,
@@ -132,6 +137,57 @@ pub struct SourceConfig {
     /// `[source.dump]`: what a command writes, in place of a tree. It takes no `snapshot`.
     #[serde(default)]
     pub dump: Option<DumpConfig>,
+    /// `[source.zfs]`: a dataset of a Linux host, read from its newest snapshot. It takes no `snapshot`.
+    #[serde(default)]
+    pub zfs: Option<ZfsConfig>,
+}
+
+/// `[source.zfs]` (`p_reserve_core::zfs`): one dataset, read from its newest snapshot mounted read-only at
+/// `<mount_root>/<dataset>`, where it is also recorded. Children of the dataset are sources of their own.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ZfsConfig {
+    pub dataset: String,
+    /// Below it each dataset is mounted; `/mnt/restic-snap` where left out, which is the kit's, so that a repository
+    /// the kit wrote has its parent.
+    #[serde(default = "mount_root")]
+    pub mount_root: PathBuf,
+    /// The lock file shared with whatever else works on the same snapshots (`zfs_send`), held for one dataset at a
+    /// time. Without it no group lock is taken.
+    #[serde(default)]
+    pub group_lock: Option<PathBuf>,
+    /// Whole seconds the backup of this dataset may take; without it none.
+    #[serde(default)]
+    pub deadline: Option<u64>,
+}
+
+fn mount_root() -> PathBuf {
+    PathBuf::from(p_reserve_core::zfs::MOUNT_ROOT)
+}
+
+impl ZfsConfig {
+    fn check(&self) -> Result<(), String> {
+        if !p_reserve_core::zfs::is_dataset_name(&self.dataset) {
+            return Err(
+                "zfs.dataset is a dataset's name: parts of letters, digits and `_ . : -` joined by `/`".to_owned()
+            );
+        }
+        if !is_plain_absolute(&self.mount_root) || self.mount_root.parent().is_none() {
+            return Err("zfs.mount_root is an absolute path without `..`, and not `/`".to_owned());
+        }
+        if self.group_lock.as_deref().is_some_and(|file| !is_plain_absolute(file)) {
+            return Err("zfs.group_lock is an absolute path without `..`".to_owned());
+        }
+        if self.deadline == Some(0) {
+            return Err("zfs.deadline is at least a second; leave it out for none".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Where the snapshot is mounted, and the path it is recorded under.
+    pub fn read_path(&self) -> PathBuf {
+        p_reserve_core::zfs::read_path(&self.mount_root, &self.dataset)
+    }
 }
 
 /// `[source.dump]` (`p_reserve_core::dump`). Commands are argument lists, run as the user preserve runs as; the file's
@@ -493,6 +549,7 @@ impl Config {
     fn taken(mut self, path: &Path, from: &Targets) -> Result<Config, ConfigError> {
         let invalid = |problem| ConfigError::Invalid(path.display().to_string(), problem);
         self.from = from.clone();
+        self.loaded_from = Some(path.to_owned());
         self.check_origin().map_err(invalid)?;
         if let Targets::Site(site) = from {
             self.add_mac_defaults(site);
@@ -527,6 +584,7 @@ impl Config {
                 path: Some(home.clone()),
                 snapshot: Some(Mode::Required),
                 dump: None,
+                zfs: None,
             });
             self.pair.push(PairConfig {
                 source: HOME_SOURCE.to_owned(),
@@ -561,6 +619,9 @@ impl Config {
             }
             Targets::Site(_) if self.source.iter().any(|source| source.dump.is_some()) => {
                 Err("`[source.dump]` is refused on a Mac: here a source is a snapshot (`path`)".to_owned())
+            }
+            Targets::Site(_) if self.source.iter().any(|source| source.zfs.is_some()) => {
+                Err("`[source.zfs]` is refused on a Mac: here a source is a snapshot (`path`)".to_owned())
             }
             Targets::Site(_) if self.pair.iter().any(|pair| pair.target != site::NAME) => {
                 Err("a pair's target on a Mac is `site`, the site's".to_owned())
@@ -616,16 +677,45 @@ impl Config {
         }
         let mut seen = std::collections::BTreeSet::new();
         let mut dumps: Vec<&Path> = Vec::new();
+        let mut datasets: Vec<(&str, &Path)> = Vec::new();
+        if self.verify_datasets == Some(0) {
+            return Err("verify_datasets is at least 1".to_owned());
+        }
         for source in &self.source {
             check_name("source", &source.name)?;
             if !seen.insert(&source.name) {
                 return Err("two sources have the same name".to_owned());
             }
-            if source.path.is_some() == source.dump.is_some() {
-                return Err("a source has `path` or `[source.dump]`, one of the two".to_owned());
+            if usize::from(source.path.is_some())
+                + usize::from(source.dump.is_some())
+                + usize::from(source.zfs.is_some())
+                != 1
+            {
+                return Err("a source has `path`, `[source.dump]` or `[source.zfs]`, one of the three".to_owned());
             }
             if source.path.as_deref().is_some_and(|path| !is_plain_absolute(path)) {
                 return Err("a source's path is absolute and has no `..`".to_owned());
+            }
+            if let Some(zfs) = &source.zfs {
+                if source.snapshot.is_some() {
+                    return Err("a dataset source takes no `snapshot` key".to_owned());
+                }
+                zfs.check()?;
+                if datasets.iter().any(|(dataset, _)| *dataset == zfs.dataset.as_str()) {
+                    return Err("two sources name the same dataset".to_owned());
+                }
+                // A run releases every mount below the root it knows: two roots, one inside the other, would release
+                // each other's.
+                if datasets.iter().any(|(_, other)| *other != zfs.mount_root.as_path()) {
+                    return Err("every zfs.mount_root of a configuration is the same directory".to_owned());
+                }
+                datasets.push((zfs.dataset.as_str(), zfs.mount_root.as_path()));
+                if let Some(lock) = &zfs.group_lock
+                    && self.target.iter().any(|target| target.lock_file.as_ref() == Some(lock))
+                {
+                    return Err("a zfs.group_lock is not a target's lock_file: one program holds each lock file once"
+                        .to_owned());
+                }
             }
             if let Some(dump) = &source.dump {
                 if source.snapshot.is_some() {
@@ -872,6 +962,48 @@ mod tests {
         ));
         let big = write(dir.path(), &"#".repeat(p_ermit::settings::DEFAULT_MAX_BYTES as usize + 1), 0o600);
         assert!(matches!(Config::load(&big, &Targets::Configured), Err(ConfigError::File(SettingsError::TooLarge(_)))));
+    }
+
+    #[test]
+    fn a_dataset_source_is_one_dataset_with_the_kits_mount_root_and_what_could_hold_another_program_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600), &Targets::Configured);
+        let file = |zfs: &str, more: &str| {
+            format!(
+                "[[source]]\nname = \"home\"\n[source.zfs]\n{zfs}\n{more}\n\
+                 [[target]]\nname = \"t\"\nrepository = \"/r\"\npassword_file = \"/p\"\nlock_file = \"/run/t.lock\"\n"
+            )
+        };
+        let ok = load(&file("dataset = \"dpool/home\"\ngroup_lock = \"/run/g.lock\"\ndeadline = 3600", ""))
+            .unwrap()
+            .unwrap();
+        let zfs = ok.source("home").unwrap().zfs.as_ref().unwrap();
+        assert_eq!(
+            zfs.read_path(),
+            Path::new("/mnt/restic-snap/dpool/home"),
+            "the kit's path, where a parent is found"
+        );
+        for refused in [
+            file("dataset = \"dpool/home@snap\"", ""),
+            file("dataset = \"dpool//home\"", ""),
+            file("dataset = \"dpool/home\"\nmount_root = \"/\"", ""),
+            file("dataset = \"dpool/home\"\nmount_root = \"/mnt/../x\"", ""),
+            file("dataset = \"dpool/home\"\ndeadline = 0", ""),
+            file("dataset = \"dpool/home\"\ngroup_lock = \"/run/t.lock\"", ""),
+            file("dataset = \"dpool/home\"", "snapshot = \"never\""),
+            file("dataset = \"dpool/home\"", "[source.dump]\ncommand = [\"x\"]\npath = \"/a/b\"\nguard = \"/c/d\""),
+            format!(
+                "{}[[source]]\nname = \"other\"\n[source.zfs]\ndataset = \"dpool/home\"",
+                file("dataset = \"dpool/home\"", "")
+            ),
+            format!(
+                "{}[[source]]\nname = \"other\"\n[source.zfs]\ndataset = \"dpool/x\"\nmount_root = \"/mnt/other\"",
+                file("dataset = \"dpool/home\"", "")
+            ),
+            format!("verify_datasets = 0\n{}", file("dataset = \"dpool/home\"", "")),
+        ] {
+            assert!(load(&refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

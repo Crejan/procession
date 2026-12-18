@@ -19,6 +19,8 @@ pub struct Machine {
     pub volume: PathBuf,
     /// Where the helper mounts for this user: nothing else is read as a mount.
     pub mounts: PathBuf,
+    /// ZFS and its mounts, for a source that is a dataset (`[source.zfs]`, Linux only).
+    pub zfs: Box<dyn crate::zfs::Zfs>,
 }
 
 /// The helper of a system that has none.
@@ -52,6 +54,7 @@ impl Machine {
                 })),
                 volume: DATA_VOLUME.into(),
                 mounts: PathBuf::from(super::protocol::RUN_DIR).join(user.to_string()),
+                zfs: Box::new(crate::zfs::System::default()),
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -61,6 +64,7 @@ impl Machine {
                 helper: Box::new(Lazy::new(|| Ok(Box::new(Absent) as Box<dyn SnapshotHelper>))),
                 volume: DATA_VOLUME.into(),
                 mounts: PathBuf::from(super::protocol::RUN_DIR),
+                zfs: Box::new(crate::zfs::System::default()),
             }
         }
     }
