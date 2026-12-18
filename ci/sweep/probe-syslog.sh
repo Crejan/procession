@@ -66,6 +66,13 @@ if [ "$rc" -ne 0 ] || [ "$count" -ne 1 ]; then
 fi
 echo "probe-syslog: the counter counts (1 call of /usr/bin/logger, 1 line)"
 
+# The tests that run `prover` take it from the profile's directory and build it only where the file is missing (the tests of
+# p-robe do not build another package's program), so a `prover` left there by an earlier commit would be the one they run,
+# and this step would report the result of an old program against new sources as the change's. It is built here before
+# the rounds, in the target directory they run in (cargo does nothing when it is fresh, and a warm check takes seconds).
+cargo build --offline -p p-rover --bin prover < /dev/null || { echo "probe-syslog exit 1: the program prover cannot be built"; exit 1; }
+echo "probe-syslog: prover is built from this checkout"
+
 # What is run in both rounds: the library's tests but service_tests, the program's, and the test files that start `probe`
 # or hold its tables (cli, golden_cli, prover, scripts, strings_from_outside), but the two tests of `probe setup`. Left out
 # is what this namespace cannot show: a test that checks that ssh-keygen and the directories above it are root's (service_tests,

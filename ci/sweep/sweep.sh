@@ -98,7 +98,13 @@
 # The step probe-syslog (ci/sweep/probe-syslog.sh; Linux only; with --since where p-robe or p-act is among the crates tested, or ci/sweep changed) runs p-robe's
 # tests, in the build a workspace round has and in the one with test-verbs, in a mount namespace in which /usr/bin/logger is a
 # stand-in that counts its calls, and fails on one: no test of p-robe writes to the system log of whoever runs it. The script's
-# head says which tests the namespace cannot run. Elsewhere than on Linux it says SKIPPED.
+# head says which tests the namespace cannot run. Elsewhere than on Linux it says SKIPPED. It builds `prover` (p-rover) first: the
+# tests that run it do not build another package's program when one is there.
+#
+# A step never runs a program of target/ that it has not built from this checkout first (cargo does nothing for a fresh one):
+# probe-broker's tests build pledge, pact and page, mac-apps builds pledge and, off a Mac, preserve, probe-syslog builds prover, and the
+# flow test that runs the real pledge (app-run-test.sh) has it built in its job. A new step or test that starts a program
+# out of target/ builds it the same way.
 #
 # With --since, the tests and clippy of a changed crate get the features the workspace test round gives that crate, also
 # those only another crate turns on: built alone it would leave out the tests behind them. The step features asks cargo
@@ -579,6 +585,9 @@ flow_start() {
   flow_short=$(mktemp -d /tmp/sw.XXXXXX) || { echo "flow-tests exit 2: no directory under /tmp"; failed=1; return; }
   [ -z "$sweep_run" ] || echo "$flow_short" >> "$sweep_run"
   flow_names=$*
+  # app-run-test.sh runs the real pledge of target/debug, which nothing else would have built from this checkout when the
+  # test starts (it starts at the head of the run, beside the workspace build): its job builds pledge first, as the step
+  # mac-apps does (cargo waits for the build directory while the workspace build holds it, and does nothing when pledge is fresh).
   # The three longest start first, so that none of them is left to run alone at the end.
   first= rest=
   for t in "$@"; do
@@ -599,6 +608,9 @@ flow_start() {
     done | xargs -n 3 -P "$flow_jobs" sh -c '
       mkdir "$1/$3" || exit
       trap "" INT HUP QUIT TERM PIPE
+      case "$5" in */app-run-test.sh)
+        cargo build -p p-ledge --bin pledge --offline > "$2/$4.log" 2>&1 < /dev/null || { echo "1 0" > "$2/$4.rc"; exit 0; } ;;
+      esac
       started=$(date +%s)
       TMPDIR=$1/$3 sh "$5" > "$2/$4.log" 2>&1 < /dev/null
       echo "$? $(( $(date +%s) - started ))" > "$2/$4.rc"' sh "$flow_short" "$out"
