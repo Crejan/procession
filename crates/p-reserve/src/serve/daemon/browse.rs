@@ -227,8 +227,10 @@ impl Daemon {
                     return Err((Code::Refused, Some("out-of-bounds")));
                 }
                 let policy = rules.policy();
-                let summary =
-                    self.ask_repository(conn, site::NAME, |e| e.prune(&policy, true).map_err(BrowseError::Failed))?;
+                let limits = p_reserve_core::engine::PruneLimits::default();
+                let summary = self.ask_repository(conn, site::NAME, |e| {
+                    e.prune(&policy, &limits, true).map_err(BrowseError::Failed)
+                })?;
                 Ok(json!({"forget": summary.forgotten.len(), "keep": summary.kept}))
             }
             Browse::Ls { target, snapshot, path, cursor, limit } => {

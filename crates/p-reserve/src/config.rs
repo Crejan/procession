@@ -386,6 +386,7 @@ pub struct RetentionConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_within_days: Option<Keep>,
     /// The same as `keep_within_days` as a duration (`"30d"`, `"1y6m"`); not both.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_within: Option<Within>,
 }
 

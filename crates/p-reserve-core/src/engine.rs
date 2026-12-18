@@ -254,6 +254,24 @@ impl<'de> Deserialize<'de> for Within {
     }
 }
 
+impl std::fmt::Display for Within {
+    /// The text the parser takes: units in order, a unit that is 0 left out.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (number, unit) in [(self.years, 'y'), (self.months, 'm'), (self.days, 'd'), (self.hours, 'h')] {
+            if number > 0 {
+                write!(f, "{number}{unit}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for Within {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// How many snapshots to keep: the retention policy of a target. A snapshot is kept if any rule keeps it; the
 /// rules apply per group of snapshots of one host and path, and the newest snapshot of a group is always kept. A
 /// rule that is not set keeps nothing of its own. No rule at all is no policy, and nothing is forgotten without one.
