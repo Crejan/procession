@@ -103,6 +103,9 @@ case $me in
   app)
     if [ "$undo" = 1 ]; then rm -f "$R/pledge-app.state"; exit 0; fi
     printf 'part: %s\nthis record is for the commit %s\n== summary, step by step\nevery step as expected or to see\n' "$phase" "$head" > "$R/pledge-app-$stamp-$phase.log" ;;
+  vpn)
+    if [ "$undo" = 1 ]; then rm -f "$R/vpn.state"; exit 0; fi
+    printf 'commit of this checkout: %s\npart: app\n== result\n%s\n' "$head" "$good" > "$R/vpn-$stamp.log" ;;
   pty) printf 'HEAD: %s\n== summary\n%s\n' "$head" "$good" > "$R/pty-$stamp.log" ;;
   bound)
     if [ "$undo" = 1 ]; then [ -e "$HOME/dirs-stay" ] || rm -rf "${TMPDIR:?}/pledge-bound-hand-test"; exit 0; fi
@@ -125,7 +128,7 @@ STUB
 # asks git for.
 cp "$STUBS/part.sh" "$REPO/ci/stand-in.sh"
 part() { printf '#!/bin/sh\nexec sh "%s" %s "$@"\n' "$REPO/ci/stand-in.sh" "$2" > "$1"; }
-for name in package setup window identity control app; do part "$PH/$name-run.sh" "$name"; done
+for name in package setup window identity control app vpn; do part "$PH/$name-run.sh" "$name"; done
 part "$PH/run.sh" run
 part "$REPO/ci/hand-test/pty-check.sh" pty
 part "$RH/helper-run.sh" helper
@@ -235,7 +238,7 @@ check "what needs nobody, then the person's block in the designer's order, then 
   'order "cargo build -p p-ledge --example dialog-ask" "make -C" "pty " "identity --phase build" "control --phase build" \
     "sudo -v" "identity --phase sign" "control --phase sign" "package --phase install" "package --phase checks" "package --phase app" \
     "setup --tag release-test --bundle" \
-    "run --installed --steps 24,28,29,30a" "window --steps 3,6,4,5,7,8,9,10,11,12" "package --phase remove" "app --phase look" "identity --phase check" "control --phase check" \
+    "run --installed --steps 24,28,29,30a" "window --steps 3,6,4,5,7,8,9,10,11,12" "vpn --app --tag release-test" "package --phase remove" "app --phase look" "identity --phase check" "control --phase check" \
     "sweep args=0"'
 check "pledge's app is built and checked while nobody is needed" 'order "app --phase build" "sudo -v" "app --phase look"'
 check "no part is given a commit it would find itself" '! grep -E "^(setup|window|run|package) .*--commit" "$CALLS"'
@@ -500,7 +503,7 @@ PL=crates/p-ledge/mac/hand-test PR=crates/p-reserve/mac/hand-test
 for pair in "$PL/package-run.sh --phase --tag --package --team --holder-profile --undo" "$PL/setup-run.sh --tag --bundle --undo" \
   "$PL/run.sh --installed --steps --undo" "$PL/window-run.sh --steps --target-dir --undo" "$PL/identity-run.sh --phase --identity --target-dir --undo" \
   "$PL/control-run.sh --phase --identity --target-dir --undo" "ci/hand-test/pty-check.sh --undo" \
-  "$PL/bound-run.sh --team --identity --target-dir --log --undo" "$PL/app-run.sh --phase --target-dir --undo" \
+  "$PL/bound-run.sh --team --identity --target-dir --log --undo" "$PL/app-run.sh --phase --target-dir --undo" "$PL/vpn-run.sh --app --tag --undo" \
   "$PR/helper-run.sh --commit --team --identity --target-dir --log --undo" "$PR/sftp-run.sh --commit --target-dir --log --undo" \
   "$PR/first-backup-run.sh --only --team --identity --target-dir --undo"; do
   script=${pair%% *}
@@ -522,6 +525,10 @@ writes "$PL/app-run.sh" 'say "part: $PHASE"'
 writes "$PL/app-run.sh" "this record is for the commit "
 writes "$PL/app-run.sh" "every step as expected or to see"
 writes "$PL/app-run.sh" 'STATE=$RECORDS/pledge-app.state'
+writes "$PL/vpn-run.sh" "commit of this checkout: "
+writes "$PL/vpn-run.sh" 'if [ "$APP" = 1 ]; then echo "part: app"'
+writes "$PL/vpn-run.sh" "every step as expected, or to see"
+writes "$PL/vpn-run.sh" 'STATE=$RECORDS/vpn.state'
 writes "$PL/run.sh" "commit of the run (HEAD): "
 writes "$PL/run.sh" "differences: "
 writes "$PL/window-run.sh" 'rev-parse HEAD'

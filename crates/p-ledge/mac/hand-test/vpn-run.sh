@@ -7,6 +7,7 @@
 # package of a release installed, from the root of the checkout that is on that release's commit:
 #   sh crates/p-ledge/mac/hand-test/vpn-run.sh
 #   sh crates/p-ledge/mac/hand-test/vpn-run.sh --renewal 60     (M6 too: wait up to 60 minutes for the renewal)
+#   sh crates/p-ledge/mac/hand-test/vpn-run.sh --app             (pledge's installed app takes the certificate and retires the key: steps 37 to 39 in the place of 12 and 31)
 #   sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo
 #   sh crates/p-ledge/mac/hand-test/vpn-run.sh --check-pages     (on any machine; runs nothing of the test)
 # It takes no value: the release is the tag release-* on the checkout's commit, the bundle the file *.pledge in Downloads,
@@ -36,7 +37,11 @@ PEM=hand-test/chain-pem.pl
 HOLDER_ID=de.c-it-work.procession.pledge.holder
 LIB=/usr/local/libexec/pledge
 KEYCHAIN=$HOME/Library/Keychains/login.keychain-db
+# The steps in the order of the page. Steps 37 to 39 are for --app: pledge's installed app starts at 37 and takes the certificate
+# at 38, in the place of 12, and retires the key at 39, in the place of 31.
+PLAN_PAGE="1 2 3 4 5 6 7 8 9 10 11 37 38 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 39 31 32 33 34 35 36"
 PLAN="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36"
+PLAN_APP="1 2 3 4 5 6 7 8 9 10 11 37 38 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 39 32 33 34 35 36"
 BLOCK_HEADING='## The values and the state directory'
 
 # What a step runs and what it expects: the step, a dot and a name. Each stands in backquotes in the row of that step on the
@@ -79,6 +84,14 @@ words() {
 10.run ls -l $R/$PERSON-$SITE.enrolment
 10.mode -rw-------
 11.run mkdir $R/in; chmod 700 $R/in; cp $FILE $R/in/$PERSON-$SITE.vpn; chmod 600 $R/in/$PERSON-$SITE.vpn
+37.run open -n /Applications/pledge.app --args --socket-dir $R/run
+37.waiting Waiting for the VPN certificate from an administrator.
+37.button Take certificate file...
+38.button Take certificate file...
+38.run $PLEDGE status --state-dir $R/state --socket-dir $R/run
+38.profile vpn: $SITE: profile written
+38.trust security verify-cert -c $R/state/vpn/tls-root.pem -l -p IPSec -q
+38.keep cp $R/state/vpn/tls-root.pem $R/tls-root.pem
 12.run $PLEDGE vpn take $R/in/$PERSON-$SITE.vpn --state-dir $R/state --socket-dir $R/run
 12.profiles profile: written
 12.identity identity: $PERSON@
@@ -157,6 +170,9 @@ words() {
 30.run $PLEDGE keys list --state-dir $R/state --socket-dir $R/run
 30.retire $PLEDGE keys retire $FINGERPRINT --state-dir $R/state --socket-dir $R/run
 30.question retire the key
+39.button Retire VPN key...
+39.run $PLEDGE keys list --state-dir $R/state --socket-dir $R/run
+39.question retire the VPN key for the site $SITE (it is deleted)
 31.run $PLEDGE keys retire vpn --state-dir $R/state --socket-dir $R/run
 31.question retire the VPN key for the site $SITE (it is deleted)
 31.deleted the VPN key is deleted
@@ -200,8 +216,8 @@ check_page() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/vpn-check.XXXXXX") || exit 2
   : > "$tmp/bad"
   on_page=$(rows | sed -E 's/^\| ([0-9]+) \|.*/\1/' | tr '\n' ' ')
-  [ "$on_page" = "$PLAN " ] || printf '%s\n' "the steps of $PAGE are: $on_page" "the script runs: $PLAN" >> "$tmp/bad"
-  for step in $PLAN; do
+  [ "$on_page" = "$PLAN_PAGE " ] || printf '%s\n' "the steps of $PAGE are: $on_page" "the script runs: $PLAN_PAGE" >> "$tmp/bad"
+  for step in $PLAN_PAGE; do
     grep -q "^s_$step()" "$HERE/vpn-run.sh" || echo "the script has no step s_$step" >> "$tmp/bad"
   done
   words | awk '{ name = $1; sub(/^[^ ]+ /, ""); print name "\t" $0 }' > "$tmp/words"
@@ -242,6 +258,9 @@ usage, from the root of the checkout:
       The one-time codes are typed at the terminal when pledge asks for them; they are no argument. With a second bundle
       for the same person in Downloads M5 is run. --renewal keeps pledge serve until it renews the certificate, for at
       most that many minutes (M6): the site's certificate must be so short that the renewal falls due within that time
+  sh crates/p-ledge/mac/hand-test/vpn-run.sh --app
+      the same run, with pledge's installed app (/Applications/pledge.app) shown the VPN row, taking the certificate file
+      and retiring the key in the place of the command line (steps 37 to 39 for 12 and 31)
   sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo
       retires what an earlier run left, and says what is still there
   sh crates/p-ledge/mac/hand-test/vpn-run.sh --check-pages
@@ -256,7 +275,7 @@ USAGE
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
-MODE=run BUNDLE_AT='' BUNDLE2_AT='' PERSON='' SITE='' SEGA='' SEGB='' TAG='' BROKER='' VPN=0 BACKUP=0 RENEWAL=0
+MODE=run BUNDLE_AT='' BUNDLE2_AT='' PERSON='' SITE='' SEGA='' SEGB='' TAG='' BROKER='' VPN=0 BACKUP=0 RENEWAL=0 APP=0
 PLEDGE=/usr/local/bin/pledge ANY_OS=0 COMMIT12='' DOMAIN=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -265,6 +284,7 @@ while [ "$#" -gt 0 ]; do
     --tag) [ "$#" -ge 2 ] || refuse "--tag needs the release's tag"; TAG=$2; shift 2 ;;
     --renewal) [ "$#" -ge 2 ] || refuse "--renewal needs the minutes"; RENEWAL=$2; shift 2 ;;
     --pledge) [ "$#" -ge 2 ] || refuse "--pledge needs a path"; PLEDGE=$2; shift 2 ;;
+    --app) APP=1; PLAN=$PLAN_APP; shift ;;
     --undo) MODE=undo; shift ;;
     --check-pages) check_page ;;
     --any-os) ANY_OS=1; shift ;;
@@ -307,6 +327,11 @@ if [ "$MODE" = run ]; then
   case "$PLEDGE" in *[!A-Za-z0-9._/@+-]*) refuse "--pledge may hold letters, digits and . _ / @ + - only" ;; esac
   [ -f "$PLEDGE" ] && [ -x "$PLEDGE" ] || refuse "$PLEDGE is no program: the package of the release is not installed"
   printf '%s\n' "$RENEWAL" | grep -qx '[0-9][0-9]*' || refuse "--renewal is a number of minutes"
+  if [ "$APP" = 1 ]; then
+    command -v open > /dev/null 2>&1 || refuse "open is not installed"
+    [ -d /Applications/pledge.app ] || refuse "/Applications/pledge.app is not installed: the package of the release installs it"
+    ! pgrep -f 'pledge.app/Contents/MacOS/pledge-app' > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
+  fi
   # setup registers pact with Claude Code where it finds `claude`; this run must not touch that.
   [ -z "$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v claude 2> /dev/null)" ] || refuse "a claude is on the path this run gives pledge setup: it would register pact with it"
   the_release
@@ -1031,6 +1056,79 @@ s_36() {
   finish
 }
 
+# end_app: ends pledge's app of this run, the one that was given this run's socket directory.
+end_app() { [ -z "${R:-}" ] || pkill -f "pledge-app --socket-dir $R/run" 2> /dev/null || true; }
+
+# The steps of --app (pledge's installed app, which a release's pledge lets in), in the place of steps 12 and 31.
+s_37() {
+  begin 37
+  say "pledge's installed app is started against this run's pledge, not the person's own: --socket-dir $R/run."
+  run "$(wv 37.run)"
+  must
+  sleep 3
+  pgrep -f "pledge-app --socket-dir $R/run" > /dev/null 2>&1 || stop "pledge's app does not run: a release's pledge lets in only the app signed for it"
+  ready "In the app open the window (the key symbol in the menu bar, Open window) and choose Keys."
+  was "the row VPN says \"$(w 37.waiting)\" and has a button \"$(w 37.button)\"."
+  finish
+}
+s_38() {
+  begin 38
+  say "macOS may now ask for your login password, to trust the site's root for the VPN (IPsec) only."
+  say "Cancel that dialog: M3 shows that the server is refused before that trust is given. Allow it only if you cannot cancel,"
+  say "and the run says so. While it is open the row says that pledge is asked: the window is not held."
+  say "In the app press \"$(w 38.button)\" and choose the file $R/in/$PERSON-$SITE.vpn (in the open panel: Command-Shift-G, type the path, return, Open)."
+  ready "Do that now, and wait until the row says Certificate until a date."
+  run "$(wv 38.run)"
+  [ "$RC" = 0 ] || stop "pledge status failed (exit $RC): $(said)"
+  expect "$(wv 38.profile)"
+  # The segments are those the certificate names: A stays at M5, B is the one left out.
+  suffix=$(printf '%s' "$DOMAIN" | sed 's/[.]/\\&/g')
+  names=$(grep -F -- "$(wv 38.profile)" "$WORK/out" | head -n 1 | sed -e 's/^.* from [^ ]*: //' -e 's/;.*//')
+  segments=$(printf '%s\n' "$names" | tr ',' '\n' | sed -e 's/^ *//' -e "s/^$PERSON@\\([a-z0-9-]*\\)\\.$suffix\$/\\1/" | grep -v '[@ ]' || true)
+  if [ "$(printf '%s\n' "$segments" | grep -c .)" = 2 ]; then
+    SEGA=$(printf '%s\n' "$segments" | sed -n 1p)
+    SEGB=$(printf '%s\n' "$segments" | sed -n 2p)
+    see "the certificate's segments: $SEGA and $SEGB"
+  else
+    differ "the certificate does not name two identities $PERSON@SEGMENT.$DOMAIN: $(said)"
+  fi
+  serve_show
+  [ "$DIFF" = 0 ] || stop "the certificate was not taken or no profile was written"
+  run "$(w 38.trust)"
+  if [ "$RC" = 0 ]; then
+    TRUSTED=1
+    put "The site's root is trusted for the VPN already. Did you allow a dialog of macOS just now? Type y, or n if no dialog came (the root was trusted before this run):"
+    if [ "$ANSWER" = y ]; then TRUST_ADDED=1; see "the root was trusted by this run's allowed dialog: M3's refusal before the trust is not shown"
+    else see "the site's root was trusted for IPsec before this run: M3's refusal before the trust is not shown"; fi
+  fi
+  if [ -f "$R/state/vpn/tls-root.pem" ]; then
+    run "$(wv 38.keep)"
+    must
+  fi
+  save
+  was "the row VPN says Certificate until a date and that the profile is written, its button is \"Open profile\", and no word of pledge's own sentences (a path, a command) stands in it."
+  finish
+}
+s_39() {
+  begin 39
+  say "The Mac asks for your touch or password; the prompt names: $(wv 39.question)"
+  say "Give it only if it names that. In the app: the menu More on the row VPN, \"$(w 39.button)\", and Retire in the alert that comes first."
+  ready "Do that now, and give the prompt."
+  waited=0
+  while [ -e "$R/state/vpn/key.pk8" ] && [ "$waited" -lt 120 ]; do sleep 1; waited=$((waited + 1)); done
+  if [ -e "$R/state/vpn/key.pk8" ]; then
+    differ "the VPN key is still there: the app's retirement did not end it"
+    LEFT=1
+    stop "the VPN key was not retired"
+  fi
+  run "$(w 39.run)"
+  refuse_words "vpn     "
+  was "the row VPN now says that the key is retired, that the profile \"$SITE VPN\" is removed in System Settings, and to ask an administrator for a new setup."
+  end_app
+  say "The certificate stays good at the gateway until it ends or the site revokes it: tell the administrator to revoke it."
+  finish
+}
+
 # -- the end ---------------------------------------------------------------------------------------------------------------------
 summary() {
   say ""
@@ -1052,6 +1150,7 @@ summary() {
 undo() {
   STEP=undo
   LEFT=0
+  end_app
   if [ -n "$R" ] && [ -d "$R/state" ]; then
     serve_end
     if [ -s "$R/state/own-keys.json" ] || [ -e "$R/state/vpn/key.pk8" ]; then
@@ -1126,6 +1225,7 @@ trap interrupted HUP INT TERM
   echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
   echo "bundle: $BUNDLE_AT; person $PERSON, site $SITE, broker $BROKER, backup $BACKUP"
   echo "second bundle (M5): ${BUNDLE2_AT:-none}; renewal wait (M6): $RENEWAL minutes"
+  if [ "$APP" = 1 ]; then echo "part: app"; else echo "part: profiles"; fi
 } | while IFS= read -r line; do say "$line"; done
 R=$(mktemp -d /tmp/pledge-vpn.XXXXXX) || stop "cannot make the state directory"
 mkdir -p "$R/state" "$R/run" && chmod 700 "$R" "$R/state" "$R/run" || stop "cannot make $R/state and $R/run"

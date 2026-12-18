@@ -41,7 +41,8 @@
 # bundle with a backup, has been enrolled (person enrol --in-person) and the site converged, and has taken the package away
 # again (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay). Without that its properties are listed as
 # not shown.
-# WHAT IT DOES NOT SHOW: the VPN profiles (shown at a site's first dial); with --rc 1, that the administrator's `person
+# WHAT IT DOES NOT SHOW: the VPN profiles, but for what pledge's app shows of them (pledgeappvpn runs their script with the app,
+# crates/p-ledge/doc/vpn-on-a-mac.md); with --rc 1, that the administrator's `person
 # enrol --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it, and
 # preserve's app with a backup to show (it is looked at with --rc 2, in first-backup-run.sh); what a person sees of
 # pledge's app as the package installs it (the looks run a build of the checkout against a pledge of the checkout; of the
@@ -121,7 +122,7 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # covered while its code is as it was at the commit of its newest clean record. The hand scripts and pages are in no list
 # of a person's property: a change of theirs asks for no new run of a person. The sweep, which tests the scripts and needs
 # nobody, is owed after a change of any file but a `.md`.
-PROPERTIES_1="holder package setup backup approval withdrawn look answers reads identity control pty swift pledgeappbuild pledgeapp appadmitted preserveappadmitted"
+PROPERTIES_1="holder package setup backup approval withdrawn look answers reads identity control pty swift pledgeappbuild pledgeapp pledgeappvpn appadmitted preserveappadmitted"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
 FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess refusals relay xpctarget form"
 PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
@@ -143,6 +144,7 @@ title_of() {
     swift) echo "the Swift tests of the holder and the window" ;;
     pledgeappbuild) echo "pledge's app compiles on a Mac, and the front ends' checks pass there" ;;
     pledgeapp) echo "pledge's app as a person sees and uses it" ;;
+    pledgeappvpn) echo "pledge's app shows the VPN and takes its certificate (with M1 of vpn-profiles-on-a-mac)" ;;
     appadmitted) echo "a release's pledge lets the installed app in, and not its program signed ad hoc" ;;
     preserveappadmitted) echo "a release's pledge answers the installed preserve.app, and not its program signed ad hoc, and its window is drawn on a Mac with no site" ;;
     helper) echo "preserve's snapshot helper (grants of Full Disk Access)" ;;
@@ -179,6 +181,8 @@ paths_of() {
     sweep) echo ". :(exclude)*.md" ;;
     pledgeappbuild) echo "$app mac/apps/Sources/FrontChecks" ;;
     pledgeapp) echo "$app" ;;
+    # The app's files and what pledge says of the VPN: the commands, the state, the event, the profile.
+    pledgeappvpn) echo "$app $s/vpn_state.rs $s/vpn_renew.rs $s/vpn_retire.rs $s/vpn_profile.rs $s/vpn_key.rs $s/status.rs $s/events.rs" ;;
     # Who is let in. The app's signature itself is looked at by the package's checks (steps 39 and 40).
     appadmitted) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $s/package_form.rs mac/apps/bundle/pledge.plist" ;;
     preserveappadmitted) echo "$s/control_rules.rs $s/code_identity.rs $s/code_signature_mac.rs $s/peer.rs crates/p-ermit/src/peer.rs $s/package_form.rs $papp" ;;
@@ -233,6 +237,7 @@ needs_of() {
     swift) echo "mac-tests every -" ;;
     pledgeappbuild) echo "pledge-app part build" ;;
     pledgeapp) echo "pledge-app part look" ;;
+    pledgeappvpn) echo "vpn part app" ;;
     appadmitted) printf 'package step %s\n' 41 42 43 ;;
     preserveappadmitted) printf 'package step %s\n' 46 47 48 ;;
     helper) echo "helper checks -" ;;
@@ -346,7 +351,7 @@ plan() {
   if owed answers; then WINDOW_STEPS="$WINDOW_STEPS,4,5,7"; fi
   if owed reads; then WINDOW_STEPS="$WINDOW_STEPS,8,9,10,11,12"; fi
   WINDOW_STEPS=${WINDOW_STEPS#,}
-  if owed package || owed appadmitted || owed preserveappadmitted || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ] || [ -n "$FIRST_OWED" ]; then NEED_PKG=1; fi
+  if owed package || owed appadmitted || owed preserveappadmitted || owed pledgeappvpn || [ "$SETUP$APPROVAL$HELPER$BOUND" != 0000 ] || [ -n "$FIRST_OWED" ]; then NEED_PKG=1; fi
   if owed identity || owed control || owed service; then SIGNS=1; fi
   add() { MINUTES=$((MINUTES + $2)); PARTS="${PARTS:+$PARTS, }$1 $2"; }
   [ "$NEED_PKG" = 0 ] || add "sudo for the package" 1
@@ -361,6 +366,7 @@ plan() {
   ! owed answers || add "the window's endings" 1
   ! owed reads || add "the window's buttons" 3
   ! owed pledgeapp || add "pledge's app" 6
+  ! owed pledgeappvpn || add "pledge's app and the VPN, with the administrator" 15
   ! owed appadmitted || add "the installed app against the release's pledge" 2
   ! owed preserveappadmitted || add "the installed preserve.app against the release's pledge, and its window" 3
   [ "$HELPER" = 0 ] || add "the snapshot helper and Full Disk Access" 10
@@ -397,7 +403,7 @@ print_list() {
   if owed holder; then
     echo "NOT run by this session: the key holder, owed above, has a run of its own, from crates/p-ledge/mac: sh hand-test/run.sh"
   fi
-  echo "Not part of this session: the VPN profiles (shown at a site's first dial)."
+  echo "Not part of this session: the VPN profiles but for pledge's app's part of them (the site's first dial)."
   [ "$RC_NO" = 2 ] || echo "Not listed: preserve on a Mac, which is the second candidate's (--rc 2)."
 }
 
@@ -536,7 +542,7 @@ if owed pledgeappbuild || owed pledgeapp; then
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed (mac/apps/README.md says what the Mac needs)"
   done
 fi
-if owed pledgeappbuild || owed pledgeapp || owed appadmitted; then
+if owed pledgeappbuild || owed pledgeapp || owed pledgeappvpn || owed appadmitted; then
   ! pgrep -f 'pledge.app/Contents/MacOS/pledge-app' > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
 fi
 if owed appsetup || owed app || owed appaccess; then
@@ -1013,6 +1019,16 @@ if [ "$MINUTES" != 0 ]; then
       [ ! -e "$RECORDS/first-backup.state" ] || part "preserve's first backup: undo" first-backup sh "$RESERVE_HAND/first-backup-run.sh" --undo
     else
       not_run "preserve's first backup and restore" "the package is not installed"
+    fi
+  fi
+  # With the administrator at hand, as the VPN profiles' own run needs (crates/p-ledge/doc/vpn-on-a-mac.md): the installed app
+  # takes the certificate and retires the key in this run's place of the command line.
+  if owed pledgeappvpn; then
+    if [ "$INSTALLED" = 1 ]; then
+      part "pledge's app and the VPN" vpn sh "$PLEDGE_HAND/vpn-run.sh" --app --tag "$TAG"
+      [ ! -e "$RECORDS/vpn.state" ] || part "pledge's app and the VPN: undo" vpn sh "$PLEDGE_HAND/vpn-run.sh" --undo
+    else
+      not_run "pledge's app and the VPN" "the package is not installed"
     fi
   fi
   if [ -e "$RECORDS/package.state" ]; then
