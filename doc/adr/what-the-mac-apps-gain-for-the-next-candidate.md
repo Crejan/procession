@@ -2,10 +2,12 @@
 id: what-the-mac-apps-gain-for-the-next-candidate
 title: For the next candidate pledge's app shows and takes the VPN over the commands pledge already has; preserve's app changes sources, excludes, schedule and retention within the site's bounds through four requests of the daemon's own; the last snapshot's count and size come from the engine's summary; each app notifies only what a person must act on, in fixed words
 date: 2026-12-18
-status: proposed
+status: accepted
 ---
 
 # For the next candidate pledge's app shows and takes the VPN over the commands pledge already has; preserve's app changes sources, excludes, schedule and retention within the site's bounds through four requests of the daemon's own; the last snapshot's count and size come from the engine's summary; each app notifies only what a person must act on, in fixed words
+
+Accepted by the mayor on 2026-12-18 as the working out of the operator's decision of that day.
 
 Sources are `path:line` at commit `4a2b4f5` of `agent/main`.
 
@@ -30,8 +32,8 @@ What stands today:
   (`crates/p-ledge/src/status.rs:46-70`), the commands `vpn.certificate`,
   `vpn.profile` and `vpn.retire` (`crates/p-ledge/SPEC.md:1340-1372`,
   `:1424-1429`, `:112-130`), the renewal (`:1375-1408`) and the record's
-  events `vpn-key-created` to `vpn-renewal-refused` (`:854-866`). None of it
-  has run on a Mac (`:45-47`). pledge's app may call every command; preserve's
+  events `vpn-key-created` to `vpn-renewal-refused` (`:854-866`). The
+  SPEC marks it as not yet shown on a Mac (`:45-47`). pledge's app may call every command; preserve's
   app none of `vpn.*` (`crates/p-ledge/src/control_rules.rs:40-62`,
   `crates/p-ledge/SPEC.md:967-981`).
 - Two members are sentences, not codes: the renewal's `why` is the text a
@@ -462,6 +464,7 @@ keeps the person's ownership.
    "nothing starts it" changes, the menu bar item is there after login, and the
    person can switch it off. Waiting on it: g, and the hand property
    `loginitem`.
+   *answered: (a), accepted by the mayor on 2026-12-18 and named to the operator, who can object: each app registers itself as a login item at its first start, with a switch in the app.*
 2. **May a person back up paths outside their home** (another volume,
    `/Users/Shared`) to the site's repository? Atticus's pattern is "an include
    list, default the user's home" (`crates/p-reserve/SPEC.md:482-483`), which
@@ -471,6 +474,7 @@ keeps the person's ownership.
    Recommendation: (b) for this candidate; (a) later where a site asks.
    Waiting on it: the bound in point 2 (the daemon refuses outside the home
    until it is decided).
+   *answered: (b), accepted by the mayor on 2026-12-18 and named to the operator, who can object: a person backs up only paths inside their home in this candidate.*
 3. **May a person shorten the retention where the site sets none**, down to
    one snapshot? Each prune then forgets the rest, which cannot be undone in
    preserve; any program of the person's account can ask it
@@ -480,9 +484,11 @@ keeps the person's ownership.
    and the provider's snapshots stand behind. Consequence of (b): a bound the
    SPEC does not have. Waiting on it: nothing; (a) is built unless the
    operator says (b).
+   *answered: (a), accepted by the mayor on 2026-12-18 and named to the operator, who can object: a person may shorten the retention within the rules where the site sets none.*
 4. **May a person pause the schedule?** Not offered in this record.
    Recommendation: no pause in this candidate; the bounds keep backups within
    the site's freshness. Waiting on it: nothing.
+   *answered: no pause of the schedule in this candidate, accepted by the mayor on 2026-12-18 and named to the operator, who can object.*
 
 ## Consequences
 
