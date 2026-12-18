@@ -133,6 +133,8 @@ public enum PledgeEvent: Equatable, Sendable {
     case entry(RecordEntry)
     /// A job changed.
     case job
+    /// `status.vpn`, whole, because it changed (the renewal's state included, which no entry of the record carries).
+    case vpn(JSONValue)
     /// pledge dropped this subscriber for not keeping up: subscribe again and read what is missing.
     case lost
     /// An event this app does not know.
@@ -148,6 +150,7 @@ public enum PledgeEvent: Equatable, Sendable {
         }
         switch name {
         case "job": return .job
+        case "vpn": return .vpn(message["data"])
         case "lost": return .lost
         default: return .unknown(name)
         }

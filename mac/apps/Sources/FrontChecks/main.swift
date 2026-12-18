@@ -34,6 +34,7 @@ guard let made = template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddres
 let scratch = String(cString: made)
 
 clientChecks(scratch: scratch)
+vpnChecks()
 windowChecks(scratch: scratch)
 if let pledge {
     pledgeChecks(pledge: pledge, scratch: scratch)

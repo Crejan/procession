@@ -57,7 +57,7 @@ public enum Words {
     public static func failed(_ action: PledgeAction, _ error: PledgeError) -> String {
         let why: String
         switch error {
-        case .refused(let word): why = code(word)
+        case .refused(let word): why = action.refusal(word) ?? code(word)
         // The command was sent: whether it took effect is not known.
         case .timedOut, .dropped: why = "no answer came: look at the list to see whether it was done"
         default: why = down(error)

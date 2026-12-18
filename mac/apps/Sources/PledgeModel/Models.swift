@@ -34,6 +34,8 @@ public struct PledgeStatus: Equatable, Sendable {
     /// `nil` where no broker is configured.
     public let brokerConnected: Bool?
     public let ability: PledgeAbility
+    /// What pledge was set up for as to the VPN; `nil` where the bundle names none. The event `vpn` replaces it whole.
+    public var vpn: VpnStatus?
 
     public init(_ data: JSONValue) throws {
         guard let version = outside(data["version"]) else { throw PledgeError.badAnswer("status without version") }
@@ -46,6 +48,7 @@ public struct PledgeStatus: Equatable, Sendable {
         pinNotice = outside(data["pin_notice"])
         brokerConnected = data["broker"].isNull ? nil : (data["broker"]["connected"].bool ?? false)
         ability = PledgeAbility(data["protocol"])
+        vpn = VpnStatus(data["vpn"])
     }
 }
 

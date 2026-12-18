@@ -22,7 +22,7 @@ public struct Stale: OptionSet, Sendable {
         default: return .all
         }
         let name = entry.event ?? ""
-        if name.hasPrefix("key-") { return [.status, .keys] }
+        if name.hasPrefix("key-") || name.hasPrefix("vpn-") { return [.status, .keys] }
         if name.hasPrefix("program-") { return [.status, .programs] }
         if name.hasPrefix("delegation-") || name == "issuing-refused" || name == "agent-muted" {
             return [.status, .delegations]
@@ -39,6 +39,10 @@ public enum PledgeAction: Equatable, Sendable {
     case block(Outside)
     case forget(Outside)
     case withdraw(Outside)
+    /// `file` is the certificate file the person picked, as base64 (`VpnCertificateFile`).
+    case takeVpnCertificate(file: String)
+    case openVpnProfile
+    case retireVpn
 
     public var command: String {
         switch self {
@@ -48,6 +52,18 @@ public enum PledgeAction: Equatable, Sendable {
         case .block: return "programs.block"
         case .forget: return "programs.forget"
         case .withdraw: return "agents.withdraw"
+        case .takeVpnCertificate: return "vpn.certificate"
+        case .openVpnProfile: return "vpn.profile"
+        case .retireVpn: return "vpn.retire"
+        }
+    }
+
+    /// How long the app waits for the answer. `vpn.certificate` and `vpn.profile` wait up to five minutes for the
+    /// system's question about trusting the site's root, and `vpn.retire` for the person's presence.
+    var wait: TimeInterval {
+        switch self {
+        case .takeVpnCertificate, .openVpnProfile, .retireVpn: return 330
+        default: return PledgeControl.asksThePerson
         }
     }
 
@@ -58,14 +74,20 @@ public enum PledgeAction: Equatable, Sendable {
         case .admit(let program): return ["program": .string(program.raw), "scope": .string("generally")]
         case .block(let program), .forget(let program): return ["program": .string(program.raw)]
         case .withdraw(let delegation): return ["delegation": .string(delegation.raw)]
+        case .takeVpnCertificate(let file): return ["file": .string(file)]
+        case .openVpnProfile, .retireVpn: return [:]
         }
     }
+
+    /// The words for a code this action's command refused with, where the app has its own.
+    func refusal(_ code: String) -> String? { VpnWords.refusal(command: command, code: code) }
 
     var stale: Stale {
         switch self {
         case .createSharedKey, .retireKey: return [.status, .keys]
         case .admit, .block, .forget: return [.status, .programs]
         case .withdraw: return [.status, .delegations]
+        case .takeVpnCertificate, .openVpnProfile, .retireVpn: return [.status, .keys]
         }
     }
 
@@ -77,6 +99,9 @@ public enum PledgeAction: Equatable, Sendable {
         case .block(let program): return "Block \(program.shown)"
         case .forget(let program): return "Forget the rule for \(program.shown)"
         case .withdraw(let delegation): return "Withdraw the delegation \(delegation.shown)"
+        case .takeVpnCertificate: return "Take the VPN certificate"
+        case .openVpnProfile: return "Open the VPN profile"
+        case .retireVpn: return "Retire the VPN key"
         }
     }
 }
@@ -92,6 +117,10 @@ public struct PledgeSnapshot: Equatable, Sendable {
     public var link: Link = .connecting
     public var status: PledgeStatus?
     public var keys: [PledgeKey] = []
+    /// What `keys.list` says of the VPN key; `nil` where pledge holds none.
+    public var vpnKey: VpnKey?
+    /// What the app's own last call of the VPN told, which no later state says.
+    public var vpnAfter: VpnAfter?
     public var programs: [ProgramRule] = []
     public var delegations: [Delegation] = []
     public var brokerAsOf: Outside?
@@ -185,9 +214,11 @@ public final class PledgeSession: @unchecked Sendable {
         }
         DispatchQueue.global().async { [self] in
             var failure: String?
+            var after: VpnAfter?
             do {
                 // Most may wait for the person, in pledge's dialog or at the key holder.
-                _ = try control.call(action.command, action.arguments, within: PledgeControl.asksThePerson)
+                let answer = try control.call(action.command, action.arguments, within: action.wait)
+                after = Self.vpnAfter(of: action, answer)
             } catch let error as PledgeError {
                 failure = Words.failed(action, error)
             } catch {
@@ -196,12 +227,30 @@ public final class PledgeSession: @unchecked Sendable {
             change {
                 $0.waiting.removeAll { $0 == action }
                 $0.lastFailure = failure
+                if let after { $0.vpnAfter = after }
             }
             reader.async { [self] in readAgain(action.stale, current) }
         }
     }
 
+    /// What a successful call of the VPN tells that no state says: whether the system listed the profile and trusts the
+    /// site's root, or that the key is gone (and with it everything the row could show).
+    static func vpnAfter(of action: PledgeAction, _ answer: JSONValue) -> VpnAfter? {
+        switch action {
+        case .takeVpnCertificate, .openVpnProfile:
+            guard let opened = answer["opened"].bool, let trusted = answer["trusted"].bool else { return nil }
+            return .handedOver(opened: opened, trusted: trusted)
+        case .retireVpn:
+            return .retired(site: answer["site"].string.map(Outside.init))
+        default:
+            return nil
+        }
+    }
+
     public func dismissFailure() { change { $0.lastFailure = nil } }
+
+    /// Says why the app itself did not send something, for instance a file it will not read.
+    public func report(_ failure: String) { change { $0.lastFailure = failure } }
 
     /// Reads the entries before the first one held.
     public func readOlderRecord() {
@@ -288,6 +337,10 @@ public final class PledgeSession: @unchecked Sendable {
                     if !fits { try reader.sync { try fillMissing(current) } }
                 }
                 stale.formUnion(Stale.after(entry))
+            case .vpn(let data):
+                // The whole of `status.vpn`; the key's side is in `keys.list`.
+                change { $0.status?.vpn = VpnStatus(data) }
+                stale.formUnion(.keys)
             case .job, .unknown:
                 stale = .all
             case .lost:
@@ -345,21 +398,32 @@ public final class PledgeSession: @unchecked Sendable {
             }
         }
         let status = try part(.status, "status") { try PledgeStatus(control.call("status")) }
-        let keys = try part(.keys, "keys.list") { try PledgeKey.list(control.call("keys.list")) }
+        let keys = try part(.keys, "keys.list") {
+            let data = try control.call("keys.list")
+            return (try PledgeKey.list(data), VpnKey(data["vpn"]))
+        }
         let programs = try part(.programs, "programs.list") { try ProgramRule.list(control.call("programs.list")) }
         let delegations = try part(.delegations, "agents.list") { try allDelegations() }
         change {
             guard current == generation else { return }
             for command in asked { $0.unread[command] = unread[command] }
             if let status { $0.status = status }
-            if let keys { $0.keys = keys }
+            if let keys {
+                $0.keys = keys.0
+                $0.vpnKey = keys.1
+                // A key that is there again (a setup) is not retired any more.
+                if keys.1 != nil, case .retired? = $0.vpnAfter { $0.vpnAfter = nil }
+            }
             if let programs { $0.programs = programs }
             if let delegations {
                 $0.delegations = delegations.0
                 $0.brokerAsOf = delegations.1
             }
             // Nothing old is shown as the present.
-            if unread["keys.list"] != nil { $0.keys = [] }
+            if unread["keys.list"] != nil {
+                $0.keys = []
+                $0.vpnKey = nil
+            }
             if unread["programs.list"] != nil { $0.programs = [] }
             if unread["agents.list"] != nil {
                 $0.delegations = []

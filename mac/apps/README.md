@@ -12,7 +12,7 @@ and no updater: a new release comes by the package.
 | `SocketClient` | for both apps: the line transport of a Unix socket, JSON values, text from outside, text a daemon has escaped | Foundation |
 | `AppFrame` | for both apps: components, the window with its side bar, the menu bar item | SwiftUI, a Mac |
 | `PledgeModel` | pledge's side of `control.sock`: commands, events, the record, the session that keeps the state current | Foundation |
-| `PledgeApp` (`pledge-app`) | pledge's app: keys, programs, delegations, the record | SwiftUI, a Mac |
+| `PledgeApp` (`pledge-app`) | pledge's app: keys, the VPN, programs, delegations, the record | SwiftUI, a Mac |
 | `PreserveModel` | preserve's side of its socket: state and events, jobs, reading and restore, and what the setup asks of pledge | Foundation |
 | `PreserveApp` (`preserve-app`) | preserve's app: backup, snapshots, jobs, repository, setup | SwiftUI, a Mac |
 | `FrontChecks` (`front-checks`) | the checks of what needs no Apple framework | Foundation |
@@ -98,7 +98,11 @@ For pledge's app, `crates/p-ledge/mac/hand-test/app-run.sh`, from the root of th
 Mac, builds, runs `front-checks`, shows the app against a `pledge` of the
 checkout and asks the person only what needs eyes. At a release candidate it is a
 part of the one session (`ci/hand-test/session.sh`, whose `--list` names its two
-properties and minutes). That a release's `pledge` lets the installed app in, and
+properties and minutes). The VPN row needs a site with a VPN, which a pledge of the checkout has
+none: the property `pledgeappvpn` is shown by `crates/p-ledge/mac/hand-test/vpn-run.sh --app`, with
+the installed app against a pledge of the run, in the place of the command line for taking the
+certificate and retiring the key (`crates/p-ledge/doc/vpn-on-a-mac.md`, steps 37 to 39). What the
+guest checks of it is `the_vpn_row_is_worded_from_codes_only` in `front-checks`. That a release's `pledge` lets the installed app in, and
 not its program signed ad hoc, is a part of the package's hand check instead
 (`crates/p-ledge/mac/hand-test/package-run.sh --phase app`, a third property).
 
@@ -115,13 +119,33 @@ person's own preserve and pledge, in
 `swift run pledge-app [--socket-dir D]` on a Mac, macOS 13 or later. It finds
 `control.sock` where `pledge` the command line finds it.
 
-- It shows the keys, the programs that are admitted or blocked, the delegations
-  and the record, and keeps them current by `events.subscribe`. Where pledge is
-  not connected it shows nothing, not what it showed before.
+- It shows the keys, the VPN, the programs that are admitted or blocked, the
+  delegations and the record, and keeps them current by `events.subscribe`
+  (the event `vpn` carries the whole of `status.vpn`, the renewal's state
+  included). Where pledge is not connected it shows nothing, not what it showed
+  before.
 - It can make a shared key, retire a key, admit, block or forget a program and
   withdraw a delegation. What widens something waits for pledge's own question.
-  Setting pledge up, the other keys, starting an agent and the VPN stay with the
-  command line.
+  Setting pledge up, the other keys and starting an agent stay with the command
+  line.
+- **The VPN** is one row "VPN" in the keys pane, and no row where pledge was set
+  up with no VPN. It is worded from codes only (`status.vpn`, `keys.list`'s
+  `vpn`, the renewal's `cause`); pledge's own sentences (`why`, `problem`,
+  `told`) and the path of the profile it wrote are never shown. The row says
+  where the key stands (no certificate yet, a certificate until a date, a
+  profile written or a renewed one that waits, how the renewal stands) and has
+  the one button that goes with it: "Take certificate file..." (an open panel
+  for one file of at most 16 KiB, sent as base64 to `vpn.certificate`), "Open
+  profile" (`vpn.profile`), or, where the key cannot be used, "Retire VPN
+  key..." (`vpn.retire`, after an alert in the app; pledge asks the person's
+  presence). "Retire VPN key..." is in the row's menu in every state with a key.
+  After a certificate that has ended there is no button but that one. A call
+  that waits for macOS's question about trusting the site's root (up to five
+  minutes) is shown as running and holds no window. The profile is installed in
+  System Settings by the person: macOS installs no profile silently, and the
+  app says so, and that the profile `<site> VPN` is removed there after a
+  retirement. Which commands the app may call is pledge's rule per command and
+  peer and does not change: preserve's app has no `vpn.*`.
 - A release's pledge admits it only as `de.c-it-work.procession.pledge.app`,
   signed by pledge's team, with the hardened runtime and nothing that lets code
   in (`crates/p-ledge/SPEC.md`, section 7). Run unsigned, it works with a pledge

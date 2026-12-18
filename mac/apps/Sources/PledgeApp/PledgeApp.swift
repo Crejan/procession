@@ -43,6 +43,7 @@ final class PledgeViewModel: ObservableObject, @unchecked Sendable {
     func perform(_ action: PledgeAction) { session?.perform(action) }
     func readOlderRecord() { session?.readOlderRecord() }
     func dismissFailure() { session?.dismissFailure() }
+    func report(_ failure: String) { session?.report(failure) }
 
     var menuLine: String {
         switch snapshot.link {
