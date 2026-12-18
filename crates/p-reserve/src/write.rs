@@ -303,13 +303,15 @@ fn undeclared_children(
 ///
 /// With a `deadline` the store runs in a child process of its own (`preserve __store`, [`store_child`]) in a process
 /// group, which is killed at the deadline: the engine runs in this process and cannot be stopped from outside, and the
-/// ssh of an SFTP target is a grandchild that must go with it. `child` is the program that is started for it.
+/// ssh of an SFTP target is a grandchild that must go with it. `child` is the program that is started for it, and
+/// `clock` is the time the deadline is measured on (a test moves its own).
 pub(crate) fn back_up_dataset(
     config: &Config,
     pair: &Pair,
     machine: &Machine,
     wait: Duration,
     child: &Path,
+    clock: &dyn Fn() -> Instant,
 ) -> Result<Backed, Stopped> {
     let failed = |detail: String| Stopped::from(Failure { outcome: Outcome::Failed, detail, cause: None });
     let (source, dataset) = config
@@ -341,7 +343,8 @@ pub(crate) fn back_up_dataset(
         }
         Ok(patterns) => match (dataset.deadline, &config.loaded_from) {
             (Some(seconds), Some(file)) => {
-                store_in_child(child, file, &source.name, &target.name, &snapshot, Duration::from_secs(seconds))
+                let deadline = Duration::from_secs(seconds);
+                store_in_child(child, file, &source.name, &target.name, &snapshot, deadline, clock)
             }
             _ => crate::repo::engine_for_backup(&at, &password).and_then(|engine| {
                 let tags = zfs::tags(&dataset.dataset, &snapshot);
@@ -433,6 +436,11 @@ enum Told {
     Refused { outcome: Outcome, detail: String },
 }
 
+/// The clock a store's deadline is measured on: the real one. A test passes a clock of its own in its place.
+pub(crate) fn real_time() -> Instant {
+    Instant::now()
+}
+
 /// The program the child is started as: this one.
 pub(crate) fn store_program() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/proc/self/exe"))
@@ -447,6 +455,7 @@ fn store_in_child(
     target: &str,
     snapshot: &str,
     deadline: Duration,
+    clock: &dyn Fn() -> Instant,
 ) -> Result<BackupSummary, Failure> {
     use p_ermit::spawn::StdioOnly as _;
     let failed = |detail: String| Failure { outcome: Outcome::Failed, detail, cause: None };
@@ -472,11 +481,11 @@ fn store_in_child(
             text
         })
     });
-    let until = Instant::now() + deadline;
+    let until = clock() + deadline;
     let status = loop {
         match started.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if clock() < until => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 // SAFETY: `killpg` takes the number of the group this call started and no pointer.
                 unsafe { libc::killpg(group, libc::SIGKILL) };
@@ -537,7 +546,7 @@ pub(crate) fn back_up_waiting(
         return back_up_dump(config, &source.name, dump, target, &password);
     }
     if source.zfs.is_some() {
-        return back_up_dataset(config, pair, machine, wait, &store_program());
+        return back_up_dataset(config, pair, machine, wait, &store_program(), &real_time);
     }
     // What a Mac leaves out, read now and refused before anything is opened or stored: a person's file that cannot be
     // used is no reason to take the default list in its place.
@@ -1053,6 +1062,7 @@ mod zfs_tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
+    use crate::guard::until;
     use p_reserve_core::engine::Engine;
     use p_reserve_core::rustic::{Location, Reprovisioned, RusticEngine, reprovision};
     use p_reserve_core::zfs::Zfs;
@@ -1329,18 +1339,45 @@ mod zfs_tests {
 
     #[test]
     fn a_store_past_its_deadline_fails_its_pair_ends_every_process_of_its_group_and_releases_the_mount() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
         let w = World::new(&["dpool/home"], "deadline = 1", "");
         let pids = w.root.join("pids");
         let stub = w.root.join("hangs.sh");
         write_mode(&stub, &format!("#!/bin/sh\nsleep 600 &\necho $! > {}\nexec sleep 600\n", pids.display()), 0o755);
         let pair = Pair::new("dpool-home", "good");
-        let stopped = match back_up_dataset(
-            &w.config(),
-            &pair,
-            &w.machine(w.zfs(&["dpool/home"], None)),
-            Duration::ZERO,
-            &stub,
-        ) {
+        // The deadline is measured on a clock of the test's own: it stands still until the stub has recorded the
+        // process it started, and from then on every reading is two seconds later than the one before, so that the
+        // deadline of one second is passed whenever the store looks, and no machine is too slow for the stub to have
+        // got that far in time.
+        let armed = AtomicBool::new(false);
+        let passed = AtomicU64::new(0);
+        let base = Instant::now();
+        let clock = || {
+            if armed.load(Ordering::SeqCst) {
+                passed.fetch_add(2, Ordering::SeqCst);
+            }
+            base + Duration::from_secs(passed.load(Ordering::SeqCst))
+        };
+        let (stopped, grandchild) = std::thread::scope(|scope| {
+            let recorded = scope.spawn(|| {
+                let grandchild: u32 = until("the stub's record of the process it started", || {
+                    fs::read_to_string(&pids).ok().and_then(|text| text.trim().parse().ok())
+                });
+                armed.store(true, Ordering::SeqCst);
+                grandchild
+            });
+            let stopped = back_up_dataset(
+                &w.config(),
+                &pair,
+                &w.machine(w.zfs(&["dpool/home"], None)),
+                Duration::ZERO,
+                &stub,
+                &clock,
+            );
+            // A store that ends by itself never moves the clock: the thread would wait on, and the guard names it.
+            (stopped, recorded.join().unwrap())
+        });
+        let stopped = match stopped {
             Err(stopped) => stopped,
             Ok(_) => panic!("a store that never ends was stored"),
         };
@@ -1351,9 +1388,11 @@ mod zfs_tests {
             stopped.detail
         );
         assert_eq!(w.calls(), ["mount dpool/home@new", "unmount home"]);
-        let grandchild: u32 = fs::read_to_string(&pids).unwrap().trim().parse().unwrap();
-        let alive = fs::read_to_string(format!("/proc/{grandchild}/stat")).is_ok_and(|stat| !stat.contains(") Z "));
-        assert!(!alive, "the process the child started is gone with it");
+        // The kill is a signal: the process is gone when the kernel has done with it, which no call here waits for.
+        until("the process the child started is gone with it", || {
+            let alive = fs::read_to_string(format!("/proc/{grandchild}/stat")).is_ok_and(|stat| !stat.contains(") Z "));
+            (!alive).then_some(())
+        });
     }
 
     #[test]
@@ -1388,7 +1427,14 @@ mod zfs_tests {
         let said = |body: &str, exit: u8| {
             let stub = w.root.join("says.sh");
             write_mode(&stub, &format!("#!/bin/sh\ncat > /dev/null\necho '{body}'\nexit {exit}\n"), 0o755);
-            back_up_dataset(&w.config(), &pair, &w.machine(w.zfs(&["dpool/home"], None)), Duration::ZERO, &stub)
+            back_up_dataset(
+                &w.config(),
+                &pair,
+                &w.machine(w.zfs(&["dpool/home"], None)),
+                Duration::ZERO,
+                &stub,
+                &real_time,
+            )
         };
         let stored = said(r#"{"snapshot":"abc","added_bytes":5,"unreadable":2,"files":9}"#, 0).ok().unwrap();
         assert_eq!(
