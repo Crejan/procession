@@ -423,6 +423,7 @@ print_list() {
     echo "NOT run by this session: the key holder, owed above, has a run of its own, from crates/p-ledge/mac: sh hand-test/run.sh"
   fi
   echo "Not part of this session: the VPN profiles but for pledge's app's part of them (the site's first dial)."
+  [ "$RC_NO" != 2 ] || echo "Not part of this session, its own script after it: the switch of an adopted repository (adopted_repository_opens_only_for_preserve, crates/p-reserve/mac/hand-test/switch-run.sh), about 15 minutes of a person (estimate), once per repository, and the package installed for keeps first."
   [ "$RC_NO" = 2 ] || echo "Not listed: preserve on a Mac, which is the second candidate's (--rc 2)."
 }
 
@@ -518,7 +519,7 @@ if [ -n "$(left)" ]; then
   refuse "an earlier run left what is listed above: sh ci/hand-test/session.sh --undo"
 fi
 
-TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0 NO_TARGET=0 PASSWORD_BEFORE=0
+TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0 NO_TARGET=0 PASSWORD_BEFORE=0 FIRST_RECORD=''
 # preserve's first backup runs against the person's own pledge: where that keeps no backup target, none of it can be shown.
 if [ ! -f "$HOME/Library/Application Support/pledge/backup/site.json" ]; then
   kept=''
@@ -685,6 +686,12 @@ part() {
     note "its record: $RECORDS/$f"
     verdicts "$RECORDS/$f" | redact | sed 's/^/  | /' >> "$RECORD"
   done
+  # This session's own record of preserve's first backup, which the switch's lines below rest on.
+  if [ "$prefix" = first-backup ]; then
+    FIRST_RECORD=$(ls "$RECORDS" | grep "^first-backup-.*\.log$" | while IFS= read -r f; do
+      grep -qxF "$f" "$WORK/before" || printf '%s\n' "$RECORDS/$f"
+    done | tail -n 1)
+  fi
   NOW=''
 }
 
@@ -822,10 +829,26 @@ finish_record() {
   fi
 }
 
+# switch_lines: where this session's own record of preserve's first backup shows what the switch rests on (the site's path
+# answered wrong-password, first, account and refusals as expected, for this commit), the commands of the steps after the
+# session (doc/adr/a-macs-hand-session-writes-only-beside-a-real-repository-and-the-switch-follows-it.md, section 3). Else
+# nothing: the session names the switch only where it can show that much, and asks the person nothing.
+switch_lines() {
+  [ "$RC_NO" = 2 ] && [ -n "$FIRST_RECORD" ] && [ -f "$FIRST_RECORD" ] || return 0
+  for p in first account refusals; do grep -qx "$p: as expected" "$FIRST_RECORD" || return 0; done
+  grep -qx "the site's path, read only with your own target: wrong-password" "$FIRST_RECORD" || return 0
+  [ "$(sed -n 's/^commit: //p' "$FIRST_RECORD" | tail -n 1)" = "$HEAD_COMMIT" ] || return 0
+  say ""
+  say "This Mac can be switched from Atticus to preserve in the repository at the site's path (once, and not to be undone: Atticus's key is deleted)."
+  say "Step 3, install this release's package for keeps, in Terminal: sudo installer -pkg $PKG -target /"
+  say "Step 4, once the provider's box has a snapshot and Atticus's backups and prune are off: cd $ROOT && sh crates/p-reserve/mac/hand-test/switch-run.sh"
+}
+
 # leave CODE: the last line is the record's path; where a work directory of a hand script is left, a line for each after it.
 leave() {
   trap - EXIT
   rm -rf "${WORK:?}"
+  switch_lines
   say "the record, to send back:"
   say "$RECORD"
   work_dirs_left | while IFS= read -r line; do say "$line"; done

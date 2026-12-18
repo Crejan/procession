@@ -173,6 +173,7 @@ ci/hand-test/session.sh	*	hand	*	a script a person runs; it names records by the
 crates/p-reserve/mac/hand-test/first-backup-run.sh	*	hand	*	a script a person runs against the real programs; its waits are for them
 crates/p-reserve/mac/hand-test/helper-run.sh	*	hand	*	a script a person runs against the real programs; its waits are for them
 crates/p-reserve/mac/hand-test/sftp-run.sh	*	hand	*	a script a person runs against the real programs; its waits are for them
+crates/p-reserve/mac/hand-test/switch-run.sh	*	hand	*	a script a person runs against the real programs; its waits are for the person and the real system
 crates/p-reserve/examples/helper-drive.rs	*	hand	*	a driver a person runs against the real programs; its waits are for them
 crates/p-reserve-core/examples/mac-probe.rs	*	hand	*	a probe a person runs on a Mac; its waits are for the real system
 

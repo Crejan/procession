@@ -192,6 +192,31 @@ has no quota per account. It also opens the
 installed `preserve.app` against that preserve (above), puts a marker of its own
 on the clipboard and takes only the length of what is there.
 
+### The switch of a Mac to preserve in Atticus's repository
+
+`crates/p-reserve/mac/hand-test/switch-run.sh` is not a part of the session: it is its
+own script, run once per repository after the session, with the release's package
+installed for keeps (`doc/adr/a-macs-hand-session-writes-only-beside-a-real-repository-and-the-switch-follows-it.md`,
+section 3; the order is point 5 of
+`crates/p-reserve/adr/on-a-mac-preserve-takes-over-an-existing-repository-by-adding-its-own-key.md`).
+The session's last lines name its two commands (`sudo installer -pkg ... -target /`, then
+`sh crates/p-reserve/mac/hand-test/switch-run.sh`) where this session's first backup record
+shows `first`, `account` and `refusals` as expected and the site's path answering
+`wrong-password`. The property is `adopted_repository_opens_only_for_preserve`:
+after the adoption preserve's password alone lists the snapshots Atticus wrote, Atticus's next
+start ends with its repository refusing its password, and preserve's first run adds no more
+than what changed since Atticus's last snapshot. About 15 minutes of a person (an estimate): the
+questions about Atticus's settings, the provider's snapshot, Atticus's password at preserve's
+prompt, the dry run's list of what preserve would forget, and Atticus's refusal; the first run
+needs nobody (it reads little where a parent is found, the whole home where none is). Before the
+typed word `switch` nothing is changed at the provider and a stop starts preserve's launch
+agent again; from it on a stop or an interruption says what was done and what is next, and the same
+command goes on from there. The record is `~/procession-archives/hand-checks/switch-<time>.log`
+and holds adopt's ids, the dry run's counts, the first run and the person's answers, no password
+and no key. The property is not owed again by a change of code: the switch is once per
+repository. Its flow test, against stand-ins:
+`crates/p-reserve/mac/hand-test/tests/switch-run-test.sh`.
+
 ## The flow tests in the sweep
 
 A hand script's flow test, in the directory `tests` beside it, runs against

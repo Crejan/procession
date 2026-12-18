@@ -116,7 +116,9 @@ case $me in
     printf 'HEAD:        %s\nok      one\nall checks as expected, for commit %s\n' "$head" "$head" > "$log" ;;
   first-backup)
     if [ "$undo" = 1 ]; then rm -rf "${R:?}/first-backup.state"; [ -e "$HOME/dirs-stay" ] || rm -rf "${work:?}"; exit 0; fi
-    { printf 'HEAD: %s\n== result\n' "$head"
+    { printf 'HEAD: %s\ncommit: %s\n' "$head" "$head"
+      [ ! -e "$HOME/site-wrong-password" ] || echo "the site's path, read only with your own target: wrong-password"
+      printf '== result\n'
       for p in $(echo "$only" | tr ',' ' '); do
         if [ "$p" = pruned ] && [ -e "$HOME/pruned-waits" ]; then echo "$p: not shown"; else echo "$p: as expected"; fi
       done
@@ -447,6 +449,19 @@ commit sftp
 session "$T/yes" --rc 2
 check "a changed file runs the properties that are about it, and no other" \
   'called "first-backup --only first,account,pruned,refusals,relay --team" || { cat "$T/out" "$CALLS"; false; }'
+fresh
+target_kept
+: > "$HOME_DIR/site-wrong-password"
+session "$T/yes" --rc 2
+check "the switch is named with its two commands where this session's first backup shows the site's path answering wrong-password, and the record is still the last line" \
+  '[ "$RC" = 0 ] && grep -q "^Step 3, install this release.s package for keeps, in Terminal: sudo installer -pkg .*-target /$" "$T/out" \
+    && grep -q "^Step 4, .*sh crates/p-reserve/mac/hand-test/switch-run.sh$" "$T/out" && [ -f "$(record)" ] || { cat "$T/out" "$CALLS"; false; }'
+rm "$HOME_DIR/site-wrong-password"
+fresh
+target_kept
+session "$T/yes" --rc 2
+check "the switch is not named where the site's path did not answer wrong-password" \
+  '[ "$RC" = 0 ] && ! grep -q "^Step 4, " "$T/out" || { cat "$T/out" "$CALLS"; false; }'
 fresh
 target_kept
 mkdir -p "$HOME_DIR/Library/Application Support/p-reserve" && : > "$HOME_DIR/Library/Application Support/p-reserve/repository-password"
