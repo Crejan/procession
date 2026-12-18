@@ -32,6 +32,8 @@ crate p-layer '[features]' 'service-tests = []'
 : > "$d/repo/ci/clippy-sets.txt"
 # The sweep's step clock runs the package script, which here has no release to check (ci/package/tests/clock-test.sh).
 echo 'exit 0' > "$d/repo/ci/package/package.sh"
+# And the step the_workspace_compiles_for_a_mac, whose script names crates this workspace does not have (its own check is the step).
+echo 'exit 0' > "$d/repo/ci/sweep/mac-check.sh"
 cp "$sweep" "$d/repo/ci/sweep/sweep.sh" || exit 2
 cp "${sweep%/*}/tmpdir-check.sh" "$d/repo/ci/sweep/tmpdir-check.sh" || exit 2
 cp "${sweep%/*}/dependents.py" "$d/repo/ci/sweep/dependents.py" || exit 2
