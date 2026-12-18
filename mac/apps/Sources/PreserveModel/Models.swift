@@ -396,7 +396,7 @@ public struct PreserveStatus: Equatable, Sendable {
 
     public func job(_ id: String) -> PreserveJob? { jobs.first { $0.id == id } }
 
-    init(_ value: JSONValue) throws {
+    public init(_ value: JSONValue) throws {
         can = (value["can"].array ?? []).compactMap { $0.string }
         targets = try items(value["targets"], "targets", PreserveTarget.init)
         sources = try items(value["sources"], "sources", PreserveSource.init)

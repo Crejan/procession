@@ -1,4 +1,5 @@
 import AppFrame
+import Combine
 import Foundation
 import PledgeModel
 import SwiftUI
@@ -18,6 +19,7 @@ struct PledgeMacApp: App {
         MenuBarExtra("pledge", systemImage: "key") {
             MenuFrame(window: "main", line: model.menuLine) {
                 Button("Read again") { model.refresh() }
+                StartAtLoginToggle(model.alerts)
             }
         }
     }
@@ -27,17 +29,31 @@ struct PledgeMacApp: App {
 final class PledgeViewModel: ObservableObject, @unchecked Sendable {
     @Published private(set) var snapshot = PledgeSnapshot()
     private var session: PledgeSession?
+    /// What the app tells a person who has not opened it, and its login item.
+    let alerts = AppAlerts()
+    private var passing: AnyCancellable?
+    private var minute: Timer?
 
     init() {
         let path = PledgeSockets.controlSocket(
             arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         let started = PledgeSession(socketPath: path) { [weak self] snapshot in
             let model = self
-            DispatchQueue.main.async { model?.snapshot = snapshot }
+            DispatchQueue.main.async {
+                model?.snapshot = snapshot
+                model?.tell()
+            }
         }
         session = started
         started.start()
+        // A change of the alerts' own state (a permission, the login item) is a change of what the window draws.
+        passing = alerts.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        alerts.start()
+        // A state that lasts is told again after a day: the time passing is a change too.
+        minute = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.tell() }
     }
+
+    private func tell() { alerts.tell(states: PledgeAlerts.states(snapshot, now: Date())) }
 
     func refresh() { session?.refresh() }
     func perform(_ action: PledgeAction) { session?.perform(action) }
@@ -73,6 +89,7 @@ final class PledgeViewModel: ObservableObject, @unchecked Sendable {
         for (command, why) in snapshot.unread.sorted(by: { $0.key < $1.key }) {
             notices.append(Notice("pledge did not answer \(command): \(why)"))
         }
+        notices.append(contentsOf: alerts.notices(telling: "your VPN needs you"))
         return notices
     }
 }

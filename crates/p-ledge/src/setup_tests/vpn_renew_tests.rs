@@ -215,6 +215,7 @@ fn at_40_of_60_days_pledge_renews_with_the_certificate_keeps_the_key_and_writes_
     let status = vpn_status(&rig);
     assert_eq!((&status["profile"]["waits"], &status["renewal"]["state"]), (&json!(true), &json!("scheduled")));
     assert_eq!(status["profile"]["certificate_from"], "2027-02-12T00:00:00Z");
+    assert_eq!(status["profile"]["old_ends"], "2027-03-01T00:00:00Z", "the date the renewed profile waits until");
     // Done: pledge does not ask again.
     step(&rig.shared, &signer);
     assert_eq!(signer.connects(), 1);
@@ -227,7 +228,8 @@ fn at_40_of_60_days_pledge_renews_with_the_certificate_keeps_the_key_and_writes_
         (&json!(true), &json!(vpn_dir.join("harbor.mobileconfig").to_str()))
     );
     assert_eq!(opens(), 2);
-    assert_eq!(vpn_status(&rig)["profile"]["waits"], false);
+    let handed = vpn_status(&rig);
+    assert_eq!((&handed["profile"]["waits"], &handed["profile"]["old_ends"]), (&json!(false), &Value::Null));
 }
 
 #[test]

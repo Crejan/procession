@@ -66,8 +66,16 @@
 #              rules that keep fewer snapshots are counted by preserve (a dry run of the prune, nothing is forgotten) and
 #              asked once before they are saved, the standard retention comes back; and where p-reserve.toml declares
 #              the folders, the schedule or the retention the pane says so and offers no change.
-# A person is needed for first, asks, schedule, account, pruned, appsetup, app, appaccess, appcounts and appsettings;
-# those run first, and a bell says when you can go.
+#   notify     the_apps_notify_what_a_person_must_act_on_and_say_nothing_private: preserve's app asks macOS once for
+#              notifications (alerts and sound, no badge); a pair's first backup says "First backup done"; a
+#              ~/.backup_excludes with a line that cannot be used says "Backup needs your attention" and, on the lock
+#              screen, no path and no name; where the person refused notifications, the window says so and opens the
+#              system's settings. That an app outside the App Store posts with no entitlement is what this shows.
+#   loginitem  the_apps_start_at_login_and_the_person_can_stop_it: each app, preserve's and pledge's, registers itself as
+#              a login item at its first start (System Settings, General, Login Items), the menu's "Start at login"
+#              switches it off and it stays off at the next start of the app.
+# A person is needed for first, asks, schedule, account, pruned, appsetup, app, appaccess, appcounts, appsettings, notify
+# and loginitem; those run first, and a bell says when you can go.
 #
 # How some checks differ from the records' words:
 #   - mac_backup_logs_in_only_to_the_pinned_host changes the host key in pledge's copy of the target: a bundle is tagged
@@ -98,8 +106,8 @@ PRESERVE_AGENT=de.c-it-work.procession.preserve.serve
 TARGET_SERVICE=de.c-it-work.procession.pledge.target
 IMPOSTOR=de.c-it-work.procession.preserve.hand-test.impostor
 HELPER_RUN=/private/var/run/de.c-it-work.procession.preserve.helper
-EVERY="appsetup first asks schedule account pruned app appaccess appcounts appsettings refusals relay xpctarget form"
-ATTENDED="appsetup first asks schedule account pruned app appaccess appcounts appsettings"
+EVERY="appsetup first asks schedule account pruned app appaccess appcounts appsettings notify loginitem refusals relay xpctarget form"
+ATTENDED="appsetup first asks schedule account pruned app appaccess appcounts appsettings notify loginitem"
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
@@ -137,6 +145,13 @@ SOCKET=$PSTATE/p-reserve.sock
 SITE_JSON="$HOME/Library/Application Support/pledge/backup/site.json"
 APPB=$SYS/Applications/preserve.app
 APP_PROGRAM=$APPB/Contents/MacOS/preserve-app
+PLEDGE_APPB=$SYS/Applications/pledge.app
+PLEDGE_APP_PROGRAM=$PLEDGE_APPB/Contents/MacOS/pledge-app
+# What each app keeps of having offered its login item: the person's own record, which this run puts back to "not offered".
+LOGIN_DOMAIN_PRESERVE=de.c-it-work.procession.preserve.app
+LOGIN_DOMAIN_PLEDGE=de.c-it-work.procession.pledge.app
+LOGIN_KEY=de.c-it-work.procession.loginItemOffered
+LOCK_WAIT=${LOCK_WAIT:-10}
 # The one file the person restores with the app.
 APPOUT=$HOME/preserve-app-restored.txt
 APP_WAIT=${APP_WAIT:-180}
@@ -243,11 +258,15 @@ run this again once the administrator has enrolled you (person enrol --in-person
 [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$WORK" ] || refuse "$WORK is there: sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$SRC" ] || refuse "$SRC is there and this script did not just make it: look at it and move it away"
-if wants appsetup app appaccess appcounts appsettings; then
+if wants appsetup app appaccess appcounts appsettings notify loginitem; then
   for tool in open pbcopy pbpaste pgrep; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not there"; done
   [ -x "$APP_PROGRAM" ] || refuse "$APPB is not there: install the signed package of this commit first"
   ! pgrep -f "$APP_PROGRAM" > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
   [ ! -e "$APPOUT" ] && [ ! -L "$APPOUT" ] || refuse "$APPOUT is there: move it away, the run restores a file under that name"
+fi
+if wants loginitem; then
+  [ -d "$PLEDGE_APPB" ] || refuse "$PLEDGE_APPB is not there: install the signed package of this commit first"
+  ! pgrep -f "$PLEDGE_APP_PROGRAM" > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
 fi
 
 if [ -z "$IDENTITY" ] || [ -z "$TEAM" ]; then
@@ -710,6 +729,70 @@ p_appcounts() {
   confirm "$key: the Backup pane" "Does the pair say \"The last backup holds no files. Check what is left out.\", and does the menu bar say \"Backups need a look\"?"
   restore excludes
   app_close
+}
+
+# -- notifications and the login item --------------------------------------------------------------------------------------------
+# The first backup of a pair, a list of excludes that cannot be used, and what the screen says while it is locked. A new pair
+# (notify) has no record of earlier backups, so its first one is the one the app tells.
+notify_config() {
+  printf '[[source]]\nname = "notify"\npath = "%s"\n\n[[pair]]\nsource = "notify"\ntarget = "site"\n' "$SRC"
+}
+
+p_notify() {
+  begin notify "preserve's app asks once for notifications and says nothing private"
+  key=the_apps_notify_what_a_person_must_act_on_and_say_nothing_private
+  configure notify_config || { bad "preserve's configuration" "cannot write it"; return; }
+  save excludes "$EXCLUDES" || { bad "$key" "cannot keep your $EXCLUDES"; return; }
+  rm -f "$EXCLUDES"
+  app_start || return
+  confirm "$key: the question" "Did macOS ask, when the app opened, whether preserve may send notifications (alerts and sound, no badge)? Allow them. macOS asks once in a Mac's life: where you answered it before, type unknown."
+  before=$(snapshots_count)
+  wait_return "In the menu choose Back up now."
+  say "waiting for the backup (up to $APP_WAIT seconds)"
+  expect "$key: Back up now makes a snapshot" "$(is waited more_snapshots "$before")" "preserve lists $(snapshots_count) snapshots, as before"
+  confirm "$key: a first backup" "Did a notification say \"First backup done\" and \"Your Mac is backed up.\"? (It comes once, for a pair's first backup.)"
+  printf '[broken\n' > "$EXCLUDES" && chmod 600 "$EXCLUDES" || { bad "$key" "cannot write your $EXCLUDES"; restore excludes; app_close; return; }
+  wait_return "In the menu choose Back up now again. Your ~/.backup_excludes now holds a line that cannot be used."
+  pres refused health --format json
+  expect "$key: preserve says why nothing was stored: excludes-refused" "$(has "$WORK/refused.out" '"excludes-refused"' && echo 0 || echo 1)" "$(first_lines "$WORK/refused.out")"
+  confirm "$key: it is told" "Did a notification say \"Backup needs your attention\" and \"Your list of what is left out cannot be used.\", with no path and no name of a folder?"
+  wait_return "Choose Quit in the menu. Press return, and within $LOCK_WAIT seconds lock the screen (control-command-Q). The script opens the app again after $LOCK_WAIT seconds; it tells the state that is there once at its start."
+  app_close
+  sleep "$LOCK_WAIT"
+  app_open || { bad "preserve's app" "$APPB does not run"; restore excludes; return; }
+  confirm "$key: the locked screen" "Wake the screen. Was the notification of the excludes on the lock screen with the title and words above and nothing else, no path, no folder name, no site? (Type unknown where your Mac shows no notification on the lock screen.)"
+  wait_return "Open System Settings, Notifications, preserve, and switch Allow Notifications off. Then in the app's menu choose Open window."
+  confirm "$key: refused" "Does the window say that notifications are off for this app and that it shows the same here, with a button Open notification settings, and does the menu bar symbol still say how the backups stand?"
+  wait_return "Press Open notification settings. Does System Settings open at Notifications? Then switch Allow Notifications on again for preserve."
+  restore excludes
+  app_close
+}
+
+# A login item is the system's, not the script's: the person looks at General, Login Items. The app's own record of having
+# offered it is put back to "not offered" first, so that the first start of the app is the one this shows.
+login_reset() { defaults delete "$1" "$LOGIN_KEY" > /dev/null 2>&1 || true; }
+
+p_loginitem() {
+  begin loginitem "the apps start at login, and the person can stop it"
+  key=the_apps_start_at_login_and_the_person_can_stop_it
+  login_reset "$LOGIN_DOMAIN_PRESERVE"
+  login_reset "$LOGIN_DOMAIN_PLEDGE"
+  configure base_config || { bad "preserve's configuration" "cannot write it"; return; }
+  app_start || return
+  confirm "$key: preserve's app" "Open System Settings, General, Login Items. Is preserve listed there and switched on (under Open at Login or Allow in the Background)? (If it says it needs your approval, allow it; the app's window says so too.)"
+  confirm "$key: the switch" "Open the app's menu. Is there Start at login, ticked?"
+  wait_return "Press Start at login in the menu, to switch it off. Then quit the app (menu, Quit)."
+  app_close
+  app_open || { bad "preserve's app" "$APPB does not run"; return; }
+  confirm "$key: it stays off" "Is preserve gone from the switched-on login items, and is Start at login in the app's menu not ticked? (The app registers itself at its first start only.)"
+  wait_return "Quit the app (menu, Quit)."
+  app_close
+  note "+ open -n $PLEDGE_APPB"
+  open -n "$PLEDGE_APPB" < /dev/null > "$WORK/open.out" 2>&1 || { keep "$WORK/open.out"; bad "pledge's app" "$PLEDGE_APPB does not run"; return; }
+  confirm "$key: pledge's app" "pledge's app is open (the key symbol in the menu bar). Is pledge now listed in General, Login Items, switched on, and is Start at login ticked in its menu?"
+  wait_return "Press Start at login in pledge's menu to switch it off, then choose Quit there."
+  confirm "$key: pledge's app is switched off" "Is pledge gone from the switched-on login items?"
+  say "The record: the apps' login items are off now. Switch them on again in each app's menu if you want them."
 }
 
 # -- the app changes what is backed up: sources and excludes ---------------------------------------------------------------------

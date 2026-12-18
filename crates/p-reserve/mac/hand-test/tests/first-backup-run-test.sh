@@ -29,7 +29,7 @@ signals_default "$@"
 T=$(mktemp -d /tmp/first-backup-test.XXXXXX) || exit 2
 DAEMON=''
 export SHELL_UNDER_TEST
-trap '[ -z "$DAEMON" ] || kill "$DAEMON" 2> /dev/null; pkill -f "${T:?}/sys/Applications/preserve.app" 2> /dev/null; rm -rf "${T:?}"' EXIT
+trap '[ -z "$DAEMON" ] || kill "$DAEMON" 2> /dev/null; pkill -f "${T:?}/sys/Applications/preserve.app" 2> /dev/null; pkill -f "${T:?}/sys/Applications/pledge.app" 2> /dev/null; rm -rf "${T:?}"' EXIT
 # A signal ends the test through that trap too, so that its directory does not outlive a test that was interrupted.
 trap 'exit 1' HUP INT TERM
 
@@ -199,10 +199,20 @@ fi
 # Until the test is over and its directory gone: it ends by no time of its own.
 while [ -d "$T" ]; do sleep 1; done
 STUB
+# pledge's app, which only the login item's steps open: it does nothing but be there.
+mkdir -p "$SYS/Applications/pledge.app/Contents/MacOS"
+stub "$SYS/Applications/pledge.app/Contents/MacOS/pledge-app" <<'STUB'
+#!/bin/sh
+: > "$T/app-ready.$$"
+while [ -d "$T" ]; do sleep 1; done
+STUB
 stub "$STUBS/open" <<'STUB'
 #!/bin/sh
 echo "open $*" >> "$CALLS"
-"$2/Contents/MacOS/preserve-app" < /dev/null > /dev/null 2>&1 &
+case "$2" in
+  *pledge.app) "$2/Contents/MacOS/pledge-app" < /dev/null > /dev/null 2>&1 & ;;
+  *) "$2/Contents/MacOS/preserve-app" < /dev/null > /dev/null 2>&1 & ;;
+esac
 # Back once the app has done what it does at its start: the script looks for it right after.
 app=$!
 n=0
@@ -275,7 +285,7 @@ seed() {
 # is run in; a ps that cuts a command line at that width (`ps -p PID -o command=`, no -ww) finds nothing of a long path.
 script() {
   ( ulimit -t 120; ulimit -f 40000
-    export PATH="$STUBS:$PATH" FIRST_ROOT="$SYS" FIRST_TTY="$T/answers" FIRST_SHOWN="$T/shown" HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 APP_WAIT=2 COLUMNS=40
+    export PATH="$STUBS:$PATH" FIRST_ROOT="$SYS" FIRST_TTY="$T/answers" FIRST_SHOWN="$T/shown" HOLD_WAIT=1 IDLE_WAIT=0 REFUSED_WAIT=0 BIG_MIB=1 APP_WAIT=2 LOCK_WAIT=0 COLUMNS=40
     time_limit "$HANG_GUARD" $SHELL_UNDER_TEST "$REPO/crates/p-reserve/mac/hand-test/first-backup-run.sh" "$@" > "$T/out" 2>&1 )
 }
 of_mine() { script --any-os --team ABCDE12345 --identity 0000000000000000000000000000000000000000 --target-dir "$T/target" "$@"; }
@@ -292,7 +302,7 @@ of_mine
 RC=$?
 check "the run ends by itself, with a verdict (exit 0 or 1)" '[ "$RC" = 0 ] || [ "$RC" = 1 ]'
 check "no shell error and no break-off" '! grep -Eq "parameter not set|unbound variable|[Ss]yntax error|: not found|command not found|bad substitution|broke off|STOP:" "$T/out"'
-for p in appsetup first asks schedule account pruned app appaccess appcounts appsettings refusals relay xpctarget form; do
+for p in appsetup first asks schedule account pruned app appaccess appcounts appsettings notify loginitem refusals relay xpctarget form; do
   check "the record has a verdict for $p" 'grep -Eq "^$p: (as expected|differs|not shown)$" "$(record)"'
 done
 check "the record names the commit as the session reads it" 'grep -q "^HEAD: $(git -C "$REPO" rev-parse HEAD)$" "$(record)"'

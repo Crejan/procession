@@ -1,5 +1,6 @@
 import AppFrame
 import AppKit
+import Combine
 import PreserveModel
 import SocketClient
 import SwiftUI
@@ -22,6 +23,7 @@ struct PreserveMacApp: App {
                 if model.canBackUpAll {
                     Button("Back up now") { model.session.backUpAll() }
                 }
+                StartAtLoginToggle(model.alerts)
             }
         } label: {
             Image(systemName: model.menuSymbol)
@@ -62,6 +64,10 @@ final class PreserveViewModel: ObservableObject, @unchecked Sendable {
 
     let socketPath: String
     let pledgeSocketPath: String
+    /// What the app tells a person who has not opened it, and its login item.
+    let alerts = AppAlerts()
+    private var passing: AnyCancellable?
+    private var minute: Timer?
     private(set) var session: PreserveSession!
     private(set) var browser: BrowserModel!
     private(set) var setup: SetupModel!
@@ -81,13 +87,24 @@ final class PreserveViewModel: ObservableObject, @unchecked Sendable {
         setup = SetupModel(preserve: socketPath, pledge: pledgeSocketPath)
         PreserveAppDelegate.passwordPending = { [weak setup] in setup?.password != nil }
         session.start()
+        // A change of the alerts' own state (a permission, the login item) is a change of what the window draws.
+        passing = alerts.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        alerts.start()
+        // A state that lasts is told again after a day: the time passing is a change too.
+        minute = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.alerts.tell(states: PreserveAlerts.states(self.state, now: Date()))
+        }
         #if PRESERVE_LOOK
         Look.attach(self)
         #endif
     }
 
     private func take(_ state: PreserveState) {
+        let before = self.state
         self.state = state
+        alerts.tell(
+            states: PreserveAlerts.states(state, now: Date()), events: PreserveAlerts.events(from: before, to: state))
         if state.link != .connected {
             browser.clear()
         } else if !greeted {
@@ -145,6 +162,7 @@ final class PreserveViewModel: ObservableObject, @unchecked Sendable {
         if let failure = state.lastFailure {
             notices.append(Notice(failure, dismiss: { [weak self] in self?.session.dismissFailure() }))
         }
+        notices.append(contentsOf: alerts.notices(telling: "a backup stops"))
         return notices
     }
 }

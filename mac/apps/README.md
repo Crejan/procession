@@ -112,8 +112,9 @@ in, and not its program signed ad hoc, is `package-run.sh --phase preserve-app`.
 What a person sees and does with it is looked at with `--rc 2` only, against the
 person's own preserve and pledge, in
 `crates/p-reserve/mac/hand-test/first-backup-run.sh`: its properties `appsetup`,
-`app`, `appaccess`, `appcounts` and `appsettings` (the folders and the list of what is left out changed in the
-app, with a part that `p-reserve.toml` declares shown and not changeable).
+`app`, `appaccess`, `appcounts`, `appsettings` (the folders and the list of what is left out changed in the
+app, with a part that `p-reserve.toml` declares shown and not changeable), `notify` and `loginitem` (the
+notifications and the login item of both apps).
 
 ## pledge's app
 
@@ -254,9 +255,41 @@ and shows nothing old where it is not connected.
   quitting asks once more.
 
 Where macOS asks the person (reading or restoring, check, restore test), the app
-shows the question in every pane and offers only to decline it. The app sends no notification; it changes what is
+shows the question in every pane and offers only to decline it. It changes what is
 backed up, the schedule and the retention only through the panes above, by preserve's requests, within what the site
 allows.
+
+**Notifications and the login item** (both apps, the record `what-the-mac-apps-gain-for-the-next-candidate`, point 4
+and point 6, question 1). Each app posts through the system's user notifications of its own bundle, while it runs;
+neither daemon posts, since a notification needs a bundle. At its first start the app asks macOS once for alerts and
+sound (no badge), and registers itself as a login item (`SMAppService.mainApp`, shown in System Settings under Login
+Items); the menu of the menu bar item has "Start at login" to switch it off, and it is not registered again after that.
+No entitlement is used, and no interruption level but the ordinary one. Where the person refused notifications, the
+window says so with a button for the system's settings, shows the same states as always and never asks again by itself.
+
+The rule is in the models (`PreserveAlerts`, `PledgeAlerts`, with the book `AlertBook` in `SocketClient`), as values,
+so that `front-checks` holds it with no Mac. A state notifies on the change into it, once; again at most once a day
+while it lasts; once at the app's start where it is there then; and it is withdrawn when it ends. A call posts one
+notification at most (the next follows with the next call, which the app makes at each change and each minute). The
+words are fixed per kind, with a number of days and a date only: no path, no name of a source, a target, a site, a
+person or an account, no `why`, `problem` or `told`.
+
+| App | Notification (title, body) |
+|---|---|
+| preserve | a pair is stale or was never seen past its grace: "No backup for N days", "Your Mac's backup has not completed since DATE." (or "No backup yet") |
+| preserve | a pair is overdue and its last run failed: "Backups are failing", "The last backups did not complete. Open preserve to see why." |
+| preserve | `no-file-access` or `excludes-refused` is the cause: "Backup needs your attention", "preserve cannot read your files." / "Your list of what is left out cannot be used." |
+| preserve | `empty-snapshot`: "The last backup holds no files", "Check what is left out." |
+| preserve | a pair's first success, seen between two states of one connection (an event, no state): "First backup done", "Your Mac is backed up." |
+| pledge | `status.vpn.profile.waits`: "A renewed VPN profile waits", "Install it in System Settings before DATE." (DATE is `profile.old_ends`) |
+| pledge | `renewal.state` is `refused`, `unusable` or `expired`, or `retrying` with the certificate ending within 7 days: "VPN certificate", "It ends on DATE and is not renewed. Ask an administrator." / "It has ended." |
+
+Never a notification: an approval, a delegation, a login or a setup question (pledge has its own window and the key
+holder's prompt for them); a job's progress or success but the first backup; a question of preserve's (macOS draws it);
+`snapshot-shrank` (the app shows it). The checks are `a_notification_follows_only_the_listed_changes` and
+`a_notification_holds_no_path_or_name` in `front-checks`. That `UNUserNotificationCenter` posts from the bundle with no
+entitlement, what the system's question looks like, and what the lock screen shows are the hand properties `notify` and
+`loginitem` (`crates/p-reserve/mac/hand-test/first-backup-run.sh`, about 10 and 5 minutes).
 Names and paths from preserve are shown and sent back as preserve wrote them;
 pledge's strings and a file's own bytes are shown in the escaped form of
 `p-ermit`'s rule, a preview's line breaks kept.

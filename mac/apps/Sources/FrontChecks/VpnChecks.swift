@@ -25,7 +25,8 @@ func vpnChecks() {
             return VpnStatus(value)
         }
         let written = #"{"written":"2027-01-10T08:00:00Z","certificate_from":"2027-01-10T00:00:00Z","identities":["eva@admins.vpn.harbor.example"],"waits":false}"#
-        let waiting = written.replacingOccurrences(of: #""waits":false"#, with: #""waits":true"#)
+        let waiting = written.replacingOccurrences(
+            of: #""waits":false"#, with: #""waits":true,"old_ends":"2027-03-01T00:00:00Z""#)
         let usable = try key(#""usable":true,"certificate":true,"not_after":"2027-03-01T00:00:00Z""#)
         let scheduled = renewal("scheduled", nil)
 
@@ -56,6 +57,12 @@ func vpnChecks() {
         let renewed = try row(usable, try status(profile: waiting, scheduled), what: "a renewed profile")
         expectEqual(renewed.button, .openProfile)
         expect(renewed.lines.contains { $0.contains("waits") }, "says that it waits")
+        expect(renewed.lines.contains { $0.contains("ends on 2027-03-01T00:00:00Z") }, "says until when: \(renewed.lines)")
+        // A profile written before pledge kept that date waits with no date.
+        let undated = try row(
+            usable, try status(profile: waiting.replacingOccurrences(of: #","old_ends":"2027-03-01T00:00:00Z""#, with: ""), scheduled),
+            what: "a renewed profile with no date")
+        expect(undated.lines.contains { $0.hasSuffix("before the old certificate ends.") }, "\(undated.lines)")
         // What the system said to the app's own call.
         let untrusted = try row(
             usable, try status(profile: written, scheduled), .handedOver(opened: true, trusted: false), what: "an untrusted root")

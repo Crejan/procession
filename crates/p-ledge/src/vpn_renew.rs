@@ -293,7 +293,7 @@ fn keep_renewed(
     let start = kept(state).map_err(|e| other(&e))?.filter(|held| held.key == *point).map(|held| held.not_before);
     let held = Held { person: &site.person, vpn: &site.vpn, key: point, start };
     let taken = VpnCertificate::check(chain, &held, shared.now()).map_err(NotKept::Check)?;
-    let put = keep(shared, &site, point, &taken, Via::Renewal).map_err(|code| other(&code.as_str()))?;
+    let put = keep(shared, &site, point, &taken, Via::Renewal(old_end)).map_err(|code| other(&code.as_str()))?;
     let name = &site.site;
     let mut told = vec![format!("The VPN certificate of {name} is renewed, and now ends on {}.", taken.not_after)];
     if put.profile.is_some() {

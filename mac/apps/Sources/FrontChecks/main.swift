@@ -35,6 +35,7 @@ let scratch = String(cString: made)
 
 clientChecks(scratch: scratch)
 vpnChecks()
+alertChecks()
 settingsChecks()
 windowChecks(scratch: scratch)
 if let pledge {

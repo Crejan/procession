@@ -1098,6 +1098,9 @@ path from the answer; it stays on the machine, where such a program can write
   alert `access_denied`), `revoked`, `expired`, `unknown-certificate`, `bad-certificate` (the TLS
   alert that names it); `unusable` is the code of the check the answer fails, as `vpn.certificate`
   gives it (`other-site`, `other-person`, `not-newer`, `bad-vpn-certificate`); `expired` is `ended`.
+  `status.vpn.profile` has `old_ends` beside `waits`: the end of the certificate the installed profile was written
+  for, as a timestamp where the profile waits and pledge kept it, else null; an app words "install it before DATE"
+  from it (the notification of point 4 of the ADR `what-the-mac-apps-gain-for-the-next-candidate`).
   The sentences `why` and `problem` are for pledge's terminal; an app words from the codes.
 
 **pledge's app** ([`mac/apps/`](../../mac/apps/README.md)) is such a front end: keys, the VPN,
@@ -1487,8 +1490,12 @@ path is given to double-click), and the certificate and the profile stay.
 
 `pledge status` shows `vpn`: the site, whether this machine writes profiles, the
 start of the certificate pledge holds, and the profile last written (when, the
-start of the certificate it was written for, its identities), read from
-`vpn/profile.json`; as a line `vpn: <site>: profile written <time> for the
+start of the certificate it was written for, its identities, whether it waits and,
+where it waits, `old_ends`: the end of the certificate the installed profile was
+written for, which is the time before which the renewed profile has to be
+installed; a profile written before pledge kept it has none, and a profile that is
+handed over has none either), read from
+`vpn/profile.json` (its member `old_ends` is kept by the renewal, with `renewed`); as a line `vpn: <site>: profile written <time> for the
 certificate from <start>: <identities>`, with a note where a later certificate
 has no profile, and where the profile was written after a renewal and has not
 been handed over since, that it waits for the person and that `pledge vpn

@@ -35,7 +35,8 @@ public struct VpnKey: Equatable, Sendable {
 public enum VpnProfile: Equatable, Sendable {
     /// None written: no certificate yet, a certificate no profile was written for, or this is no Mac.
     case none
-    case written(written: Outside, certificateFrom: Outside, identities: [Outside], waits: Bool)
+    /// `oldEnds` is where a renewed profile waits: the end of the certificate the installed profile was written for.
+    case written(written: Outside, certificateFrom: Outside, identities: [Outside], waits: Bool, oldEnds: Outside?)
     /// What pledge keeps of the profile cannot be read.
     case unreadable(code: String)
 
@@ -49,7 +50,8 @@ public enum VpnProfile: Equatable, Sendable {
                 written: outside(value["written"]) ?? Outside("?"),
                 certificateFrom: outside(value["certificate_from"]) ?? Outside("?"),
                 identities: (value["identities"].array ?? []).compactMap(outside),
-                waits: value["waits"].bool ?? false)
+                waits: value["waits"].bool ?? false,
+                oldEnds: outside(value["old_ends"]))
         }
     }
 }
@@ -157,10 +159,11 @@ public struct VpnRow: Equatable, Sendable {
                     status?.writesProfiles == false
                         ? "This machine writes no profile." : "No profile is written.")
                 button = .takeCertificate
-            case .written(let written, _, let identities, let waits):
+            case .written(let written, _, let identities, let waits, let oldEnds):
                 if waits {
                     lines.append(
-                        "A renewed profile waits. Install it in System Settings before the old certificate ends.")
+                        "A renewed profile waits. Install it in System Settings before "
+                            + (oldEnds.map { "the old certificate ends on \($0.shown)." } ?? "the old certificate ends."))
                 } else {
                     let names = identities.map { $0.shown }.joined(separator: ", ")
                     lines.append("Profile written \(written.shown) for \(names). It is installed in System Settings.")

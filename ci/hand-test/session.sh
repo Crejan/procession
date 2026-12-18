@@ -124,7 +124,7 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # nobody, is owed after a change of any file but a `.md`.
 PROPERTIES_1="holder package setup backup approval withdrawn look answers reads identity control pty swift pledgeappbuild pledgeapp pledgeappvpn appadmitted preserveappadmitted"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
-FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess appcounts appsettings refusals relay xpctarget form"
+FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess appcounts appsettings notify loginitem refusals relay xpctarget form"
 PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
 
 title_of() {
@@ -165,6 +165,8 @@ title_of() {
     appaccess) echo "preserve's app shows a missing Full Disk Access, and no more once granted" ;;
     appcounts) echo "preserve's app shows the last snapshot's files and size, and a backup of nothing" ;;
     appsettings) echo "preserve's app changes what is backed up and when: folders, what is left out, the schedule and the retention" ;;
+    notify) echo "the apps ask once for notifications and say nothing private" ;;
+    loginitem) echo "the apps start at login, and the person can stop it" ;;
     sweep) echo "the full sweep on this Mac, with nobody" ;;
   esac
 }
@@ -197,6 +199,10 @@ paths_of() {
     # The app's files, the daemon's requests and the files they keep: choices.json, the excludes' file and what a backup leaves out, and
     # what the schedule and the prune go by.
     appsettings) echo "$papp $r/serve $r/choices.rs $r/config.rs $r/site.rs $c/leave_out.rs $c/schedule.rs $c/engine.rs" ;;
+    # Both apps: what the rule says (the models and the frame that posts) and what the daemons give it: the health of a pair
+    # for preserve's, the VPN's state and its profile record for pledge's.
+    notify) echo "$papp mac/apps/Sources/PledgeModel mac/apps/Sources/PledgeApp $r/serve $r/health.rs $c/health.rs $s/vpn_state.rs $s/vpn_renew.rs $s/status.rs" ;;
+    loginitem) echo "$papp mac/apps/Sources/PledgeApp mac/apps/bundle/pledge.plist" ;;
     holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
     package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh ci/package/mac-values.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
@@ -251,7 +257,7 @@ needs_of() {
     sftp) echo "sftp checks -" ;;
     service) echo "bound checks -" ;;
     agentsock) echo "setup agentsock -" ;;
-    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form|appsetup|app|appaccess|appcounts|appsettings) echo "first-backup step $1" ;;
+    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form|appsetup|app|appaccess|appcounts|appsettings|notify|loginitem) echo "first-backup step $1" ;;
     sweep) echo "sweep every -" ;;
   esac
 }
@@ -388,6 +394,8 @@ plan() {
   ! owed appaccess || add "preserve's app without Full Disk Access" 3
   ! owed appcounts || add "preserve's app and the counts of the last snapshot" 5
   ! owed appsettings || add "preserve's app: folders, what is left out, the schedule and the retention" 15
+  ! owed notify || add "the apps' notifications" 10
+  ! owed loginitem || add "the apps' login items" 5
 }
 
 # sweep_time: how long the sweep runs, by the newest of its records that holds it.
@@ -551,13 +559,13 @@ if owed pledgeappbuild || owed pledgeapp; then
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed (mac/apps/README.md says what the Mac needs)"
   done
 fi
-if owed pledgeappbuild || owed pledgeapp || owed pledgeappvpn || owed appadmitted; then
+if owed pledgeappbuild || owed pledgeapp || owed pledgeappvpn || owed appadmitted || owed loginitem; then
   ! pgrep -f 'pledge.app/Contents/MacOS/pledge-app' > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
 fi
-if owed appsetup || owed app || owed appaccess || owed appcounts || owed appsettings; then
+if owed appsetup || owed app || owed appaccess || owed appcounts || owed appsettings || owed notify || owed loginitem; then
   for tool in open pbcopy pbpaste; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"; done
 fi
-if owed preserveappadmitted || owed appsetup || owed app || owed appaccess || owed appcounts || owed appsettings; then
+if owed preserveappadmitted || owed appsetup || owed app || owed appaccess || owed appcounts || owed appsettings || owed notify || owed loginitem; then
   ! pgrep -f 'preserve.app/Contents/MacOS/preserve-app' > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
 fi
 if [ "$NEED_PKG" = 1 ]; then

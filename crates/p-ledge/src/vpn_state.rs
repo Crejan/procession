@@ -153,6 +153,10 @@ struct ProfileFile {
     /// Written after a renewal, and not handed to the system since.
     #[serde(default)]
     renewed: bool,
+    /// The end of the certificate the person's installed profile was written for, where `renewed` is true: the
+    /// moment before which the renewed profile has to be installed. Absent in a file written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_ends: Option<String>,
 }
 
 /// What pledge says of the profile it wrote last.
@@ -160,6 +164,8 @@ struct ProfileFile {
 pub(crate) struct Written {
     /// Written after a renewal, and not handed to the system since: it waits for the person.
     pub(crate) waits: bool,
+    /// Where it waits: the end of the certificate the installed profile was written for, if that was kept.
+    pub(crate) old_ends: Option<Timestamp>,
     pub(crate) written: Timestamp,
     /// The start of the certificate it was written for.
     pub(crate) not_before: Timestamp,
@@ -223,7 +229,10 @@ pub(crate) fn written(state: &Path) -> Result<Option<Written>> {
     if file.v != 1 || !crate::strict::is_site_name(&file.site) || file.identities.is_empty() {
         return Err(corrupt());
     }
-    Ok(Some(Written { waits: file.renewed, written, not_before, identities: file.identities }))
+    // What cannot be read of the old end is no date, not a corrupt record: the profile itself is still told.
+    let old_ends =
+        if file.renewed { file.old_ends.as_deref().and_then(|text| text.parse::<Timestamp>().ok()) } else { None };
+    Ok(Some(Written { waits: file.renewed, old_ends, written, not_before, identities: file.identities }))
 }
 
 fn write_certificate(state: &Path, site: &Site, key: &[u8; POINT_BYTES], taken: &VpnCertificate) -> Result<()> {
@@ -356,15 +365,15 @@ fn trust_for_vpn(shared: &Shared) -> std::result::Result<(), String> {
 pub(crate) enum Via {
     /// The file `<person>-<site>.vpn`, taken by the command.
     File,
-    /// The signer's answer to a renewal.
-    Renewal,
+    /// The signer's answer to a renewal, for the certificate that ends at the time given.
+    Renewal(Timestamp),
 }
 
 impl Via {
     fn said_as(self) -> &'static str {
         match self {
             Self::File => "vpn.certificate",
-            Self::Renewal => "vpn renewal",
+            Self::Renewal(_) => "vpn renewal",
         }
     }
 }
@@ -413,7 +422,7 @@ pub(crate) fn keep(
     shared.event(
         match via {
             Via::File => "vpn-certificate-taken",
-            Via::Renewal => "vpn-certificate-renewed",
+            Via::Renewal(_) => "vpn-certificate-renewed",
         },
         json!({
             "site": site.site, "person": site.person, "fingerprint": fingerprint,
@@ -428,7 +437,11 @@ pub(crate) fn keep(
             written: shared.now().to_string(),
             not_before: taken.not_before.to_string(),
             identities: identities.clone(),
-            renewed: via == Via::Renewal,
+            renewed: matches!(via, Via::Renewal(_)),
+            old_ends: match via {
+                Via::Renewal(old_end) => Some(old_end.to_string()),
+                Via::File => None,
+            },
         };
         if let Err(e) = write_file(state, PROFILE_FILE, &remembered) {
             // The profile is there and so is the certificate; only what `pledge status` says of it is old.

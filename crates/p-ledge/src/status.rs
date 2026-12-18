@@ -55,6 +55,7 @@ pub(crate) fn vpn(shared: &Shared) -> Value {
         Ok(Some(w)) => json!({
             "written": w.written.to_string(), "certificate_from": w.not_before.to_string(), "identities": w.identities,
             "waits": w.waits,
+            "old_ends": w.old_ends.map(|end| end.to_string()),
         }),
         Ok(None) => Value::Null,
         Err(e) => json!({"code": "unavailable", "problem": e.to_string()}),
