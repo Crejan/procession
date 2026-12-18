@@ -309,6 +309,7 @@ impl RusticEngine {
             added_bytes: summary.data_added,
             unreadable: summary.error_count,
             files: summary.total_files_processed,
+            bytes: summary.total_bytes_processed,
         })
     }
 }
@@ -326,6 +327,8 @@ impl Engine for RusticEngine {
                 paths: s.paths.iter().map(ToString::to_string).collect(),
                 tags: s.tags.iter().map(ToString::to_string).collect(),
                 unreadable: s.summary.as_ref().map(|sum| sum.error_count).filter(|n| *n > 0),
+                files: s.summary.as_ref().map(|sum| sum.total_files_processed),
+                bytes: s.summary.as_ref().map(|sum| sum.total_bytes_processed),
             })
             .collect())
     }
@@ -1159,6 +1162,30 @@ mod tests {
         found.sort();
         assert_eq!(found, ["Library/other", "a.txt", "sub/keep.txt", "sub/only-top.txt"]);
         assert_eq!(stored.files, 4);
+    }
+
+    #[test]
+    fn the_last_snapshots_count_and_size_come_from_the_engines_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (repo, _) = made(&root);
+        let tree = root.join("tree");
+        mkdir_all(tree.join("sub")).unwrap();
+        put(tree.join("a.txt"), "12345").unwrap();
+        put(tree.join("sub/b.txt"), "1234567").unwrap();
+        put(tree.join("left-out.iso"), "123456789012").unwrap();
+        let open = || RusticEngine::open(&Location::local(repo.to_str().unwrap()), PASSWORD).unwrap();
+        let stored = open().backup_as(&tree, &tree, &[], &["*.iso".to_owned()]).unwrap();
+        // what the snapshot holds, not what was left out and not what was added to the repository
+        assert_eq!((stored.files, stored.bytes), (2, 12));
+        let run = stored.run();
+        assert_eq!(run.snapshot, Some(crate::ledger::Counts { files: 2, bytes: 12 }));
+        let snapshots = open().snapshots().unwrap();
+        assert_eq!((snapshots[0].files, snapshots[0].bytes), (Some(2), Some(12)));
+        // a person's excludes that leave everything out still store a snapshot, and it holds nothing
+        let nothing = open().backup_as(&tree, &tree, &[], &["*".to_owned()]).unwrap();
+        assert_eq!((nothing.files, nothing.bytes), (0, 0));
+        assert_eq!(nothing.run().snapshot, Some(crate::ledger::Counts { files: 0, bytes: 0 }));
     }
 
     #[test]

@@ -75,6 +75,25 @@ public struct PreserveReason: Equatable, Sendable {
     }
 }
 
+/// What the snapshot of a pair's last success holds, from the engine's summary: numbers, never a path.
+public struct PreserveLastSnapshot: Equatable, Sendable {
+    public let files: Int64
+    public let bytes: Int64
+    /// The files of the success before, where preserve has them.
+    public let previousFiles: Int64?
+
+    public init(files: Int64, bytes: Int64, previousFiles: Int64?) {
+        self.files = files
+        self.bytes = bytes
+        self.previousFiles = previousFiles
+    }
+
+    init?(_ value: JSONValue) {
+        guard let files = value["files"].int, let bytes = value["bytes"].int else { return nil }
+        self.init(files: files, bytes: bytes, previousFiles: value["previous_files"].int)
+    }
+}
+
 public struct PreservePairHealth: Equatable, Sendable, Identifiable {
     public let pair: PreservePair
     public let level: String
@@ -83,6 +102,8 @@ public struct PreservePairHealth: Equatable, Sendable, Identifiable {
     /// Seconds of the Unix epoch.
     public let lastSuccess: Int64?
     public let unreadable: Int64
+    /// `nil` where preserve has no count of that snapshot (a success from before the counts were kept).
+    public let lastSnapshot: PreserveLastSnapshot?
     public let reasons: [PreserveReason]
 
     public var id: String { pair.id }
@@ -95,6 +116,7 @@ public struct PreservePairHealth: Equatable, Sendable, Identifiable {
         lastOutcome = value["last_outcome"].string
         lastSuccess = value["last_success"].int
         unreadable = value["unreadable"].int ?? 0
+        lastSnapshot = PreserveLastSnapshot(value["last_snapshot"])
         reasons = (value["reasons"].array ?? []).map(PreserveReason.init)
     }
 }
@@ -279,6 +301,9 @@ public struct PreserveSnapshotRecord: Equatable, Sendable, Identifiable {
     public let tags: [Escaped]
     /// Only where preserve knows it: its absence does not mean none.
     public let unreadable: Int64?
+    /// What the snapshot holds, only where it has a summary: its absence does not mean none.
+    public let files: Int64?
+    public let bytes: Int64?
     /// Some name of this record was cut: it cannot be handed back.
     public let clipped: Bool
 
@@ -290,6 +315,8 @@ public struct PreserveSnapshotRecord: Equatable, Sendable, Identifiable {
         paths = (value["paths"].array ?? []).compactMap(escaped)
         tags = (value["tags"].array ?? []).compactMap(escaped)
         unreadable = value["unreadable"].int
+        files = value["files"].int
+        bytes = value["bytes"].int
         clipped = value["clipped"].bool ?? false
     }
 

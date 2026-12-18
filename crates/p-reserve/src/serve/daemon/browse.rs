@@ -417,12 +417,17 @@ fn entry_record(node: &Node) -> Value {
     serde_json::to_value(crate::repo::node_record(node)).unwrap_or_default()
 }
 
-/// The record `preserve snapshots --format json` writes, with the unreadable count where it is known, and paths and
-/// tags cut where a snapshot has more than a page can carry.
+/// The record `preserve snapshots --format json` writes, with the unreadable count and the files and bytes where they
+/// are known, and paths and tags cut where a snapshot has more than a page can carry.
 fn snapshot_record(snapshot: &Snapshot) -> Value {
     let mut record = serde_json::to_value(crate::repo::snapshot_record(snapshot)).unwrap_or_default();
     if let Some(unreadable) = snapshot.unreadable {
         record["unreadable"] = json!(unreadable);
+    }
+    for (member, count) in [("files", snapshot.files), ("bytes", snapshot.bytes)] {
+        if let Some(count) = count {
+            record[member] = json!(count);
+        }
     }
     for member in ["paths", "tags"] {
         let Some(list) = record[member].as_array_mut() else { continue };

@@ -28,6 +28,10 @@ pub struct Snapshot {
     /// Files and directories that could not be read, where the snapshot says how many. `None` is "not known", never
     /// zero: the repository's format records a count only when it is above zero, and another program none at all.
     pub unreadable: Option<u64>,
+    /// Files and bytes of the tree the snapshot took in, from the summary the engine wrote into it. `None` is "not
+    /// known": a snapshot of another program may have no summary.
+    pub files: Option<u64>,
+    pub bytes: Option<u64>,
 }
 
 /// What a directory entry in a snapshot is.
@@ -144,12 +148,15 @@ pub struct BackupSummary {
     pub unreadable: u64,
     /// Files the snapshot holds.
     pub files: u64,
+    /// Bytes of those files, as the engine's summary counts them (what the tree held, not what was added).
+    #[serde(default)]
+    pub bytes: u64,
 }
 
 impl BackupSummary {
     /// The ledger's word for this backup: a snapshot with unreadable files is `incomplete`, never `ok`.
     pub fn run(&self) -> crate::ledger::Run {
-        crate::ledger::Run::stored(self.added_bytes, self.unreadable)
+        crate::ledger::Run::stored(self.added_bytes, self.unreadable).holding(self.files, self.bytes)
     }
 }
 

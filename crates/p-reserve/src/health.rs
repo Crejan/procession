@@ -128,7 +128,8 @@ fn health(options: &Options, from: &crate::site::Targets) -> Result<Health, Stri
 ///
 /// `site` is [`Targets::limits`](crate::site::Targets::limits), asked by the caller (pledge may take its time): on a
 /// Mac the site's two limits judge every pair; where no answer gives them, the built-in ones do and every pair says so
-/// and is at least a warning.
+/// and is at least a warning. A Mac's pairs are also judged by what their last snapshot holds; a host's are not (the
+/// counts are shown).
 pub(crate) fn assess_declared(
     config: &Config,
     ledger: &p_reserve_core::Ledger,
@@ -155,6 +156,7 @@ pub(crate) fn assess_declared(
     };
     let health =
         assess(ledger, declared.iter().map(|(pair, limits)| (pair, limits)), now).with_targets(ledger, targets);
+    let health = if site.is_some() { health.judging_snapshot_counts() } else { health };
     Ok(if site == Some(None) { health.limits_unknown() } else { health })
 }
 
@@ -179,6 +181,8 @@ fn reason_words(reason: &Reason) -> String {
         Reason::Unreadable(count) => format!("{count} files could not be read"),
         Reason::NeverRun => "no run on record".to_owned(),
         Reason::LimitsUnknown => "the site's limits are not known: judged by the built-in ones".to_owned(),
+        Reason::EmptySnapshot => "the last snapshot holds no files".to_owned(),
+        Reason::SnapshotShrank => "the last snapshot holds far fewer files than the one before".to_owned(),
     }
 }
 
@@ -257,6 +261,52 @@ mod tests {
         pledge.says(Err(Without::Unreachable));
         assert_eq!(judged(1), (Level::Warning, vec![Reason::LimitsUnknown]));
         assert_eq!(judged(73), (Level::Critical, vec![Reason::Stale, Reason::LimitsUnknown]));
+    }
+
+    #[test]
+    fn an_empty_snapshot_is_a_warning_on_a_mac_and_judges_nothing_on_a_host() {
+        let pledge = Model::new(Ok(answer()));
+        let mac = Config {
+            from: pledge.mac(Path::new("/nonexistent"), Path::new("/nonexistent/agent.sock")),
+            ..Config::default()
+        };
+        let host = Config::default();
+        let done = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut ledger = Ledger::default();
+        let mut stored = |source: &str, files: &[u64]| {
+            for (i, files) in files.iter().enumerate() {
+                let run = Run::stored(1, 0).holding(*files, files * 10);
+                ledger.record(Pair::new(source, "site"), run, done - Duration::from_secs(60 * (10 - i as u64)));
+            }
+        };
+        stored("empty", &[500, 0]);
+        stored("shrank", &[1000, 400]);
+        stored("steady", &[1000, 600]);
+        // too few files before for a drop to say anything
+        stored("small", &[50, 10]);
+        let now = done + Duration::from_secs(3600);
+        let reasons = |config: &Config, ledger: &Ledger| {
+            let health = assess_declared(config, ledger, now, config.from.limits()).unwrap();
+            let by = |name: &str| health.pairs.iter().find(|p| p.source == name).unwrap().reasons.clone();
+            (health.level, by("empty"), by("shrank"), by("steady"), by("small"))
+        };
+        assert_eq!(
+            reasons(&mac, &ledger),
+            (
+                Level::Warning,
+                vec![Reason::EmptySnapshot, Reason::SnapshotShrank],
+                vec![Reason::SnapshotShrank],
+                vec![],
+                vec![]
+            )
+        );
+        // a host records the counts and judges by none of them
+        assert_eq!(reasons(&host, &ledger), (Level::Ok, vec![], vec![], vec![], vec![]));
+        let host_health = assess_declared(&host, &ledger, now, None).unwrap();
+        assert_eq!(host_health.pairs[0].last_snapshot.map(|held| held.files), Some(0));
+        // the warning ends with the next snapshot that does not shrink again
+        ledger.record(Pair::new("shrank", "site"), Run::stored(1, 0).holding(390, 3900), done);
+        assert_eq!(reasons(&mac, &ledger).2, Vec::<Reason>::new());
     }
 
     /// A Mac's `preserve health` in this process, with `pledge` standing in for what it asks: the process of the

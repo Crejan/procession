@@ -8,7 +8,9 @@
 //!   `Stale` critical;
 //! - the outcome of the last run ([`Outcome::level`]): `Incomplete` and every
 //!   failure are warnings, `Ok` and `Deferred` are ok;
-//! - the files the last successful run could not read: any is a warning.
+//! - the files the last successful run could not read: any is a warning;
+//! - on a Mac, what the last snapshot holds ([`Health::judging_snapshot_counts`]): none, or far fewer files than the
+//!   one before, is a warning. On a host the counts are shown and judge nothing.
 //!
 //! So an `incomplete` snapshot counts for freshness and is never `ok`; a
 //! failed run keeps the pair a warning until its age makes it critical; and
@@ -44,6 +46,24 @@ pub enum Reason {
     NeverRun,
     /// The limits that judge the pair are stated elsewhere and could not be had, so it is judged by others.
     LimitsUnknown,
+    /// On a Mac: the last snapshot holds no file.
+    EmptySnapshot,
+    /// On a Mac: the last snapshot holds fewer than half the files of the one before. It ends with the next snapshot
+    /// that does not shrink again.
+    SnapshotShrank,
+}
+
+/// The fewest files the snapshot before must have held for a drop to be a warning: below it a count says little.
+pub const SHRANK_FROM: u64 = 100;
+
+/// What the last successful snapshot of a pair holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LastSnapshot {
+    pub files: u64,
+    pub bytes: u64,
+    /// The files of the success before, where the ledger has them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_files: Option<u64>,
 }
 
 /// One pair's health.
@@ -58,6 +78,9 @@ pub struct PairHealth {
     pub last_success: Option<u64>,
     pub last_added_bytes: u64,
     pub unreadable: u64,
+    /// Absent where the ledger has no count (a success from before the counts were kept).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_snapshot: Option<LastSnapshot>,
     pub reasons: Vec<Reason>,
 }
 
@@ -143,6 +166,26 @@ impl Health {
         self
     }
 
+    /// On a Mac the files of the last snapshot judge it: none is `empty-snapshot`, fewer than half of the snapshot
+    /// before (which held at least [`SHRANK_FROM`]) is `snapshot-shrank`, each a warning. A pair with no count is
+    /// not judged. A host does not call this.
+    pub fn judging_snapshot_counts(mut self) -> Health {
+        for pair in &mut self.pairs {
+            let Some(held) = pair.last_snapshot else { continue };
+            if held.files == 0 {
+                pair.level = pair.level.max(Level::Warning);
+                pair.reasons.push(Reason::EmptySnapshot);
+            }
+            if held.previous_files.is_some_and(|before| before >= SHRANK_FROM && held.files.saturating_mul(2) < before)
+            {
+                pair.level = pair.level.max(Level::Warning);
+                pair.reasons.push(Reason::SnapshotShrank);
+            }
+        }
+        self.level = self.pairs.iter().map(|pair| pair.level).fold(self.level, Level::max);
+        self
+    }
+
     /// The pairs were judged by limits that stand in for ones that could not be had: no pair is `ok` on them.
     pub fn limits_unknown(mut self) -> Health {
         for pair in &mut self.pairs {
@@ -210,6 +253,11 @@ fn assess_pair(ledger: &Ledger, pair: &Pair, now: SystemTime, limits: &Threshold
             .map(|d| d.as_secs()),
         last_added_bytes: known.last_added_bytes,
         unreadable: known.last_unreadable,
+        last_snapshot: known.last_snapshot.map(|held| LastSnapshot {
+            files: held.files,
+            bytes: held.bytes,
+            previous_files: known.previous_files,
+        }),
         reasons,
     }
 }

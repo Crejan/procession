@@ -214,10 +214,11 @@ and shows nothing old where it is not connected.
 
 - **Menu bar**: the overall level, "Back up now" for every declared pair, one
   after the other.
-- **Backup**: each pair with its level, age, last run and reasons, its schedule,
-  its running job; "Back up now" and "Cancel". Full Disk Access that is missing is
+- **Backup**: each pair with its level, age, last run, the files and size of its last snapshot
+  and reasons (for `empty-snapshot` "The last backup holds no files. Check what is left out.", for `snapshot-shrank`
+  the two counts), its schedule, its running job; "Back up now" and "Cancel". Full Disk Access that is missing is
   a notice with a button to its pane of System Settings.
-- **Snapshots**: the snapshots of a target, their folders, a preview of the first
+- **Snapshots**: the snapshots of a target, with the files and size of each where it has them, their folders, a preview of the first
   64 KiB of a file as text, and the restore of one entry to a new place. It
   remembers, while it runs, where its own restores write: the job names no path.
 - **Jobs**: the running jobs and the last ones, with "Cancel".

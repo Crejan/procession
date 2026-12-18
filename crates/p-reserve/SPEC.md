@@ -133,6 +133,8 @@ Implemented, with tests:
 - **`Engine`**: an opened repository: `snapshots`, `list`, `dump`, `restore` and `backup` of a tree or of one file.
 - **`Run`**: how one run of one pair ended. A snapshot with unreadable files
   is `incomplete`, never `ok`, and `Run::stored` is the one place that says so;
+  a run that stored a snapshot also carries what the snapshot holds (`Run::holding`: files and bytes from the engine's
+  summary, `total_files_processed` and `total_bytes_processed`, never a walk of the snapshot);
   the run over several sources is the worst of its sources' outcomes
   (`Outcome::worst`; the order among the failures is a proposal, only
   "`ok` < `deferred` < `incomplete` < any failure" is settled).
@@ -140,7 +142,9 @@ Implemented, with tests:
   today (its three families under a configurable prefix, `preserve_` by
   default) plus `backup_last_unreadable_files` and
   `backup_last_outcome{outcome=...}`, so that `health` can read everything
-  from the file. Written atomically with an explicit mode (0644, whatever the
+  from the file. Three more families carry what the last snapshot holds, from the engine's summary:
+  `backup_last_snapshot_files`, `backup_last_snapshot_bytes` and `backup_previous_snapshot_files` (the files of the
+  success before); nothing of fundament reads them, as for the maintenance families. Written atomically with an explicit mode (0644, whatever the
   umask), read back strictly: a malformed file is an error and never an empty
   ledger (which would read as stale everywhere); a missing file is the first
   run.
@@ -158,7 +162,7 @@ daemon, and its exit code is for a monitor:
 | Code | Meaning |
 |---|---|
 | 0 | ok: every pair is fresh and its last run was clean |
-| 1 | warning: some pair is overdue, its last run was `incomplete` or failed, or its last snapshot could not read some files |
+| 1 | warning: some pair is overdue, its last run was `incomplete` or failed, its last snapshot could not read some files, or (on a Mac) its last snapshot holds no file or far fewer than the one before |
 | 2 | critical: some pair is stale, or declared and never seen |
 | 3 | unknown: the ledger or the configuration could not be read or understood; nothing is said about the pairs |
 | 4 | usage error |
@@ -166,7 +170,8 @@ daemon, and its exit code is for a monitor:
 No code has two meanings. Per pair, the level is the loudest of: the
 freshness band (`overdue` warning, `stale` critical); the last outcome
 (`incomplete` and every failure are warnings, `ok` and `deferred` are not);
-files the last successful snapshot could not read (any: warning). So an
+files the last successful snapshot could not read (any: warning); on a Mac only, what the last snapshot holds
+(below). So an
 `incomplete` snapshot counts for freshness and is never shown as `ok`; a
 failure keeps the pair a warning until its age makes it critical, and
 repeating a failure raises nothing. **Only a success moves freshness.** A pair
@@ -175,6 +180,17 @@ attempt, and critical after it, however many attempts, failed or deferred, come
 later and however recent the last one is; it is never fresh and never "up to
 date". A declared pair the ledger has not seen is critical. Without declared
 pairs, every pair in the ledger is reported.
+
+Per pair `health` carries `last_snapshot`, `{files, bytes, previous_files?}`: what the snapshot of the last success
+holds, from the engine's summary (`files` and `bytes` of the tree it took in, with what was left out not counted, and
+not what it added to the repository), and `previous_files`, the files of the success before. The member is absent where
+the ledger has no count (a success recorded before the counts were kept). **On a Mac only** two reasons judge them:
+`empty-snapshot` where `files` is 0, and `snapshot-shrank` where `files` is below half of `previous_files` and
+`previous_files` is at least 100; each is a warning (exit code 1). The second ends with the next snapshot that does not
+shrink again, since `previous_files` then is the shrunk one. A person's excludes that leave out everything are seen
+this way, after the job is gone. **On a host** the counts are recorded and shown and judge nothing, so a host's level,
+exit code and reasons are what they were, and so is the contract with fundament ("On a host: the contract with
+fundament"): its three families keep their names, and the three new ones are read by nothing of it.
 
 Per declared target, `health` also says how its last prune, check and restore
 test ended ("Keeping a repository in order"): `targets`, each `{target, level,
@@ -546,10 +562,9 @@ that retention unless the site binds one. Elsewhere nothing of this applies: a h
   person's, freshness is the site's.
 - **What shows a backup of nothing, and what does not.** The `files` of a finished `backup` job (`jobs` and `status.jobs`,
   "The daemon") is the number of files its snapshot holds, for as long as the daemon lists the job. `health` and
-  `status.health` carry what the last run added (`last_added_bytes`) and what could not be read, and no file count or
-  size of the snapshot. Not built: a file count or size of the last snapshot as a member of `health` per pair (it changes
-  the ledger and the socket), so that a person's excludes that leave out everything can be seen in `health` and in the
-  app after the job is gone.
+  `status.health` carry what the last run added (`last_added_bytes`), what could not be read, and the files and bytes of
+  the last snapshot (`last_snapshot`, "Health"), which stay after the job is gone: a person's excludes that leave out
+  everything show as the reason `empty-snapshot` on a Mac.
 - **The app** shows of it what the socket carries today: in Setup and Backup the source `home` with its path (`sources`),
   the schedule (`every`, `max_age`, each pair's state, next time or holds), and the last prune in Repository. It does
   not show the excludes or the retention, and edits neither. Not built: a `status` member for the retention and where it
@@ -616,7 +631,8 @@ carries `file_access` ("Snapshots as the source on a Mac"). The configuration is
   records and is cut earlier where it would not fit a message; `next` is the cursor of the following page, and the
   cursor of `ls` keeps `latest` on the snapshot the first page was of. `read` gives at most 64 KiB, base64, with
   the file's `size`. A snapshot's record has `unreadable` only where the snapshot says a count above zero: the
-  format does not tell "none" from "not counted". A read that fails while the repository's index files are not the
+  format does not tell "none" from "not counted". It has `files` and `bytes`, the engine's summary of what the snapshot
+  holds, only where the snapshot has a summary (one of another program may have none). A read that fails while the repository's index files are not the
   ones loaded opens the repository again, once, and asks again ("Reading a repository"). After the first try
   to open it a target in `status` says `reachable`; the topic `targets` reports a target that was opened, closed
   or could not be reached.

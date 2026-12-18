@@ -151,9 +151,16 @@ public enum Words {
 
     public static func hold(_ hold: String) -> String { word(hold, holds) }
 
-    public static func reason(_ reason: PreserveReason) -> String {
+    /// `held` is what the pair's last snapshot holds, for the reasons that name its counts.
+    public static func reason(_ reason: PreserveReason, held: PreserveLastSnapshot? = nil) -> String {
         let detail = reason.detail ?? ""
         switch reason.word {
+        case "empty-snapshot": return "The last backup holds no files. Check what is left out."
+        case "snapshot-shrank":
+            guard let held, let before = held.previousFiles else {
+                return "The last backup holds far fewer files than the one before."
+            }
+            return "The last backup holds far fewer files than the one before (\(held.files), before \(before))."
         case "last-run": return "The last run: \(outcome(detail))"
         case "cause": return cause(detail)
         case "unreadable": return "Files that could not be read: \(Escaped(detail).shown)"

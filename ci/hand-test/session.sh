@@ -124,7 +124,7 @@ case "$RC_NO" in 1|2) ;; *) refuse "--rc is 1 or 2" ;; esac
 # nobody, is owed after a change of any file but a `.md`.
 PROPERTIES_1="holder package setup backup approval withdrawn look answers reads identity control pty swift pledgeappbuild pledgeapp pledgeappvpn appadmitted preserveappadmitted"
 # The properties of preserve's first backup, in the words first-backup-run.sh has for them.
-FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess refusals relay xpctarget form"
+FIRST_BACKUP="appsetup first asks schedule account pruned app appaccess appcounts refusals relay xpctarget form"
 PROPERTIES_2="helper sftp service agentsock $FIRST_BACKUP"
 
 title_of() {
@@ -163,6 +163,7 @@ title_of() {
     appsetup) echo "preserve's app at setup: no line of the key, and the password once" ;;
     app) echo "preserve's app as a person sees and uses it, and only declines macOS's question" ;;
     appaccess) echo "preserve's app shows a missing Full Disk Access, and no more once granted" ;;
+    appcounts) echo "preserve's app shows the last snapshot's files and size, and a backup of nothing" ;;
     sweep) echo "the full sweep on this Mac, with nobody" ;;
   esac
 }
@@ -190,6 +191,8 @@ paths_of() {
     appsetup) echo "$papp mac/apps/Sources/PledgeModel $r/site.rs $s/target_service.rs" ;;
     app) echo "$papp $r/serve $r/owner.rs crates/p-reserve/mac/owner.m" ;;
     appaccess) echo "$papp $r/serve $c/snapshot/fda.rs" ;;
+    # The app's files, and what says the counts: the engine's summary, the ledger and its file, health and the daemon's answers.
+    appcounts) echo "$papp $r/serve $r/health.rs $c/ledger.rs $c/textfile.rs $c/health.rs $c/engine.rs $c/rustic.rs" ;;
     holder) echo "$l/mac/src $l/mac/service/Info.plist.in $l/mac/service/entitlements.in $l/mac/service/agent.plist.in" ;;
     package) echo "ci/package/package.sh ci/package/build-mac.sh ci/package/sign-mac.sh ci/package/mac-values.sh $l/mac/package $l/mac/service $s/package_form.rs crates/p-reserve/mac/package" ;;
     setup) echo "$s/setup*.rs $s/site_bundle.rs $s/enrolment.rs $s/own_keys.rs $s/vpn_key.rs $asking $l/mac/src $l/mac/dialog :(exclude)$s/setup_tests* :(exclude)$l/mac/dialog/scripted" ;;
@@ -244,7 +247,7 @@ needs_of() {
     sftp) echo "sftp checks -" ;;
     service) echo "bound checks -" ;;
     agentsock) echo "setup agentsock -" ;;
-    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form|appsetup|app|appaccess) echo "first-backup step $1" ;;
+    first|asks|schedule|account|pruned|refusals|relay|xpctarget|form|appsetup|app|appaccess|appcounts) echo "first-backup step $1" ;;
     sweep) echo "sweep every -" ;;
   esac
 }
@@ -379,6 +382,7 @@ plan() {
   ! owed appsetup || add "preserve's app at setup" 4
   ! owed app || add "preserve's app" 8
   ! owed appaccess || add "preserve's app without Full Disk Access" 3
+  ! owed appcounts || add "preserve's app and the counts of the last snapshot" 5
 }
 
 # sweep_time: how long the sweep runs, by the newest of its records that holds it.
@@ -545,10 +549,10 @@ fi
 if owed pledgeappbuild || owed pledgeapp || owed pledgeappvpn || owed appadmitted; then
   ! pgrep -f 'pledge.app/Contents/MacOS/pledge-app' > /dev/null 2>&1 || refuse "pledge's app is running: quit it first (the key symbol in the menu bar, Quit)"
 fi
-if owed appsetup || owed app || owed appaccess; then
+if owed appsetup || owed app || owed appaccess || owed appcounts; then
   for tool in open pbcopy pbpaste; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"; done
 fi
-if owed preserveappadmitted || owed appsetup || owed app || owed appaccess; then
+if owed preserveappadmitted || owed appsetup || owed app || owed appaccess || owed appcounts; then
   ! pgrep -f 'preserve.app/Contents/MacOS/preserve-app' > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
 fi
 if [ "$NEED_PKG" = 1 ]; then

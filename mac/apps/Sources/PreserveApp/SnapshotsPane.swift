@@ -221,6 +221,9 @@ struct SnapshotsPane: View {
                     if !snapshot.tags.isEmpty {
                         Line("Tags: " + snapshot.tags.map { $0.shown }.joined(separator: ", "))
                     }
+                    if let files = snapshot.files, let bytes = snapshot.bytes {
+                        Line("\(files) files, \(size(bytes))")
+                    }
                     if let unreadable = snapshot.unreadable {
                         Line("Files that could not be read: \(unreadable)")
                     }

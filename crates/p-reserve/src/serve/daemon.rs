@@ -1579,7 +1579,7 @@ mod tests {
     }
 
     fn summary() -> BackupSummary {
-        BackupSummary { snapshot: "abc".into(), added_bytes: 10, unreadable: 0, files: 2 }
+        BackupSummary { snapshot: "abc".into(), added_bytes: 10, unreadable: 0, files: 2, bytes: 30 }
     }
 
     fn markers(w: &World) -> usize {

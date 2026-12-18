@@ -83,7 +83,9 @@ func preserveChecks(preserve: String, scratch: String) {
         expectEqual(backed.lastFailure, nil)
         expectEqual(backed.run.jobs.compactMap { backed.status?.job($0)?.kind }, ["reprovision", "backup"])
         expectEqual(backed.run.jobs.first.flatMap { backed.status?.job($0)?.repository }, "initialised")
-        _ = try seen.wait("in order") { $0.status?.exitCode == 0 }
+        let ordered = try seen.wait("in order") { $0.status?.exitCode == 0 }
+        // What the snapshot holds comes from the engine's summary: the one file "note" of five bytes.
+        expectEqual(ordered.status?.pairs.first?.lastSnapshot, PreserveLastSnapshot(files: 1, bytes: 5, previousFiles: nil))
         try sameAsFresh(world, seen, "after the backup")
 
         let target = Escaped("good")
@@ -95,6 +97,7 @@ func preserveChecks(preserve: String, scratch: String) {
         try sameAsFresh(world, seen, "after the check")
 
         guard let snapshot = try session.snapshots(target).last else { throw CheckFailed("no snapshot") }
+        expectEqual([snapshot.files, snapshot.bytes], [1, 5], "what the snapshot's record holds")
         let source = Escaped(snapshot.start)
         // A destination with a backslash: it goes out in the escaped form, as every path of a request.
         let out = world.root + #"/out\1"#

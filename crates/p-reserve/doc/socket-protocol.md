@@ -107,7 +107,7 @@ approves. A declined or timed-out question ends the waiting request with
 - `status`: the whole present state in one answer: the daemon, `can`, the
   targets (name, reachable, open or not), the declared pairs with their
   health (`p_reserve_core::health`: level, freshness per pair, last outcome,
-  unreadable count, reasons as codes), running and recent jobs, the schedule,
+  unreadable count, `last_snapshot`, reasons as codes), running and recent jobs, the schedule,
   and `seq`, the number of the last event reflected in it. On a Mac also
   `file_access`: whether the daemon's process may read the files the platform
   withholds from a program the person has not granted it, `granted`, `missing`
@@ -147,7 +147,7 @@ approves. A declined or timed-out question ends the waiting request with
   the same object.
 - Browsing, bound to the connection:
   - `snapshots {target}`: id, time, host, paths, tags, and what is known of
-    each snapshot's unreadable count.
+    each snapshot's unreadable count and, where it has a summary, its `files` and `bytes`.
   - `ls {target, snapshot, path, cursor?, limit?}`: `limit` at most 500; the
     answer has `entries` (name, kind, size, mtime) and `next` (a cursor or
     null), answered from the open repository.
@@ -309,6 +309,15 @@ daemon does not list them in `can`, and no front end reads a file instead.
     the same codes where pledge gives no answer, and says nothing about `reachable` then.
   - A finished job may carry `cause`, a ledger cause: for a Mac's target `no-backup`, `unavailable`, `refused` or
     `pledge-unreachable`.
+- 2026-12-18: the count and size of the last snapshot (`doc/adr/what-the-mac-apps-gain-for-the-next-candidate.md`,
+  point 3). Nothing of a decision changes.
+  - **Health.** Each pair of `health`, and so of `status` and of the event of the topic `health`, may carry
+    `last_snapshot`: `{files, bytes, previous_files?}`, the files and bytes of the snapshot of the last success, from the
+    engine's summary, and the files of the success before. It is absent where the ledger has no count. The counts are
+    numbers; no path or name comes with them.
+  - **Two reasons**, on a Mac only: `empty-snapshot` (`files` is 0) and `snapshot-shrank` (`files` is below half of
+    `previous_files`, which is at least 100), each a warning. On a host the counts are carried and judge nothing.
+  - **`snapshots`.** A record has `files` and `bytes` where the snapshot has a summary, and none where it has not.
 - 2026-12-07: the health of a Mac's pairs is judged by the site's two limits (`SPEC.md`, "Health"). Where pledge gives
   none, every pair carries the reason `limits-unknown` and is at least a warning. `status` and `health` ask pledge each
   time.

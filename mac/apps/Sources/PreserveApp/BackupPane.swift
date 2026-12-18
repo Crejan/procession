@@ -32,11 +32,14 @@ private struct PairRow: View {
             if let outcome = health.lastOutcome {
                 Line("Last run: \(Words.outcome(outcome))")
             }
+            if let held = health.lastSnapshot {
+                Line("The last backup holds \(held.files) files, \(size(held.bytes)).")
+            }
             if health.unreadable > 0 {
                 Line("Files that could not be read: \(health.unreadable)")
             }
             ForEach(Array(health.reasons.enumerated()), id: \.offset) { reason in
-                Line(Words.reason(reason.element))
+                Line(Words.reason(reason.element, held: health.lastSnapshot))
                     .foregroundColor(.secondary)
             }
             if model.state.can("schedule"), let entry = status.schedule?.entry(health.pair) {

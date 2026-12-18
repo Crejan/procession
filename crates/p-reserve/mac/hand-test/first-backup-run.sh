@@ -52,8 +52,13 @@
 #   app        preserve's app as a person sees and uses it (menu bar, each pane, a backup, a preview, a restore), and
 #              browse_waits_for_macos_and_the_app_can_only_decline
 #   appaccess  file_access_missing_is_shown_and_cleared_after_granting
-# A person is needed for first, asks, schedule, account, pruned, appsetup, app and appaccess; those run first, and a bell
-# says when you can go.
+#   appcounts  the_last_snapshot_holds_what_the_app_says_and_a_backup_of_nothing_warns: the files and size of the last
+#              snapshot in preserve's app and in `preserve health`, equal to what the test's directory holds (that the
+#              engine's total of a snapshot of a mount is the source's size is what only a Mac shows), and, with a
+#              `.backup_excludes` of `*` in that directory, a backup of nothing with the reason empty-snapshot and
+#              the exit code 1
+# A person is needed for first, asks, schedule, account, pruned, appsetup, app, appaccess and appcounts; those run first,
+# and a bell says when you can go.
 #
 # How some checks differ from the records' words:
 #   - mac_backup_logs_in_only_to_the_pinned_host changes the host key in pledge's copy of the target: a bundle is tagged
@@ -84,8 +89,8 @@ PRESERVE_AGENT=de.c-it-work.procession.preserve.serve
 TARGET_SERVICE=de.c-it-work.procession.pledge.target
 IMPOSTOR=de.c-it-work.procession.preserve.hand-test.impostor
 HELPER_RUN=/private/var/run/de.c-it-work.procession.preserve.helper
-EVERY="appsetup first asks schedule account pruned app appaccess refusals relay xpctarget form"
-ATTENDED="appsetup first asks schedule account pruned app appaccess"
+EVERY="appsetup first asks schedule account pruned app appaccess appcounts refusals relay xpctarget form"
+ATTENDED="appsetup first asks schedule account pruned app appaccess appcounts"
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
 
@@ -229,7 +234,7 @@ run this again once the administrator has enrolled you (person enrol --in-person
 [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$WORK" ] || refuse "$WORK is there: sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$SRC" ] || refuse "$SRC is there and this script did not just make it: look at it and move it away"
-if wants appsetup app appaccess; then
+if wants appsetup app appaccess appcounts; then
   for tool in open pbcopy pbpaste pgrep; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not there"; done
   [ -x "$APP_PROGRAM" ] || refuse "$APPB is not there: install the signed package of this commit first"
   ! pgrep -f "$APP_PROGRAM" > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
@@ -653,6 +658,47 @@ p_appaccess() {
   access_look "$access: cleared" "Is the notice about your files gone?"
   confirm "Full Disk Access is on again" "Is /usr/local/bin/preserve switched on again under Full Disk Access?"
   [ "$ANSWER" != y ] || rm -f "$STATE/access-off"
+  app_close
+}
+
+# The source called home is the one the person's own file of excludes applies to, and it is read in the source's root: so the
+# test's directory is made the source home, and the file of excludes is its own and not the one in the person's home.
+counts_config() {
+  printf '[[source]]\nname = "home"\npath = "%s"\n\n[[pair]]\nsource = "home"\ntarget = "site"\n' "$SRC"
+}
+tree_files() { find "$SRC" -type f | wc -l | tr -d ' '; }
+tree_bytes() { find "$SRC" -type f -exec cat {} + 2> /dev/null | wc -c | tr -d ' '; }
+
+p_appcounts() {
+  begin appcounts "the files and size of the last snapshot, and a backup of nothing"
+  key=the_last_snapshot_holds_what_the_app_says_and_a_backup_of_nothing_warns
+  configure counts_config || { bad "preserve's configuration" "cannot write it"; return; }
+  rm -f "$SRC/.backup_excludes"
+  app_start || return
+  before=$(snapshots_count)
+  wait_return "In the menu choose Back up now."
+  say "waiting for the backup (up to $APP_WAIT seconds)"
+  expect "$key: Back up now makes a snapshot" "$(is waited more_snapshots "$before")" "preserve lists $(snapshots_count) snapshots, as before"
+  files=$(tree_files)
+  bytes=$(tree_bytes)
+  pres counts health --format json
+  expect "$key: health says the files of the snapshot ($files)" "$([ "$(json "$WORK/counts.out" pairs.0.last_snapshot.files)" = "$files" ] && echo 0 || echo 1)" \
+    "it says $(json "$WORK/counts.out" pairs.0.last_snapshot.files)"
+  expect "$key: and its bytes ($bytes, those of the test's directory)" "$([ "$(json "$WORK/counts.out" pairs.0.last_snapshot.bytes)" = "$bytes" ] && echo 0 || echo 1)" \
+    "it says $(json "$WORK/counts.out" pairs.0.last_snapshot.bytes)"
+  confirm "$key: the Backup pane" "Choose Backup. Does the pair home to site say \"The last backup holds $files files,\" and a size?"
+  confirm "$key: the Snapshots pane" "Choose Snapshots and the target site. Does the newest snapshot say \"$files files,\" and a size?"
+  printf '*\n' > "$SRC/.backup_excludes" && chmod 600 "$SRC/.backup_excludes" || { bad "$key" "cannot write the file of excludes"; app_close; return; }
+  before=$(snapshots_count)
+  wait_return "In the menu choose Back up now again. The test's directory now has a file of excludes that leaves out everything."
+  say "waiting for the backup (up to $APP_WAIT seconds)"
+  expect "$key: a backup of nothing still stores a snapshot" "$(is waited more_snapshots "$before")" "preserve lists $(snapshots_count) snapshots, as before"
+  pres empty health --format json
+  expect "$key: health holds no file, the reason empty-snapshot and the exit code 1" \
+    "$([ "$RC" = 1 ] && [ "$(json "$WORK/empty.out" pairs.0.last_snapshot.files)" = 0 ] && has "$WORK/empty.out" '"empty-snapshot"' && echo 0 || echo 1)" \
+    "exit $RC, files $(json "$WORK/empty.out" pairs.0.last_snapshot.files)"
+  confirm "$key: the Backup pane" "Does the pair say \"The last backup holds no files. Check what is left out.\", and does the menu bar say \"Backups need a look\"?"
+  rm -f "$SRC/.backup_excludes"
   app_close
 }
 

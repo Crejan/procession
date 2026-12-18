@@ -91,7 +91,14 @@ case "$1" in
   reprovision) echo '{"type":"reprovision","repository":"initialised"}' ;;
   health)
     if grep -q '^\[\[target\]\]' "$config" 2> /dev/null; then echo "a target comes from the site" >&2; exit 3; fi
-    if grep -q '^\[source.dump\]' "$config" 2> /dev/null; then echo "a source is a snapshot" >&2; exit 3; fi ;;
+    if grep -q '^\[source.dump\]' "$config" 2> /dev/null; then echo "a source is a snapshot" >&2; exit 3; fi
+    # what the engine's summary says of the test's directory: nothing where a file of excludes leaves everything out
+    src=$HOME/preserve-hand-test-source
+    if [ -e "$src/.backup_excludes" ]; then
+      echo '{"pairs":[{"source":"home","target":"site","last_snapshot":{"files":0,"bytes":0},"reasons":["empty-snapshot"]}]}'; exit 1
+    fi
+    printf '{"pairs":[{"source":"home","target":"site","last_snapshot":{"files":%s,"bytes":%s}}]}\n' \
+      "$(find "$src" -type f | wc -l | tr -d ' ')" "$(find "$src" -type f -exec cat {} + | wc -c | tr -d ' ')" ;;
   run)
     ! grep -qE '^\[\[target\]\]|^\[source.dump\]' "$config" 2> /dev/null || exit 3
     n=$(($(cat "$T/count" 2> /dev/null || echo 0) + 1)); echo "$n" > "$T/count"
@@ -285,7 +292,7 @@ of_mine
 RC=$?
 check "the run ends by itself, with a verdict (exit 0 or 1)" '[ "$RC" = 0 ] || [ "$RC" = 1 ]'
 check "no shell error and no break-off" '! grep -Eq "parameter not set|unbound variable|[Ss]yntax error|: not found|command not found|bad substitution|broke off|STOP:" "$T/out"'
-for p in appsetup first asks schedule account pruned app appaccess refusals relay xpctarget form; do
+for p in appsetup first asks schedule account pruned app appaccess appcounts refusals relay xpctarget form; do
   check "the record has a verdict for $p" 'grep -Eq "^$p: (as expected|differs|not shown)$" "$(record)"'
 done
 check "the record names the commit as the session reads it" 'grep -q "^HEAD: $(git -C "$REPO" rev-parse HEAD)$" "$(record)"'

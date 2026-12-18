@@ -206,6 +206,8 @@ mod tests {
             paths: vec!["/d".to_owned()],
             tags: vec![tag.to_owned()],
             unreadable: None,
+            files: None,
+            bytes: None,
         };
         let all = [snapshot("old", "chat"), snapshot("new", "chat"), snapshot("newest", "booking")];
         assert_eq!(latest_of(&all, "chat").map(|s| s.id.as_str()), Some("new"));

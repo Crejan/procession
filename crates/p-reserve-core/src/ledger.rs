@@ -117,6 +117,14 @@ impl Run {
     }
 }
 
+/// What a stored snapshot holds, from the summary the engine wrote into it: the files and the bytes of the tree it
+/// took in (not what it added to the repository).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    pub files: u64,
+    pub bytes: u64,
+}
+
 /// How one run of one pair ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Run {
@@ -127,6 +135,8 @@ pub struct Run {
     /// snapshot.
     pub unreadable: u64,
     pub cause: Option<Cause>,
+    /// What the stored snapshot holds, where the run knows it; counts only if it stored a snapshot.
+    pub snapshot: Option<Counts>,
 }
 
 impl Run {
@@ -134,13 +144,18 @@ impl Run {
     /// `Incomplete`, never `Ok`: this is the one place that says so.
     pub fn stored(added_bytes: u64, unreadable: u64) -> Run {
         let outcome = if unreadable == 0 { Outcome::Ok } else { Outcome::Incomplete };
-        Run { outcome, added_bytes, unreadable, cause: None }
+        Run { outcome, added_bytes, unreadable, cause: None, snapshot: None }
+    }
+
+    /// The same run, with what the snapshot it stored holds.
+    pub fn holding(self, files: u64, bytes: u64) -> Run {
+        Run { snapshot: Some(Counts { files, bytes }), ..self }
     }
 
     /// A run that ended as `outcome` without a count of its own: a failure, a
     /// deferral, or a snapshot whose unreadable files were not counted.
     pub fn ended(outcome: Outcome) -> Run {
-        Run { outcome, added_bytes: 0, unreadable: 0, cause: None }
+        Run { outcome, added_bytes: 0, unreadable: 0, cause: None, snapshot: None }
     }
 
     /// A run that began and never ended: `failed`, because `interrupted`.
@@ -159,6 +174,13 @@ impl Run {
                     added_bytes: sum.added_bytes.saturating_add(run.added_bytes),
                     unreadable: sum.unreadable.saturating_add(run.unreadable),
                     cause: sum.cause.or(run.cause),
+                    snapshot: match (sum.snapshot, run.snapshot) {
+                        (Some(a), Some(b)) => Some(Counts {
+                            files: a.files.saturating_add(b.files),
+                            bytes: a.bytes.saturating_add(b.bytes),
+                        }),
+                        _ => None,
+                    },
                 },
             })
         })
@@ -183,6 +205,11 @@ pub struct Entry {
     /// When the last run of any outcome was recorded (for a run found
     /// interrupted: when it began).
     pub last_attempt: Option<SystemTime>,
+    /// What the snapshot of the last successful run holds: its files and bytes. Kept with the success, like the
+    /// unreadable count. `None` for a success recorded before the counts were kept, or without them.
+    pub last_snapshot: Option<Counts>,
+    /// The files of the success before the last one, where that had a count.
+    pub previous_files: Option<u64>,
 }
 
 /// The pairs and what happened to them, and how the jobs that keep a target in order last ended. Persistence is the
@@ -205,6 +232,8 @@ impl Ledger {
             entry.last_success = Some(at);
             entry.last_added_bytes = run.added_bytes;
             entry.last_unreadable = run.unreadable;
+            entry.previous_files = entry.last_snapshot.map(|before| before.files);
+            entry.last_snapshot = run.snapshot;
             entry.first_attempt = None;
         } else if entry.last_success.is_none() {
             // A deferred run counts here too: the grace period of a pair that
@@ -404,7 +433,10 @@ mod tests {
     #[test]
     fn a_run_over_several_sources_is_the_worst_of_them_with_the_counts_summed() {
         let run = Run::combine([Run::stored(10, 0), Run::stored(20, 4), Run::stored(1, 1)]).unwrap();
-        assert_eq!(run, Run { outcome: Outcome::Incomplete, added_bytes: 31, unreadable: 5, cause: None });
+        assert_eq!(
+            run,
+            Run { outcome: Outcome::Incomplete, added_bytes: 31, unreadable: 5, cause: None, snapshot: None }
+        );
         let run = Run::combine([Run::stored(10, 2), Run::ended(Outcome::Failed)]).unwrap();
         assert_eq!(run.outcome, Outcome::Failed);
         assert_eq!(Run::combine([]), None);

@@ -9,6 +9,10 @@
 //! `backup_last_outcome{outcome="..."}` (value 1). A file that only has the
 //! first three still loads, with no last outcome and no unreadable count.
 //!
+//! Three more carry what the last snapshot holds, from the engine's summary: `backup_last_snapshot_files`,
+//! `backup_last_snapshot_bytes` and `backup_previous_snapshot_files` (the files of the success before). Nothing of
+//! fundament reads them; a file without them still loads, with no count.
+//!
 //! Three more carry how the jobs that keep a target in order last ended (`crate::maintenance`), labelled `target`
 //! and `job`: `backup_maintenance_last_run_timestamp_seconds`, `backup_maintenance_last_success_timestamp_seconds`
 //! and `backup_maintenance_last_result{result="...",cause="..."}` (value 1).
@@ -36,7 +40,7 @@ use std::time::{Duration, SystemTime};
 
 use thiserror::Error;
 
-use crate::ledger::{Cause, Entry, Ledger, Pair, is_name};
+use crate::ledger::{Cause, Counts, Entry, Ledger, Pair, is_name};
 use crate::maintenance::{Maintenance, MaintenanceCause, MaintenanceEntry, MaintenanceResult};
 use crate::outcome::Outcome;
 
@@ -55,8 +59,11 @@ const FIRST_ATTEMPT: &str = "backup_first_attempt_timestamp_seconds";
 const UNREADABLE: &str = "backup_last_unreadable_files";
 const LAST_OUTCOME: &str = "backup_last_outcome";
 const LAST_ATTEMPT: &str = "backup_last_attempt_timestamp_seconds";
+const SNAPSHOT_FILES: &str = "backup_last_snapshot_files";
+const SNAPSHOT_BYTES: &str = "backup_last_snapshot_bytes";
+const PREVIOUS_FILES: &str = "backup_previous_snapshot_files";
 
-const FAMILIES: [(&str, &str); 6] = [
+const FAMILIES: [(&str, &str); 9] = [
     (LAST_SUCCESS, "When the last backup of source to target succeeded"),
     (ADDED_BYTES, "Bytes the last successful backup of source to target added"),
     (FIRST_ATTEMPT, "When a source that never succeeded to target was first attempted"),
@@ -66,6 +73,9 @@ const FAMILIES: [(&str, &str); 6] = [
         "How the last run of source to target ended (value 1, the outcome and an optional cause are labels)",
     ),
     (LAST_ATTEMPT, "When the last run of source to target of any outcome was recorded"),
+    (SNAPSHOT_FILES, "Files the snapshot of the last successful backup of source to target holds"),
+    (SNAPSHOT_BYTES, "Bytes of the files the snapshot of the last successful backup of source to target holds"),
+    (PREVIOUS_FILES, "Files the snapshot of the successful backup before the last one of source to target holds"),
 ];
 
 const MAINTAINED: &str = "backup_maintenance_last_run_timestamp_seconds";
@@ -193,6 +203,9 @@ pub fn render(ledger: &Ledger, prefix: &str) -> String {
                 UNREADABLE => entry.last_success.map(|_| (labels, entry.last_unreadable.to_string())),
                 FIRST_ATTEMPT => entry.first_attempt.map(|at| (labels, seconds(at))),
                 LAST_ATTEMPT => entry.last_attempt.map(|at| (labels, seconds(at))),
+                SNAPSHOT_FILES => entry.last_snapshot.map(|held| (labels, held.files.to_string())),
+                SNAPSHOT_BYTES => entry.last_snapshot.map(|held| (labels, held.bytes.to_string())),
+                PREVIOUS_FILES => entry.previous_files.map(|files| (labels, files.to_string())),
                 _ => entry.last_outcome.map(|o| {
                     let cause = entry.last_cause.map_or(String::new(), |c| format!(",cause=\"{}\"", c.name()));
                     (format!("{labels},outcome=\"{}\"{cause}", o.name()), "1".to_owned())
@@ -285,6 +298,8 @@ fn maintenance_sample(
 pub fn parse(text: &str, prefix: &str) -> Result<Ledger, (usize, String)> {
     let mut entries: std::collections::BTreeMap<Pair, Entry> = std::collections::BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
+    // the two halves of what a snapshot holds are read apart and joined after the last line
+    let mut held: std::collections::BTreeMap<Pair, (Option<u64>, Option<u64>)> = std::collections::BTreeMap::new();
     let mut maintained = std::collections::BTreeMap::new();
     let mut last_maintenance_line = 0;
     for (index, line) in text.lines().enumerate() {
@@ -335,13 +350,16 @@ pub fn parse(text: &str, prefix: &str) -> Result<Ledger, (usize, String)> {
             return Err(fail("the same sample twice"));
         }
         let value = rest.split_whitespace().next().ok_or_else(|| fail("no value"))?;
-        let entry = entries.entry(pair).or_default();
+        let entry = entries.entry(pair.clone()).or_default();
         match family {
             LAST_ATTEMPT => entry.last_attempt = Some(time(value).map_err(|p| fail(&p))?),
             LAST_SUCCESS => entry.last_success = Some(time(value).map_err(|p| fail(&p))?),
             FIRST_ATTEMPT => entry.first_attempt = Some(time(value).map_err(|p| fail(&p))?),
             ADDED_BYTES => entry.last_added_bytes = count(value).map_err(|p| fail(&p))?,
             UNREADABLE => entry.last_unreadable = count(value).map_err(|p| fail(&p))?,
+            SNAPSHOT_FILES => held.entry(pair).or_default().0 = Some(count(value).map_err(|p| fail(&p))?),
+            SNAPSHOT_BYTES => held.entry(pair).or_default().1 = Some(count(value).map_err(|p| fail(&p))?),
+            PREVIOUS_FILES => entry.previous_files = Some(count(value).map_err(|p| fail(&p))?),
             _ => {
                 if value != "1" {
                     return Err(fail("an outcome sample has the value 1"));
@@ -356,6 +374,11 @@ pub fn parse(text: &str, prefix: &str) -> Result<Ledger, (usize, String)> {
         }
     }
     let mut ledger = Ledger::default();
+    for (pair, (files, bytes)) in held {
+        if let (Some(files), Some(bytes), Some(entry)) = (files, bytes, entries.get_mut(&pair)) {
+            entry.last_snapshot = Some(Counts { files, bytes });
+        }
+    }
     for (pair, entry) in entries {
         ledger.insert(pair, entry);
     }
@@ -486,7 +509,9 @@ mod tests {
 
     fn sample() -> Ledger {
         let mut ledger = Ledger::default();
-        ledger.record(Pair::new("home", "offsite"), Run::stored(10, 0), t(1_700_000_000));
+        // two successes with counts, so that the files of the one before are kept too
+        ledger.record(Pair::new("home", "offsite"), Run::stored(9, 0).holding(1000, 2_900_000), t(1_699_999_000));
+        ledger.record(Pair::new("home", "offsite"), Run::stored(10, 0).holding(1200, 3_000_000), t(1_700_000_000));
         ledger.record(Pair::new("docs.v2", "off-site"), Run::stored(7, 3), t(1_700_000_500));
         ledger.record(Pair::new("never", "offsite"), Run::ended(Outcome::Locked), t(1_700_000_900));
         ledger.record(Pair::new("cut", "offsite"), Run::interrupted(), t(1_700_001_000));
