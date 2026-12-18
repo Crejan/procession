@@ -12,6 +12,7 @@ crates/p-lace/tests/guard/mod.rs	until	guard	std::thread::sleep(Duration::from_m
 crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	-	guard	sleep 0.1; n=$((n + 1))	the hang guard's own pause or clock
 crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	-	guard	sleep 0.1; n=$((n + 1))	the hang guard's own pause or clock
 crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh	no_app	guard	sleep 0.1; gone=$((gone + 1))	the hang guard's own pause or clock
+crates/p-reserve/mac/hand-test/tests/switch-run-test.sh	-	guard	while [ ! -S "$PSTATE/p-reserve.sock" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done	the hang guard's own pause or clock
 crates/p-reserve/mac/hand-test/tests/helper-run-test.sh	no_copy_left	guard	sleep 0.1; looks=$((looks + 1))	the hang guard's own pause or clock
 crates/p-reserve/src/guard.rs	until	guard	let started = Instant::now();	the hang guard's own pause or clock
 crates/p-reserve/src/guard.rs	until	guard	assert!(started.elapsed() < HANG_GUARD, "never came, in {HANG_GUARD:?}: {what}");	the hang guard's own pause or clock

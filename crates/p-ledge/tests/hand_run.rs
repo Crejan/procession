@@ -59,6 +59,7 @@ fn the_setup_hand_scripts_bundle_reader_names_whom_a_bundle_is_for_and_its_ancho
     assert!(out.status.success(), "{}", text(&out));
     let expected = "site lab
 person noa
+expires 2099-01-01T00:00:00Z
 broker page.example:8443
 server_name page.example
 tls_root CC:D6:71:97:64:67:5F:AB:F9:13:8F:C6:46:95:F4:2C:07:21:FF:D6:B5:C4:5A:BC:C7:74:A3:29:8E:D0:96:5F

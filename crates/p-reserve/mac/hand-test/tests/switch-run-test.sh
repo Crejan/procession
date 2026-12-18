@@ -4,6 +4,8 @@
 # preserve says:
 #   - the order of the takeover record's point 5: the site's path looked at, preserve's agent stopped, Atticus's confirmations,
 #     no restic process, the typed word, adopt, the dry run, the first run, the agent started, Atticus's refusal;
+#   - the_switch_deletes_no_key_before_preserve_can_read_the_home: where the daemon's status does not say file_access granted
+#     (missing, a status without it), the script stops before it changes anything: no launch agent stopped, no adopt, no key;
 #   - switch_deletes_nothing_before_the_typed_word: each stop before the word (a no to Atticus's settings, a restic process,
 #     no snapshot of the provider, another word, a repository that opens already) leaves the repository's keys as they were,
 #     calls no adopt, and has preserve's launch agent running again (or never stopped);
@@ -25,7 +27,8 @@ export HANG_GUARD
 . "$ROOT/ci/hand-test/tests/time-limit.sh" || exit 2
 signals_default "$@"
 T=$(mktemp -d /tmp/switch-test.XXXXXX) || exit 2
-trap 'rm -rf "${T:?}"' EXIT
+DAEMON=''
+trap '[ -z "$DAEMON" ] || kill "$DAEMON" 2> /dev/null; rm -rf "${T:?}"' EXIT
 trap 'exit 1' HUP INT TERM
 
 FAILS=0
@@ -112,12 +115,34 @@ stub "$STUBS/sw_vers" <<'STUB'
 case "$1" in -productVersion) echo 15.0 ;; *) echo 24A ;; esac
 STUB
 
+# preserve's daemon, as far as the script asks it: hello, status (file_access from the file $T/file_access, left out where the
+# file is not there) and jobs (none). It lives for the test and is ended with it.
+perl -MIO::Socket::UNIX -MJSON::PP -e '
+  $SIG{ALRM} = sub { exit }; alarm 600; my $j = JSON::PP->new;
+  my $s = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 4) or die "$!\n";
+  while (my $c = $s->accept) {
+    $c->autoflush(1);
+    while (defined(my $l = <$c>)) {
+      my $m = eval { $j->decode($l) } or next;
+      if ($m->{type} eq "hello") { print $c $j->encode({ type => "hello" }), "\n"; next }
+      my %r = $m->{type} eq "jobs" ? (jobs => []) : ();
+      if ($m->{type} eq "status" && open my $f, "<", "$ENV{T}/file_access") { chomp(my $v = <$f>); $r{file_access} = $v }
+      print $c $j->encode({ id => $m->{id}, result => \%r }), "\n";
+    }
+    close $c;
+  }' "$PSTATE/p-reserve.sock" &
+DAEMON=$!
+n=0
+while [ ! -S "$PSTATE/p-reserve.sock" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+[ -S "$PSTATE/p-reserve.sock" ] || { echo "the stand-in daemon did not start"; exit 2; }
+
 # seed: the Mac before the switch: Atticus's key is the only key, preserve's agent runs, the session's record is there.
 seed() {
   rm -rf "${ST:?}" "${T:?}/loaded" "${T:?}/restic-running"
   mkdir -p "$ST" "$T/loaded"
   : > "$ST/atticus-key"
   : > "$T/loaded/$AGENT"
+  echo granted > "$T/file_access"
   rm -f "$RECORDS"/switch* "$RECORDS"/first-backup-*.log
   { echo "the site's path, read only with your own target: wrong-password"; echo "== result"
     echo "first: as expected"; echo "account: as expected"; echo "refusals: as expected"; echo "commit: $HEAD_COMMIT"
@@ -167,6 +192,18 @@ check "the record holds the property, the commit, adopt's ids, the dry run's cou
   'r=$(record); grep -q "^hand check: adopted_repository_opens_only_for_preserve$" "$r" && grep -q "^commit: $HEAD_COMMIT$" "$r" \
     && grep -q "key deleted: k1" "$r" && grep -q "would forget 2, keep 3" "$r" && grep -q "1400 bytes added" "$r"'
 check "Atticus's password is in no file, record or output of the run" 'no_password_written'
+
+echo "-- without Full Disk Access"
+for state in missing unknown absent; do
+  seed
+  if [ "$state" = absent ]; then rm "$T/file_access"; else echo "$state" > "$T/file_access"; fi
+  answers y y y y switch "$SECRET"
+  script
+  RC=$?
+  check "the_switch_deletes_no_key_before_preserve_can_read_the_home: file_access $state: ends 1 naming the grant, nothing stopped, asked or adopted, the keys as they were, no state left" \
+    '[ "$RC" = 1 ] && grep -q "Full Disk Access" "$T/out" && ! called "launchctl bootout" && ! called "pgrep" && ! called "preserve adopt" \
+      && untouched && agent_runs && [ ! -e "$RECORDS/switch.state" ] && ! grep -q "step 1" "$T/out"'
+done
 
 echo "-- stops before the typed word"
 stop_case() {

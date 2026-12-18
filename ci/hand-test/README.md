@@ -171,7 +171,8 @@ against the person's own pledge and preserve, because preserve's key and the
 site's target are only there. Before the session, on that Mac: install the
 release's package (`doc/mvp-install.md`, section 2), run `pledge setup` with the
 site's bundle, send the enrolment file, wait until the administrator has run
-`person enrol --in-person` and converged the site, then take the package away
+`person enrol --in-person` and the bound key's line is in the account at the provider
+(by the site's converge, or by hand where none reaches it), then take the package away
 (`sudo sh /usr/local/libexec/pledge/uninstall.sh`: keys and state stay). Without
 a backup target the session lists those properties as not shown. The part puts
 back what it changes; the repository password and the test repository at the
@@ -186,7 +187,8 @@ earlier run, so the first session leaves it owed; it goes by what the account's
 own listing of `.zfs/snapshot` returns, and where the account does not see the
 provider's snapshots (a storage box's sub-account perhaps) it prints one block for
 the operator to run as the main account of the box from the host that writes the
-site's own repository (about 5 minutes, the day after). The quota of the account is
+site's own repository, and the plain `sftp` form to run from the Mac as the box's main account
+(about 5 minutes, the day after). The quota of the account is
 not asked: at a host of the site's own the site's probe shows it, and a storage box
 has no quota per account. It also opens the
 installed `preserve.app` against that preserve (above), puts a marker of its own
@@ -237,10 +239,11 @@ throughout; only step 17 switches its schedule and prune off.
    question answered by typing the tag's name (`release-` and today's date), the log's path last.
    Person: about 2 minutes; how long it runs is not measured.
 2. `sh ci/package/build-mac.sh`. Expect its step 8 with the archive's digest. Person: 0 minutes.
-3. `sh ci/package/sign-mac.sh`. The keychain asks: Allow, never Always Allow. Expect step 7 the
-   notary's Accepted and Gatekeeper's accepted, step 8 the package's digest and a line
-   `"client_release": ...`. Keep that line: the site's pin may need it (step 7). Person: about 3
-   minutes.
+3. `sh ci/package/sign-mac.sh --publish`. The keychain asks: Allow, never Always Allow. Expect step 7
+   the notary's Accepted and Gatekeeper's accepted, step 8 the package's digest and a line
+   `"client_release": ...` with its url. Keep that line: the site's pin names it (step 7). With
+   `--publish` because the site pins the published package, and a later run of this step with
+   `--publish` makes another package with another digest: run it once. Person: about 3 minutes.
 4. Set the package's path once for the later steps, in the same Terminal:
 
    ```
@@ -266,9 +269,9 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
    Person: about 20 minutes.
 7. Wait until the mayor's change of the site's model has landed and `gastown/sync --apply` has
    brought it: the person's row with the sub-account, the provider's block with the path and the
-   host key, and a pinned `pledge` release that sends `backup_key` (`fundament check` names the
-   pin until it has been checked as its line says; a release older than that is pinned anew, not
-   acknowledged).
+   host key, and `client_release` pinned to the release of step 3 with the line step 3 printed (a
+   pin of a release that does not send `backup_key` is replaced by it, not acknowledged: the check
+   is `git merge-base --is-ancestor 352ee842 <the release's commit>`, which exits 0 for it).
 
 **D. Setup and enrolment** (the site's part two, with procession's steps between):
 
@@ -289,11 +292,19 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
     setup) or after `name the four existing keys ... again` (a setup again), and
     `Send this file to the administrator:` with the `.enrolment` path beside the bundle. A refusal
     (`already-exists`, `a first setup takes no VPN key`): stop, nothing is sent; tell the mayor what
-    it said. Then `pledge keys list`: a line that begins `bound`. Person: about 5 minutes.
+    it said. Then `pledge keys list`: a line that begins `bound`. Where this Mac's pledge state was
+    written by `release-2026-12-01` (approval keys as files in `keys/` under
+    `~/Library/Application Support/pledge`), expect the first wording, a first setup: the package's
+    pledge keeps its keys in the key holder and never reads those files, so it makes four new keys
+    (P-256) and leaves the old files unread where they lie; there is nothing to move aside, and the
+    refusal needs a `vpn/key.pk8` that only a later release makes (read in `crates/p-ledge/src/setup.rs`,
+    `check`, with the old layout of `6e29efc74d8b`). Person: about 5 minutes.
 11. The enrolment, as the site's page says, with the file of step 10 and `--in-person`, comparing
     the fifth fingerprint with the `bound` line of step 10; then what `enrol` says last (commit the
     person file, the converge it names) and, where it wrote a `.vpn` file, that file to pledge.
-    Expect `mac_backup.key` in the row. Person: about 5 minutes.
+    Expect `mac_backup.key` in the row. Where step 10 made four new keys, the row's four approval
+    keys are replaced by them: approvals stop until the site's broker has run the converge `enrol`
+    names, so run it now. Person: about 5 minutes.
 12. The bound key's line into the sub-account, as the site's page says (over SFTP as the box's main
     account, the line as the only line of the sub-account's `.ssh/authorized_keys`). Atticus keeps
     its own login unchanged. Person: about 5 minutes.
@@ -330,11 +341,14 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
     Person: 1 minute.
 16. Full Disk Access for preserve: the session's removal of the package took it away. System
     Settings, Privacy and Security, Full Disk Access, add `/usr/local/bin/preserve` and switch it
-    on. Without it the switch's first run backs up nothing. Person: 2 minutes.
+    on. The switch reads it from preserve's daemon (`file_access`) and stops before it changes
+    anything, naming the grant, unless it says `granted`: without it the first run after the key is
+    deleted would back up nothing, and the gap would grow. Person: 2 minutes.
 17. Open Atticus's settings and the provider's Console in a browser, then
-    `sh crates/p-reserve/mac/hand-test/switch-run.sh`. Its step 2 names the repository as the
-    sub-account sees it; where Atticus logs in as the box's main account and its path is that
-    directory under the sub-account's directory, it is the same repository: answer `y`. Switch
+    `sh crates/p-reserve/mac/hand-test/switch-run.sh`. Its step 2 asks whether Atticus backs up to
+    the same directory; it names the repository as the sub-account sees it, and Atticus may log in
+    as the box's main account, which sees that directory under the sub-account's directory: where
+    it is that directory, answer `y`. Switch
     Atticus's scheduled backups and its prune off, leaving Atticus running. When it asks for the
     provider's snapshot: in the Console, the box's snapshots, take one now and see it listed (menu
     names not verified). Then the word `switch`, Atticus's password at preserve's own prompt (never

@@ -23,7 +23,9 @@
 # typed word on it says what was done and which step is next, and a second run starts at that step. --any-os is for its test
 # (tests/switch-run-test.sh); SWITCH_ROOT, SWITCH_TTY, SWITCH_SHOWN, SWITCH_WAIT and SWITCH_POLL too.
 #
-# The order (record point 5; the numbers are the record's):
+# The order (record point 5; the numbers are the record's). Before step 1 the daemon's status must say file_access granted
+# (Full Disk Access of preserve): the session's removal of the package reset it, and without it the first run after the
+# deleted key would back up nothing. The script stops there, before it has changed anything, naming the grant.
 #   1  preserve's launch agent is stopped (a job of its daemon that is running stops the script first, nothing changed).
 #   2  you say that Atticus's repository is the site's, that Atticus's scheduled backups and its own prune are off with its
 #      agent left running, and that its last backup has ended.
@@ -293,6 +295,41 @@ while (defined($line = <$socket>)) {
 }
 print "0\n";
 JOBS
+# access.pl SOCKET: `file_access` of the daemon's status: granted, missing or unknown; absent where the status has none, no-answer
+# where there is no status. A Mac's status asks pledge first, which may take its time: a minute, then it gives up.
+cat > "$WORK/access.pl" <<'ACCESS'
+use strict; use warnings; use IO::Socket::UNIX; use JSON::PP;
+$| = 1; alarm 60;
+my $socket = IO::Socket::UNIX->new(Peer => $ARGV[0]) or do { print "no-answer\n"; exit 0 };
+$socket->autoflush(1);
+my $json = JSON::PP->new->canonical;
+print $socket $json->encode({ schema_version => 1, type => "hello", client => "switch-run" }), "\n";
+my $line = <$socket>;
+print $socket $json->encode({ schema_version => 1, type => "status", id => "1" }), "\n";
+while (defined($line = <$socket>)) {
+  my $m = eval { $json->decode($line) } or next;
+  next unless ($m->{id} // "") eq "1";
+  my $v = $m->{result}{file_access};
+  print((defined $v && !ref $v && $v =~ /\A[a-z]+\z/) ? "$v\n" : "absent\n"); exit 0;
+}
+print "no-answer\n";
+ACCESS
+# -- the grant, before anything is changed: the first backup after the key is deleted must be able to read the home -------------
+# Once Atticus's key is deleted, a preserve that may not read the home backs up nothing (no-file-access) and the gap grows. The
+# package's removal in the session reset Full Disk Access; nothing grants it again but the person.
+if ! did typed; then
+  say ""
+  say "== the grant: Full Disk Access"
+  access=$(limit 75 perl "$WORK/access.pl" "$SOCKET" 2> /dev/null) || access=no-answer
+  [ -n "$access" ] || access=no-answer
+  say "preserve's daemon says file_access: $access"
+  case $access in
+    granted) ;;
+    no-answer) stop "preserve's daemon does not answer on $SOCKET: install the package for keeps (doc/mvp-install.md, section 2) and wait until its launch agent runs, then run this again. Nothing was changed." ;;
+    *) stop "preserve has no Full Disk Access (the daemon says $access): System Settings, Privacy and Security, Full Disk Access, add /usr/local/bin/preserve and switch it on (the session's removal of the package reset it). If it still says so after that, start the daemon again: launchctl kickstart -k gui/$UID_NOW/$PRESERVE_AGENT. Then run this again. Nothing was changed: without the grant the first backup after the switch would back up nothing." ;;
+  esac
+fi
+
 if ! did started; then
   say ""
   say "== step 1: preserve's launch agent"
@@ -317,7 +354,8 @@ if ! did typed; then
   say ""
   say "== step 2: Atticus"
   say "Open Atticus's settings (its window, or its menu bar item)."
-  ask_yes "atticus_repository_is_the_sites" "Is the repository Atticus backs up to the one named above ($REPOSITORY), logged in with its own key (not preserve's)?"
+  say "Atticus may log in as the box's main account, not as $(site user): the main account sees the sub-account's directory under the sub-account's name, so the path Atticus shows can have that name in front of $(site path)."
+  ask_yes "atticus_repository_is_the_sites" "Is the DIRECTORY Atticus backs up to the same one as named above ($REPOSITORY), with the login it has of its own (not preserve's key)? Answer y where it is that directory, whichever account's path it shows."
   ask_yes "atticus_schedule_and_prune_off" "Are Atticus's scheduled backups off and its own prune off, with Atticus itself left running (do not quit it, do not remove it)?"
   say "What launchd lists for Atticus on this Mac (you read it; only the schedule you switched off is to be quiet):"
   launchctl list 2> /dev/null | grep -i atticus | sed 's/^/  /' > "$WORK/atticus.list"

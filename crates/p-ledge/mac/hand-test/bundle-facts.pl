@@ -43,6 +43,7 @@ sub of_key {
 
 fact('site', $doc->{site});
 fact('person', $doc->{person});
+fact('expires', $doc->{expires});
 fact('broker', $doc->{broker}{address});
 fact('server_name', $doc->{broker}{server_name});
 fact('tls_root', of_certificate($doc->{tls_root}));

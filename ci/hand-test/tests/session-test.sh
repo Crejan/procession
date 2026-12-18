@@ -454,14 +454,14 @@ target_kept
 : > "$HOME_DIR/site-wrong-password"
 session "$T/yes" --rc 2
 check "the switch is named with its two commands where this session's first backup shows the site's path answering wrong-password, and the record is still the last line" \
-  '[ "$RC" = 0 ] && grep -q "^Step 3, install this release.s package for keeps, in Terminal: sudo installer -pkg .*-target /$" "$T/out" \
-    && grep -q "^Step 4, .*sh crates/p-reserve/mac/hand-test/switch-run.sh$" "$T/out" && [ -f "$(record)" ] || { cat "$T/out" "$CALLS"; false; }'
+  '[ "$RC" = 0 ] && grep -q "^Then, install this release.s package for keeps, in Terminal: sudo installer -pkg .*-target /$" "$T/out" \
+    && grep -q "^Last, .*sh crates/p-reserve/mac/hand-test/switch-run.sh$" "$T/out" && [ -f "$(record)" ] || { cat "$T/out" "$CALLS"; false; }'
 rm "$HOME_DIR/site-wrong-password"
 fresh
 target_kept
 session "$T/yes" --rc 2
 check "the switch is not named where the site's path did not answer wrong-password" \
-  '[ "$RC" = 0 ] && ! grep -q "^Step 4, " "$T/out" || { cat "$T/out" "$CALLS"; false; }'
+  '[ "$RC" = 0 ] && ! grep -q "^Last, " "$T/out" || { cat "$T/out" "$CALLS"; false; }'
 fresh
 target_kept
 mkdir -p "$HOME_DIR/Library/Application Support/p-reserve" && : > "$HOME_DIR/Library/Application Support/p-reserve/repository-password"

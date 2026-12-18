@@ -8,8 +8,8 @@
 # are only there for the pledge that launchd serves, and preserve's state directory on a Mac is fixed. Before it can run:
 #   1. the signed package of the checkout's commit is installed;
 #   2. you have set pledge up for yourself from a site bundle with a backup (`pledge setup FILE`), the administrator has
-#      run `person enrol --in-person` with your enrolment file and converged the site, so that the provider account holds
-#      preserve's key.
+#      run `person enrol --in-person` with your enrolment file, and the bound key's line is in the account at the provider
+#      (by the site's converge, or by hand where none reaches it), so that the account holds preserve's key.
 # The run stops and says so where one of that is missing. The release candidate's session (ci/hand-test/session.sh
 # --rc 2) runs it; step 1 is the session's own.
 #
@@ -286,7 +286,8 @@ case "$("$PLEDGE" --version 2> /dev/null)" in
 esac
 [ -f "$SITE_JSON" ] || refuse "pledge keeps no backup target ($SITE_JSON is not there). Set pledge up for yourself first,
 from a site bundle with a backup: $PLEDGE setup FILE.pledge ; send the enrolment file it names to the administrator, and
-run this again once the administrator has enrolled you (person enrol --in-person) and converged the site."
+run this again once the administrator has enrolled you (person enrol --in-person) and the bound key's line is in the account
+at the provider (by the site's converge, or by hand where none reaches it)."
 # The test path: where every writing step of this run goes. The site's path is only read.
 REAL_PATH=$(site path) || refuse "pledge's copy of the target has no backup.path"
 case "$REAL_PATH" in
@@ -1248,6 +1249,10 @@ main_look() {
   show "for k in $keys/*.key; do"
   show "  echo 'ls -l /home/.zfs/snapshot/*/*/$TEST_PATH/snapshots/$1' | sudo sftp -b - -P $(site port) -i \"\$k\" -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$keys/known_hosts -o StrictHostKeyChecking=yes $main@$(site host) && break"
   show "done"
+  show ""
+  show "Or, from this Mac, as the box's main account with your own login key for it (the plain form; it needs no host of the site):"
+  show ""
+  show "echo 'ls -l /home/.zfs/snapshot/*/*/$TEST_PATH/snapshots/$1' | sftp -b - -P $(site port) $main@$(site host)"
   show ""
   note "the main account looked at the provider snapshots for the noted backup $1 (the block went to the terminal only)"
   drop_typed

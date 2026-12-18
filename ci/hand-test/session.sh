@@ -38,7 +38,8 @@
 #
 # With --rc 2, preserve's first backup and restore (crates/p-reserve/mac/hand-test/first-backup-run.sh) runs against the
 # person's own pledge, not against directories of a test: before the session, that person has set pledge up from the site's
-# bundle with a backup, has been enrolled (person enrol --in-person) and the site converged, and has taken the package away
+# bundle with a backup, has been enrolled (person enrol --in-person) and the bound key's line is in the account at the provider (by the site's
+# converge, or by hand where none reaches it), and has taken the package away
 # again (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay). Without that its properties are listed as
 # not shown. That part writes only to a test repository beside the site's path (the target's backup.path with -hand-test
 # added to its last segment, in the same account); the site's path, where the person's own repository lies, is only read, and
@@ -621,8 +622,8 @@ if [ "$NO_TARGET" = 1 ]; then
   cat <<'WORDS'
 NOT run by this session: preserve's first backup and restore. Your pledge keeps no backup target. To show it, on this Mac:
 install this release's package (doc/mvp-install.md, section 2), run `pledge setup` with the site's bundle, send the
-enrolment file to the administrator, wait until the administrator has run `person enrol --in-person` and converged the
-site, take the package away (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay), then run the session.
+enrolment file to the administrator, wait until the administrator has run `person enrol --in-person` and the bound key's
+line is in the account at the provider (by the site's converge, or by hand where none reaches it), take the package away (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay), then run the session.
 WORDS
 fi
 # What the Mac lacks for the sweep, said while the person can still say no. Nothing is installed.
@@ -631,6 +632,16 @@ if owed sweep; then
     || echo "For the sweep: no restic on the PATH, so its step reserve-engine says SKIPPED and the sweep stays owed."
   { cargo fmt --version && cargo clippy --version; } < /dev/null > /dev/null 2>&1 \
     || echo "For the sweep: rustfmt or clippy is missing, so steps of it will be red: rustup component add rustfmt clippy"
+fi
+if [ -n "$BUNDLE" ]; then
+  # pledge setup asks for the code of the bundle again (setup-run.sh) and refuses a bundle whose time has passed.
+  ends=$(sed -n 's/^expires //p' "$WORK/facts" | head -n 1)
+  echo "The setup will ask you for the one-time code of the bundle ${BUNDLE##*/}: have it at hand, typed as the administrator gave it."
+  if [ -z "$ends" ]; then echo "The bundle's end time cannot be read."
+  elif [ "$(printf '%s\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ends" | sort | head -n 1)" = "$ends" ]; then
+    echo "The bundle ended at $ends (UTC): pledge refuses it. Ask the administrator for a new invitation before you go on."
+  else echo "The bundle ends at $ends (UTC); pledge refuses it after that."
+  fi
 fi
 echo
 if [ -n "$OWED" ] && [ "$OWED" != " holder" ]; then
@@ -840,8 +851,9 @@ switch_lines() {
   [ "$(sed -n 's/^commit: //p' "$FIRST_RECORD" | tail -n 1)" = "$HEAD_COMMIT" ] || return 0
   say ""
   say "This Mac can be switched from Atticus to preserve in the repository at the site's path (once, and not to be undone: Atticus's key is deleted)."
-  say "Step 3, install this release's package for keeps, in Terminal: sudo installer -pkg $PKG -target /"
-  say "Step 4, once the provider's box has a snapshot and Atticus's backups and prune are off: cd $ROOT && sh crates/p-reserve/mac/hand-test/switch-run.sh"
+  say "Then, install this release's package for keeps, in Terminal: sudo installer -pkg $PKG -target /"
+  say "Then give preserve Full Disk Access again (this session's removal of the package reset it): System Settings, Privacy and Security, Full Disk Access, add /usr/local/bin/preserve. Without it the switch stops before it changes anything."
+  say "Last, once Atticus's backups and prune are off (the provider's snapshot is asked for by the script): cd $ROOT && sh crates/p-reserve/mac/hand-test/switch-run.sh"
 }
 
 # leave CODE: the last line is the record's path; where a work directory of a hand script is left, a line for each after it.
