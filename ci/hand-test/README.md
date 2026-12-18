@@ -217,6 +217,137 @@ and no key. The property is not owed again by a change of code: the switch is on
 repository. Its flow test, against stand-ins:
 `crates/p-reserve/mac/hand-test/tests/switch-run-test.sh`.
 
+## A Mac whose site backup is new: from the release to the switch
+
+For a Mac whose backup goes to a provider's SFTP box that a site states for its person, in the
+repository the Mac's present program (Atticus) wrote, with a sub-account of the box for preserve
+and Atticus writing through the box's main account until the switch. The site's own steps are on
+the site's hand page for the Mac's backup, in two parts with a change of the site's model between
+them; this list says where each of them falls. Nothing of it has run on a Mac; the minutes of a
+person are estimates.
+
+Unless a step says otherwise: on the Mac, in Terminal of the logged-in session (not over ssh), in
+your own account, in the root of procession's checkout. Atticus stays installed and running
+throughout; only step 17 switches its schedule and prune off.
+
+**A. The release** (any time before step 8; nothing at the provider):
+
+1. After `gastown/sync --apply` has brought `agent/main`:
+   `git switch --detach agent/main && sh ci/package/release.sh`. Expect its steps 1 to 8, one
+   question answered by typing the tag's name (`release-` and today's date), the log's path last.
+   Person: about 2 minutes; how long it runs is not measured.
+2. `sh ci/package/build-mac.sh`. Expect its step 8 with the archive's digest. Person: 0 minutes.
+3. `sh ci/package/sign-mac.sh`. The keychain asks: Allow, never Always Allow. Expect step 7 the
+   notary's Accepted and Gatekeeper's accepted, step 8 the package's digest and a line
+   `"client_release": ...`. Keep that line: the site's pin may need it (step 7). Person: about 3
+   minutes.
+4. Set the package's path once for the later steps, in the same Terminal:
+
+   ```
+   TAG=$(git tag --points-at HEAD --list 'release-*')
+   PKG=$HOME/procession-archives/$TAG/mac/release/procession-$TAG-arm64.pkg
+   ls -l "$PKG"
+   ```
+
+   Expect one tag and the package listed. A new Terminal sets them again with the same lines, from
+   this directory.
+
+**B. Before the site's part one:**
+
+5. Atticus's facts, from Atticus's own settings: the server, the account and the path it backs up
+   to, and the key it logs in with. Then `launchctl list | grep -i atticus`: what runs of Atticus
+   beside its app. Write them down for the site's part one and for step 17. Person: about 5
+   minutes.
+
+**C. The site's part one** (its page: the box's host key, the directory of the repository and the
+one above it, the sub-account, the box's automatic snapshot plan, the report to the mayor):
+
+6. Do it as the site's page says. Put the `client_release` line of step 3 into the report too.
+   Person: about 20 minutes.
+7. Wait until the mayor's change of the site's model has landed and `gastown/sync --apply` has
+   brought it: the person's row with the sub-account, the provider's block with the path and the
+   host key, and a pinned `pledge` release that sends `backup_key` (`fundament check` names the
+   pin until it has been checked as its line says; a release older than that is pinned anew, not
+   acknowledged).
+
+**D. Setup and enrolment** (the site's part two, with procession's steps between):
+
+8. Install the package: `sudo installer -pkg "$PKG" -target /`, then `pledge --version`. Expect
+   `installer: The install was successful.` and `(release <the tag of step 1>, built from ...)`.
+   Do not open `/Applications/preserve.app` from here until the session (step 14): its setup makes
+   the repository password and shows it once in the Mac's life, and the session then cannot show
+   it. Person: 1 minute.
+9. The invitation, as the site's page says, with the bundle written into the Downloads folder
+   (`fundament person invite` with `--out "$HOME/Downloads"`). Expect `<login>-<site>.pledge` in
+   Downloads, the line that the bundle names the backup target, the date it is good until, and the
+   one-time code as the last line. Write the code on paper and keep it until step 14 has ended: the
+   session's own setup asks for it again (where that is owed). Run step 14 before the date the
+   invitation is good until. Person: 2 minutes.
+10. `pledge setup "$(ls -t "$HOME"/Downloads/*.pledge | head -n 1)"`. Type the code, look at the
+    window (it names preserve's backup key), Go on to the touch, touch. Expect
+    `pledge is set up for <login> at the site <site>.`, either after making the four keys (a first
+    setup) or after `name the four existing keys ... again` (a setup again), and
+    `Send this file to the administrator:` with the `.enrolment` path beside the bundle. A refusal
+    (`already-exists`, `a first setup takes no VPN key`): stop, nothing is sent; tell the mayor what
+    it said. Then `pledge keys list`: a line that begins `bound`. Person: about 5 minutes.
+11. The enrolment, as the site's page says, with the file of step 10 and `--in-person`, comparing
+    the fifth fingerprint with the `bound` line of step 10; then what `enrol` says last (commit the
+    person file, the converge it names) and, where it wrote a `.vpn` file, that file to pledge.
+    Expect `mac_backup.key` in the row. Person: about 5 minutes.
+12. The bound key's line into the sub-account, as the site's page says (over SFTP as the box's main
+    account, the line as the only line of the sub-account's `.ssh/authorized_keys`). Atticus keeps
+    its own login unchanged. Person: about 5 minutes.
+13. Take the package away: `sudo sh /usr/local/libexec/pledge/uninstall.sh`. Expect
+    `pledge package: removed.` Then:
+
+    ```
+    ls -l "$HOME/Library/Application Support/pledge/backup/site.json"
+    ls "$HOME/Library/Application Support/p-reserve/repository-password"
+    pgrep -fl 'pledge serve'
+    ```
+
+    Expect the first listed, the second `No such file or directory`, the third nothing. Not before
+    step 11's comparison: it needs `pledge keys list`. Person: 1 minute.
+
+**E. The session:**
+
+14. `sh ci/hand-test/session.sh --list --rc 2`, then `sh ci/hand-test/session.sh --rc 2`. It
+    needs: the checkout clean on the tag of step 1, no package installed, no `pledge serve`
+    running, the bundle in Downloads (where there are several it asks for the number: take the
+    newest, of step 9), the code of step 9 at hand, `restic`, `rustfmt` and `clippy` for the
+    sweep. Expect the list with the minutes of a person, one `Go on?`, then the parts. The first
+    backup's part shows preserve's repository password once: into the password manager. It writes only to
+    the test path beside the site's path (the same name with `-hand-test`) and reads the site's
+    path once, which answers `wrong-password`. Where preserve's daemon runs with the package
+    installed it may try the site's path and fail with `wrong-password`, writing nothing, and
+    post "Backup needs your attention": expected until the switch. Expect last the two lines of
+    the switch, then the record's path. Without the switch's lines stop here: the record says what
+    differed. Person: as the list says.
+
+**F. The switch** (in one sitting, right after the session or later; the package stays):
+
+15. `sudo installer -pkg "$PKG" -target /`. Expect `installer: The install was successful.`
+    Person: 1 minute.
+16. Full Disk Access for preserve: the session's removal of the package took it away. System
+    Settings, Privacy and Security, Full Disk Access, add `/usr/local/bin/preserve` and switch it
+    on. Without it the switch's first run backs up nothing. Person: 2 minutes.
+17. Open Atticus's settings and the provider's Console in a browser, then
+    `sh crates/p-reserve/mac/hand-test/switch-run.sh`. Its step 2 names the repository as the
+    sub-account sees it; where Atticus logs in as the box's main account and its path is that
+    directory under the sub-account's directory, it is the same repository: answer `y`. Switch
+    Atticus's scheduled backups and its prune off, leaving Atticus running. When it asks for the
+    provider's snapshot: in the Console, the box's snapshots, take one now and see it listed (menu
+    names not verified). Then the word `switch`, Atticus's password at preserve's own prompt (never
+    at the script's), Touch ID or the password for the device owner's yes, the dry run's list to
+    judge, the first run (minutes to hours where no parent is found), and in Atticus a backup that
+    must be refused. Expect the record `~/procession-archives/hand-checks/switch-<time>.log`.
+    After a stop the same command goes on. Person: about 15 minutes.
+18. Send back the session's record (step 14's last line) and the switch's record.
+19. The day after, where the session left `pruned` owed:
+    `sh crates/p-reserve/mac/hand-test/first-backup-run.sh --only pruned`. Where the sub-account
+    does not see the box's snapshots it prints a block for the box's main account. Person: about 5
+    minutes.
+
 ## The flow tests in the sweep
 
 A hand script's flow test, in the directory `tests` beside it, runs against
