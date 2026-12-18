@@ -29,7 +29,8 @@ pub(crate) struct DumpRecord<'a> {
 }
 
 pub(crate) struct Provisioned<'a> {
-    /// `initialised`, `exists`, or `unknown` where it could not be looked at and nothing was to be decided.
+    /// `initialised`, `exists`, `absent` (proven absent and not made: this machine is not the target's writer), or
+    /// `unknown` where it could not be looked at and nothing was to be decided.
     pub(crate) repository: &'static str,
     pub(crate) dumps: Vec<DumpRecord<'a>>,
 }
@@ -122,6 +123,13 @@ pub(crate) fn provision<'a>(
         Err((failure, false)) => return Err(failure),
     };
 
+    if repository == "absent" {
+        let _ = writeln!(
+            err,
+            "preserve reprovision: {}: the repository is not made: this instance is not its writer",
+            p_reserve_core::text::shown(&target.name)
+        );
+    }
     // What the repository holds. One just made holds nothing, and without a dump source nothing is asked of it: its
     // password is not tried.
     let mut opened: Option<Box<OpenedEngine>> = None;
@@ -183,7 +191,8 @@ pub(crate) fn provision<'a>(
                 return Err(Failure { outcome: Outcome::NotRun, detail: name.to_owned(), cause: None });
             }
         };
-        dumps.push(DumpRecord { source: name, state, seed: !i.fresh && latest.is_none() });
+        // the seed is the writer's: it is the one that backs it up
+        dumps.push(DumpRecord { source: name, state, seed: target.writer && !i.fresh && latest.is_none() });
     }
     Ok(Provisioned { repository, dumps })
 }

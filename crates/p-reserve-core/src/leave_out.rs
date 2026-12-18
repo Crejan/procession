@@ -181,6 +181,12 @@ fn unreadable(pattern: &str) -> Option<&'static str> {
 /// the running user, no group or other write bit, at most [`MAX_BYTES`], UTF-8. `Ok(None)` where there is none. The
 /// lines are not looked at.
 pub fn read_text(path: &Path) -> Result<Option<String>, Refused> {
+    read_text_owned_by(path, false)
+}
+
+/// [`read_text`] where the file may be owned by root as well as by the running user (`root_too`): a host's file in the
+/// root of a source, which root's backup trusts as it trusts the configuration.
+fn read_text_owned_by(path: &Path, root_too: bool) -> Result<Option<String>, Refused> {
     let mut options = std::fs::OpenOptions::new();
     // a link is not followed, and a pipe in its place does not block
     options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
@@ -195,7 +201,7 @@ pub fn read_text(path: &Path) -> Result<Option<String>, Refused> {
         return Err(Refused::File("it is not a regular file"));
     }
     // SAFETY: `geteuid` has no arguments and cannot fail.
-    if meta.uid() != unsafe { libc::geteuid() } {
+    if meta.uid() != unsafe { libc::geteuid() } && !(root_too && meta.uid() == 0) {
         return Err(Refused::File("it is owned by another account"));
     }
     if meta.mode() & 0o022 != 0 {
@@ -212,6 +218,37 @@ pub fn read_text(path: &Path) -> Result<Option<String>, Refused> {
 /// The person's file at `path` as its patterns ([`read_text`], then [`parse`]). `Ok(None)` where there is none.
 pub fn read(path: &Path) -> Result<Option<Vec<String>>, Refused> {
     read_text(path)?.map(|text| parse(&text)).transpose()
+}
+
+/// What a backup of the source at `root` leaves out on a host: the patterns of [`FILE_NAME`] in `root` itself, read
+/// anew at each backup, and nothing else (no default list, no always list). No file leaves out nothing. The file is
+/// checked as a Mac's is, except that root may own it as well as the running user; one that cannot be used is
+/// [`Refused`], and nothing is stored.
+pub fn host_list(root: &Path) -> Result<Vec<String>, Refused> {
+    match read_text_owned_by(&root.join(FILE_NAME), true)? {
+        Some(text) => parse(&text),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// What a walk of a tree asks of the patterns of [`globs`]: whether a path of it is left out, as the engine decides it.
+pub struct Matcher(ignore::overrides::Override);
+
+impl Matcher {
+    /// The matcher of `patterns` for `tree`; `Err` names the number of a pattern that cannot be read.
+    pub fn new(tree: &Path, patterns: &[String]) -> Result<Matcher, usize> {
+        let mut builder = ignore::overrides::OverrideBuilder::new("");
+        for glob in globs(tree, patterns)? {
+            builder.add(&glob).map_err(|_| 0_usize)?;
+        }
+        builder.build().map(Matcher).map_err(|_| 0_usize)
+    }
+
+    /// Whether `path` (absolute, below the tree) is left out. A walk does not enter a directory that is, so a file
+    /// below one is never asked.
+    pub fn leaves_out(&self, path: &Path, is_dir: bool) -> bool {
+        self.0.matched(path, is_dir).is_ignore()
+    }
 }
 
 /// The file's text for `lines` as the person's editor would hold them: one per line, a newline after each. A line that

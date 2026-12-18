@@ -315,7 +315,7 @@ when the repository is opened: one that is refused, or a `known_hosts` or
 `identity` that is not a file, is `not-run`; a connection that does not come up
 (an unreachable server, a host key that is not the pinned one, a refused key) is
 `failed`.
-A target of either form takes an optional `lock_file` (below, "On a host").
+A target of either form takes an optional `lock_file`, and `writer` (below, "On a host"); a `[target.sftp]` also the upload limit.
 On macOS a `[[target]]` in the configuration is refused at load, with the
 rule named: on a Mac a target comes from the site (ADR
 `on-a-mac-preserve-backs-up-only-to-the-sites-target`). There preserve has one
@@ -394,7 +394,7 @@ so far stays.
 | Code | Meaning (snapshots, ls, restore) |
 |---|---|
 | 0 | done |
-| 3 | failed: the outcome is named (`no-repository`, `wrong-password`, `failed`, or `not-run` for a configuration or password file that was refused, or a yes that was not given on a Mac) |
+| 3 | failed: the outcome is named (`no-repository`, `wrong-password`, `failed`, or `not-run` for a configuration or password file that was refused, a target this machine is not the writer of, or a yes that was not given on a Mac) |
 | 4 | usage error |
 | 75 | `locked`: the target's lock was not had; the holder is named on stderr (as for every verb that opens a repository) |
 
@@ -445,7 +445,7 @@ tell" is never "empty", as in fundament). A config lost beside surviving files, 
 other files, is `failed` too. Where a repository's config is there, the answer is `exists`, without
 opening it or trying the password, unless a dump source needs its snapshots listed. The job's marker covers the
 declared pairs of the target and no ledger entry is written. Exit 0 done, 3 for a failure, 4 usage, 75 locked.
-`--format json` gives one `reprovision` record: `target`, `repository` (`initialised`, `exists`, or `unknown`:
+`--format json` gives one `reprovision` record: `target`, `repository` (`initialised`, `exists`, `absent` or `unknown`:
 "On a host" below) and `dumps`, empty without a dump source. Why it failed goes to stderr in both formats. For a
 `[target.sftp]` the same rules are `p_reserve_core::rustic::reprovision_sftp`.
 
@@ -955,8 +955,9 @@ Decided on 2026-12-07 ([the ADR](../../doc/adr/preserve-is-the-hosts-backup-comm
 host preserve's one-shot verbs replace restic and fundament's kit for every restic target. fundament keeps the
 schedule, the units, sanoid, `zfs_send`, the quota probe and the collectors; a host whose entries have a
 `zpool_class` target keeps `fundament-backup` for `zfs_send` alone. Of this section `[target.sftp]`, `lock_file`,
-`--lock-wait`, `[source.dump]` in `run`, `reprovision` and `verify`, `--register`, and `[source.zfs]` in `run` and
-`verify` are built (tested on Linux against a model of ZFS, not on a host) and nothing else; the other keys below are fixed so that fundament can render them before they
+`--lock-wait`, `[source.dump]` in `run`, `reprovision` and `verify`, `--register`, `[source.zfs]` in `run` and
+`verify`, `.backup_excludes` on a host, the upload window and `writer` are built (tested on Linux against a model of ZFS,
+not on a host) and nothing else; the other keys below are fixed so that fundament can render them before they
 are.
 
 - **What fundament calls.** One configuration file per entry, `/etc/fundament/backup/<entry>.toml`, owned by
@@ -993,6 +994,9 @@ scratch = "/var/lib/fundament/restore/chat.verify"
 name = "chat"
 password_file = "/etc/fundament/backup/chat.password"
 lock_file = "/run/backup-repo-chat.lock"
+upload_limit_kib = 512        # KiB a second a backup uploads inside the hours below; both keys or neither
+upload_limit_hours = "8-22"   # the local hours 8 up to 22; a `[target.sftp]` only
+writer = true                 # false: this machine reads the repository and never writes it; true when left out
 [target.sftp]                 # instead of `repository`
 host = "<the provider's host>"
 port = 22                     # 22 when left out
@@ -1146,7 +1150,8 @@ identity = "/etc/fundament/backup/chat.key"
   the dataset has no mount point or the snapshot is gone from the host, no file of that size is found. `failed`: the
   repository holds no snapshot of it, a `zfs` that does not answer, a file that cannot be read back, a difference. The
   register's `<how>` is `sha256 round-trip` once where a file has datasets and trees both. The kit's skip for a file
-  that is absent from the backup because the dataset has a `.backup_excludes` comes with P10.
+  that is absent from the backup because the dataset has a `.backup_excludes` is not skipped: see "`.backup_excludes` on a
+  host" below.
   Refused at load: a dataset that is not parts of letters, digits and `_ . : -` joined by `/` (no `@`, no `#`, no
   empty part), a `mount_root` that is not absolute, has `..` or is `/`, a `mount_root` that differs between the
   sources of one file (a run releases what is mounted below its own datasets), two sources of one dataset, a
@@ -1167,9 +1172,50 @@ identity = "/etc/fundament/backup/chat.key"
 - **`check --metrics <file>`** (P7, not in the set dai step one needs): the four families the rule
   `BackupCheckCompleted` reads, `<prefix>backup_check_last_run_timestamp_seconds`, `..._last_success`,
   `..._duration_seconds` and `..._errors`, with the labels `backup` and `target`, written atomically, 0644.
-- **Later** (P10): `.backup_excludes` on a host (a Mac has it: "A Mac without a settings file"), the upload window and
-  `writer`. Until P10 and P11 hold, no existing repository switches from the kit to preserve (the rule of one program
-  that prunes, below).
+- **`.backup_excludes` on a host** (P10, built; no key). A tree source or a dataset source of a host (any system but a
+  Mac) leaves out what the file `.backup_excludes` in its own root names: the tree's path, or for a dataset the snapshot's
+  mount (the frozen file, as the kit reads `<mount>/.backup_excludes`). It is read anew at each backup. No file leaves out
+  nothing; there is no default list and no always list on a host, and a dump source has no such file. The patterns are a
+  Mac's (`p_reserve_core::leave_out`, "A Mac without a settings file": one per line, `#` and empty lines skipped, `!`
+  refused, `*` and `?` within a name, `**` across directories, a pattern with a leading `/` from the source's root, none
+  expanded) and the file is checked as a Mac's is, with the owner root or the running user, the rule of the
+  configuration and the password file: a file that is another account's, a link, not regular, writable by group or
+  others, over 64 KiB, not UTF-8, or with a line that is refused ends that pair `failed` with the cause
+  `excludes-refused`, stores nothing and leaves the others to go on, and is never taken for an empty file. Why not any
+  owner: what is protected is the completeness of the backup, and the account that owns a data directory (a service
+  user) could otherwise leave out its own data in silence. **The restore test** of a dataset reads the file from the
+  snapshot it compares (`<mountpoint>/.zfs/snapshot/<name>/.backup_excludes`, the file of that backup), never picks a
+  file the patterns name and does not enter a directory they name; a picked file that is absent from the repository
+  stays `failed` (the kit skipped there whenever the dataset had such a file), and a file that cannot be used makes the
+  pair `failed` with `excludes-refused`. A tree's restore test picks from the snapshot and needs none. **Differs from the
+  kit**: restic reads a pattern with a leading `/` as an absolute path of the file system and expands `$VAR`; preserve
+  reads it from the source's root, expands nothing and refuses `!`. Only a host shows whether such a file exists and
+  how it is written (no site repository renders one: searched in fundament, tum, dai and c-it-work).
+- **The upload window** (P10, built): the keys `upload_limit_kib` (a whole number of KiB a second, at least 1) and
+  `upload_limit_hours` (`"<start>-<end>"`, whole hours of the local day, `0 <= start < end <= 24`, fundament's form; `"0-24"`
+  is every hour) of a `[[target]]`, both or neither, and only on a `[target.sftp]`: preserve limits in its own backend
+  (`SftpBackend` writes in slices of 64 KiB, each waiting for its turn on one timeline of the connection, so that the
+  bytes a second hold whatever number of threads write), and a key that is silently not obeyed is worse than a refusal.
+  Refused at load: one key without the other, a limit of 0, hours that do not fit the form, and either key on a target
+  with `repository`. The limit holds where `start <= local hour < end`, decided once per pair when its repository is opened
+  for the store (as the kit decides once per source), so a store that runs past the window's edge keeps its decision;
+  outside the hours a pair is not delayed, only unlimited. It limits what `run` uploads (trees, dumps and datasets, as
+  the kit) and nothing else: not `prune`, `check`, `verify` or `reprovision`. Only a real provider's link shows that the
+  pace holds there.
+- **`writer`** (P10, built): `writer = false` on a `[[target]]` (true when left out) says that this machine is not the
+  writer of that repository, as fundament's `backup_writer`: a rehearsal, or a second instance beside the live one,
+  whose backup would become the newest snapshot of the live service's. `run` (the whole run, where any target of its
+  pairs is one) and `prune <target>`, with `--dry-run` or not, are refused whole, before any lock, marker or ledger
+  entry: outcome `not-run`, exit 3, stderr naming the target and saying that this instance is not its writer, in JSON
+  the usual `error` record. A run with one such target among others is refused whole too: running the others would hide
+  the mistake, and recording the refused pairs `not-run` would let them age into a critical alert on a host that
+  declared it does not write them. The daemon's backup and prune jobs ask the same. `reprovision <target>` is not
+  refused: a reader restores a fresh instance from the writer's latest snapshot and bootstraps one on a repository proven
+  absent as a writer does; only the writes are the writer's. It never makes the repository (`repository` is `absent`,
+  exit 0, stderr says it was not made because this instance is not its writer) and `seed` is always false. `check`,
+  `verify`, `snapshots`, `ls`, `restore` and `health` are unaffected.
+- **Not built.** `check --metrics` (P7). Until P11 holds, no existing repository switches from the kit to preserve (the
+  rule of one program that prunes, below).
 
 ## What the two predecessors require
 

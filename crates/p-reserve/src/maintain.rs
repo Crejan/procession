@@ -286,6 +286,9 @@ fn prune(options: &Options, from: &Targets, out: &mut impl Write) -> Result<u8, 
     let name = options.target.as_deref().unwrap_or_default();
     let session = Session::open(&options.config, from, options.ledger.as_deref())?;
     let declared = session.config.target(name);
+    if let Some(target) = declared {
+        crate::repo::require_writer(target, "prune")?;
+    }
     if let Some(target) = declared
         && target.retention.is_none()
     {

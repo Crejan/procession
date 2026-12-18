@@ -52,10 +52,15 @@ impl World {
     /// A configuration whose one target is a `[target.sftp]`, its `path` relative to the login directory, as a host's
     /// file has it.
     fn config(&self, name: &str, repository: &str, known_hosts: &Path) -> PathBuf {
+        self.config_with(name, repository, known_hosts, "")
+    }
+
+    /// [`World::config`], with `more` lines in the target's table.
+    fn config_with(&self, name: &str, repository: &str, known_hosts: &Path, more: &str) -> PathBuf {
         let at = |name: &str| self.root.join(name).display().to_string();
         let text = format!(
             "ledger = \"{}\"\n\n[[source]]\nname = \"home\"\npath = \"{}\"\n\n\
-             [[target]]\nname = \"off\"\npassword_file = \"{}\"\n\
+             [[target]]\nname = \"off\"\npassword_file = \"{}\"\n{more}\
              [target.sftp]\nhost = \"127.0.0.1\"\nport = {}\nuser = \"{}\"\npath = \"{repository}\"\n\
              known_hosts = \"{}\"\nidentity = \"{}\"\n\
              [target.retention]\nkeep_last = 1\n[target.check]\nread_groups = 1\n\n\
@@ -169,4 +174,51 @@ fn a_server_whose_key_is_not_the_pinned_one_is_neither_read_nor_taken_for_empty(
     assert_eq!(answer["repository"], "unknown", "{answer}");
     assert_eq!(answer["dumps"][0], serde_json::json!({"source": "db", "state": "kept", "seed": false}));
     assert!(!w.root.join("login/chat").exists());
+}
+
+#[test]
+fn a_backup_to_a_target_with_an_upload_limit_is_held_to_its_pace_inside_the_hours_and_not_outside_them() {
+    let Some(w) = World::start() else { return };
+    let noise = |salt: u64| -> Vec<u8> {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d ^ salt;
+        (0..400_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect()
+    };
+    // Every hour of the day: the limit holds now. 100 KiB a second for the 400 000 bytes that cannot be made smaller.
+    let always = w.config_with(
+        "limited.toml",
+        "chat",
+        &w.sshd.known_hosts,
+        "upload_limit_kib = 100\nupload_limit_hours = \"0-24\"\n",
+    );
+    assert_eq!(w.json(&always, &["reprovision", "off"])["repository"], "initialised");
+    fs::write(w.root.join("home/noise.bin"), noise(1)).unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(w.json(&always, &["run"])["outcome"], "ok");
+    let took = began.elapsed();
+    assert!(took >= std::time::Duration::from_secs(3), "400 000 bytes at 100 KiB/s took {took:?}");
+
+    // One hour that is not this one: no limit, and the run is not delayed to wait for the hours either.
+    // SAFETY: `time` and `localtime_r` take a value and a buffer of their own.
+    let hour = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm.tm_hour
+    };
+    let elsewhere = if hour == 0 { "1-2" } else { "0-1" };
+    let outside = w.config_with(
+        "outside.toml",
+        "chat",
+        &w.sshd.known_hosts,
+        &format!("upload_limit_kib = 100\nupload_limit_hours = \"{elsewhere}\"\n"),
+    );
+    fs::write(w.root.join("home/more.bin"), noise(2)).unwrap();
+    assert_eq!(w.json(&outside, &["run"])["outcome"], "ok");
 }

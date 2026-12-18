@@ -1603,6 +1603,9 @@ mod tests {
                     retention: None,
                     check: None,
                     prune: None,
+                    upload_limit_kib: None,
+                    upload_limit_hours: None,
+                    writer: true,
                 })
                 .into(),
             source: vec![SourceConfig {

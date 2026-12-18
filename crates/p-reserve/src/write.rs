@@ -251,7 +251,7 @@ fn back_up_dump(
             detail: p_reserve_core::text::for_log(&why.to_string()),
             cause: None,
         })?;
-    let engine = crate::repo::engine(&config.locate(target)?, password)?;
+    let engine = crate::repo::engine_for_backup(&config.locate(target)?, password)?;
     let tags = [name.to_owned()];
     let summary = if dump.directory { engine.backup(&dump.path, &tags) } else { engine.backup_file(&dump.path, &tags) }
         .map_err(Failure::from)?;
@@ -333,14 +333,21 @@ pub(crate) fn back_up_dataset(
         Err(why) => return Err(failed(why)),
     };
     let mounted = Mounted::new(&*machine.zfs, &snapshot, &dataset.read_path()).map_err(failed)?;
-    let stored = match (dataset.deadline, &config.loaded_from) {
-        (Some(seconds), Some(file)) => {
-            store_in_child(child, file, &source.name, &target.name, &snapshot, Duration::from_secs(seconds))
+    // The file of the snapshot that is read, so that what is left out is what that snapshot's owner wrote there. One that
+    // cannot be used fails the pair and stores nothing.
+    let stored = match leave_out::host_list(mounted.path()) {
+        Err(why) => {
+            Err(Failure { outcome: Outcome::Failed, detail: why.to_string(), cause: Some(Cause::ExcludesRefused) })
         }
-        _ => crate::repo::engine(&at, &password).and_then(|engine| {
-            let tags = zfs::tags(&dataset.dataset, &snapshot);
-            engine.backup_as(mounted.path(), &dataset.read_path(), &tags, &[]).map_err(Failure::from)
-        }),
+        Ok(patterns) => match (dataset.deadline, &config.loaded_from) {
+            (Some(seconds), Some(file)) => {
+                store_in_child(child, file, &source.name, &target.name, &snapshot, Duration::from_secs(seconds))
+            }
+            _ => crate::repo::engine_for_backup(&at, &password).and_then(|engine| {
+                let tags = zfs::tags(&dataset.dataset, &snapshot);
+                engine.backup_as(mounted.path(), &dataset.read_path(), &tags, &patterns).map_err(Failure::from)
+            }),
+        },
     };
     let note = mounted.leave().err().map(|why| format!("{why}; the snapshot is unmounted by the next run"));
     drop(group);
@@ -379,9 +386,14 @@ pub(crate) fn store_child(args: &[&str], out: &mut impl Write, err: &mut impl Wr
             return Err(plain("the snapshot named on standard input is not one of the dataset"));
         }
         let (_, at, password) = crate::maintain::target_of(&config, target)?;
-        let engine = crate::repo::engine(&at, &password)?;
+        let patterns = leave_out::host_list(&dataset.read_path()).map_err(|why| Failure {
+            outcome: Outcome::Failed,
+            detail: why.to_string(),
+            cause: Some(Cause::ExcludesRefused),
+        })?;
+        let engine = crate::repo::engine_for_backup(&at, &password)?;
         let tags = zfs::tags(&dataset.dataset, snapshot);
-        Ok(engine.backup_as(&dataset.read_path(), &dataset.read_path(), &tags, &[])?)
+        Ok(engine.backup_as(&dataset.read_path(), &dataset.read_path(), &tags, &patterns)?)
     })();
     let io = |e: std::io::Error| {
         let _ = writeln!(std::io::stderr(), "preserve __store: cannot write the result: {e}");
@@ -517,6 +529,7 @@ pub(crate) fn back_up_waiting(
     let target = config
         .target(&pair.target)
         .ok_or_else(|| plain(format!("no target called {:?} in the configuration", pair.target)))?;
+    crate::repo::require_writer(target, "run")?;
     // Located first: where pledge gives no target, that is why the pair fails.
     let at = config.locate(target)?;
     let password = read_secret(&target.password_file).map_err(|e| plain(e.to_string()))?;
@@ -531,9 +544,11 @@ pub(crate) fn back_up_waiting(
     let leave_out = match &config.from {
         Targets::Site(site) => leave_out::list(source.root(), &site.always_left_out(), site.excludes_file().as_deref())
             .map_err(|why| Stopped { run: Run::failed_because(Cause::ExcludesRefused), detail: why.to_string() })?,
-        Targets::Configured => Vec::new(),
+        // A host leaves out what `.backup_excludes` in the root of the source names, and nothing else.
+        Targets::Configured => leave_out::host_list(source.root())
+            .map_err(|why| Stopped { run: Run::failed_because(Cause::ExcludesRefused), detail: why.to_string() })?,
     };
-    let engine = crate::repo::engine(&at, &password)?;
+    let engine = crate::repo::engine_for_backup(&at, &password)?;
     // After the repository is open, so that the snapshot is as fresh as the backup that reads it.
     let (reading, fallback) =
         source::plan(source.root(), source.mode(), &machine.volume, &machine.mounts, &*machine.helper)
@@ -615,6 +630,11 @@ fn backups(
         return Err(plain("the configuration declares no [[pair]]: there is nothing to back up"));
     }
     let pairs: Vec<Pair> = session.config.pair.iter().map(|p| Pair::new(&p.source, &p.target)).collect();
+    // A target this machine does not write refuses the whole run, before a lock, a marker or a ledger entry: a run that
+    // went on with the others would hide the mistake, and the refused pairs could not be told from pairs that failed.
+    for target in session.config.target.iter().filter(|t| pairs.iter().any(|p| p.target == t.name)) {
+        crate::repo::require_writer(target, "run")?;
+    }
     // Every lock before the first pair, in the order of the files, so that two verbs ask for them in one order. A
     // target whose lock is not had stops its own pairs only.
     let mut targets: Vec<_> =
@@ -745,21 +765,25 @@ fn backups(
     Ok(code)
 }
 
-/// Make the repository of `target` where it is proven absent: `initialised` or `exists`. A failure says with `true`
-/// that the location could not be looked at, so that nothing is known of what it holds.
+/// Make the repository of `target` where it is proven absent: `initialised` or `exists`; where the machine is not the
+/// target's writer (`writer = false`) none is made, and a repository proven absent is `absent`. A failure says with
+/// `true` that the location could not be looked at, so that nothing is known of what it holds.
 #[cfg(feature = "engine-rustic")]
 pub(crate) fn look(at: &Located<'_>, password: &str) -> Result<&'static str, (Failure, bool)> {
-    use p_reserve_core::rustic::{Reprovisioned, reprovision, reprovision_sftp};
+    use p_reserve_core::rustic::{Reprovisioned, find, find_sftp, reprovision, reprovision_sftp};
     let found = match at {
         Located::Site(link) => reprovision_sftp(&crate::repo::link_options(link), password),
-        Located::Configured(target) => match &target.sftp {
-            Some(sftp) => reprovision_sftp(&crate::repo::sftp_options(sftp), password),
-            None => reprovision(&crate::repo::location(target), password),
+        Located::Configured(target) => match (&target.sftp, target.writer) {
+            (Some(sftp), true) => reprovision_sftp(&crate::repo::sftp_options(sftp), password),
+            (Some(sftp), false) => find_sftp(&crate::repo::sftp_options(sftp), password),
+            (None, true) => reprovision(&crate::repo::location(target), password),
+            (None, false) => find(&crate::repo::location(target), password),
         },
     };
     match found {
         Ok(Reprovisioned::Initialised) => Ok("initialised"),
         Ok(Reprovisioned::Exists) => Ok("exists"),
+        Ok(Reprovisioned::Absent) => Ok("absent"),
         Err(e) => Err((Failure { outcome: e.outcome, detail: e.detail, cause: None }, e.unseen)),
     }
 }
@@ -1410,6 +1434,50 @@ mod zfs_tests {
             seen.insert(chosen[0].source.clone());
         }
         assert_eq!(seen.len(), 3);
+    }
+
+    #[test]
+    fn a_datasets_excludes_file_is_the_one_in_the_snapshot_read_and_the_restore_test_picks_nothing_it_names() {
+        let w = World::new(&["dpool/x"], "", "");
+        let in_snapshot = w.root.join("pool/dpool/x/new/.backup_excludes");
+        let in_live = w.root.join("live/dpool/x/.zfs/snapshot/new/.backup_excludes");
+        for file in [&in_snapshot, &in_live] {
+            write_mode(file, ".backup_excludes\ndata.txt\n", 0o644);
+        }
+        let (code, j, _) = w.run(&w.machine(w.zfs(&["dpool/x"], None)), Duration::ZERO);
+        assert_eq!((code, j["outcome"].as_str()), (0, Some("ok")), "{j}");
+        let recorded = w.snap.join("dpool/x");
+        let names: Vec<String> = w
+            .engine()
+            .list("latest", recorded.to_str().unwrap())
+            .unwrap()
+            .iter()
+            .map(|node| String::from_utf8_lossy(&node.name).into_owned())
+            .collect();
+        assert_eq!(names, ["d"], "what the file names was stored");
+        // the file the test picks is one that was stored: the first of the files the excludes leave
+        let config = w.config();
+        let zfs = w.zfs(&["dpool/x"], None);
+        let open = || Ok(Arc::new(w.engine()) as Arc<crate::repo::OpenedEngine>);
+        let tested = verify_pair(&config, &Pair::new("dpool-x", "good"), 0, &zfs, &open, &mut Vec::new());
+        assert!(
+            matches!(&tested, Tested::Verified { path, .. } if path == "d/big.bin"),
+            "the test did not pick the one file left"
+        );
+
+        // a file that others can write fails the backup and the test alike, and the mount is released
+        fs::set_permissions(&in_snapshot, fs::Permissions::from_mode(0o666)).unwrap();
+        fs::set_permissions(&in_live, fs::Permissions::from_mode(0o666)).unwrap();
+        let (code, j, _) = w.run(&w.machine(w.zfs(&["dpool/x"], None)), Duration::ZERO);
+        assert_eq!(
+            (code, j["pairs"][0]["outcome"].as_str(), j["pairs"][0]["cause"].as_str()),
+            (3, Some("failed"), Some("excludes-refused")),
+            "{j}"
+        );
+        assert_eq!(w.engine().snapshots().unwrap().len(), 1, "a refused file stored a snapshot");
+        assert_eq!(w.calls().last().map(String::as_str), Some("unmount x"));
+        let tested = verify_pair(&config, &Pair::new("dpool-x", "good"), 0, &zfs, &open, &mut Vec::new());
+        assert!(matches!(&tested, Tested::Failed(_, cause, _) if cause.name() == "excludes-refused"));
     }
 
     #[test]

@@ -77,6 +77,9 @@ pub struct SftpOptions {
     pub ssh_program: PathBuf,
     /// How long the connection may take to come up, in seconds.
     pub connect_timeout: u32,
+    /// The most bytes a second this connection writes to the server, all writers together; `None` is no limit. Reading is
+    /// never limited.
+    pub upload_limit: Option<u64>,
 }
 
 impl SftpOptions {
@@ -99,7 +102,14 @@ impl SftpOptions {
             relay: None,
             ssh_program: PathBuf::from("/usr/bin/ssh"),
             connect_timeout: 20,
+            upload_limit: None,
         }
+    }
+
+    /// Write at most `bytes_per_second` bytes a second to the server (at least 1).
+    pub fn upload_limit(mut self, bytes_per_second: u64) -> SftpOptions {
+        self.upload_limit = Some(bytes_per_second.max(1));
+        self
     }
 
     pub fn agent_socket(mut self, socket: impl Into<PathBuf>) -> SftpOptions {
@@ -306,8 +316,30 @@ pub struct SftpBackend {
     stderr: Arc<Mutex<Vec<u8>>>,
     root: String,
     location: String,
+    pacer: Option<Pacer>,
     rt: Runtime,
 }
+
+/// The pace of the bytes a backend writes: each slice of a file waits for its turn on one timeline, so that however many
+/// threads write, the bytes a second stay at the limit.
+struct Pacer {
+    bytes_per_second: u64,
+    free_at: Mutex<std::time::Instant>,
+}
+
+impl Pacer {
+    /// The time `bytes` more wait for their turn; the turn is theirs from then on.
+    fn turn(&self, bytes: usize) -> Duration {
+        let now = std::time::Instant::now();
+        let mut free_at = self.free_at.lock().unwrap_or_else(|p| p.into_inner());
+        let start = (*free_at).max(now);
+        *free_at = start + Duration::from_secs_f64(bytes as f64 / self.bytes_per_second as f64);
+        start - now
+    }
+}
+
+/// A file is written in slices of this size, each paced.
+const SLICE: usize = 64 * 1024;
 
 impl std::fmt::Debug for SftpBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -433,6 +465,10 @@ impl SftpBackend {
                     stderr,
                     location: format!("sftp://{}@{}:{}/{}", options.user, options.host, options.port, options.root),
                     root,
+                    pacer: options.upload_limit.map(|bytes_per_second| Pacer {
+                        bytes_per_second,
+                        free_at: Mutex::new(std::time::Instant::now()),
+                    }),
                     rt,
                 })
             }
@@ -718,6 +754,7 @@ impl WriteBackend for SftpBackend {
         let path = self.path(tpe, id);
         let temporary = format!("{path}.tmp-{}-{}", std::process::id(), TEMP.fetch_add(1, Ordering::Relaxed));
         let sftp = self.sftp();
+        let pacer = self.pacer.as_ref();
         let chunks = content.into_vec();
         let (target, partial) = (path.clone(), temporary.clone());
         self.block(async move {
@@ -736,7 +773,12 @@ impl WriteBackend for SftpBackend {
             let written = async {
                 let _ = file.set_permissions(0o600u16.into()).await;
                 for chunk in &chunks {
-                    file.write_all(chunk).await?;
+                    for slice in chunk.chunks(SLICE) {
+                        if let Some(pacer) = pacer {
+                            tokio::time::sleep(pacer.turn(slice.len())).await;
+                        }
+                        file.write_all(slice).await?;
+                    }
                 }
                 if sftp.support_fsync() {
                     file.sync_all().await?;

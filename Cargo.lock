@@ -3562,6 +3562,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "ignore",
  "libc",
  "openssh-sftp-client",
  "p-ermit",

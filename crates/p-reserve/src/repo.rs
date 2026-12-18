@@ -243,6 +243,19 @@ impl ErrorBody {
     }
 }
 
+/// `verb` writes to the repository of `target`: refused whole, before a lock, a marker or a ledger entry, where this
+/// machine is not its writer. A rehearsal or a second instance reads the repository; its backup would become the newest
+/// snapshot of the live service's.
+pub(crate) fn require_writer(target: &TargetConfig, verb: &str) -> Result<(), Failure> {
+    if target.writer {
+        return Ok(());
+    }
+    Err(plain(format!(
+        "this instance is not the writer of target {} (writer = false): {verb} is refused",
+        p_reserve_core::text::shown(&target.name)
+    )))
+}
+
 /// The value of `--lock-wait`.
 pub(crate) fn lock_wait(text: &str) -> Result<Duration, String> {
     text.parse().map(Duration::from_secs).map_err(|_| "--lock-wait needs a whole number of seconds".to_owned())
@@ -274,6 +287,29 @@ pub(crate) fn engine(at: &Located<'_>, password: &str) -> Result<Box<OpenedEngin
             None => RusticEngine::open(&location(target), password)?,
         },
     }))
+}
+
+/// As [`engine`], for a backup: where the target has an upload limit and the local hour is inside its window, the
+/// engine writes no faster than the limit. Decided here, once, so that a store that runs past the window's edge keeps
+/// the decision it began with.
+#[cfg(feature = "engine-rustic")]
+pub(crate) fn engine_for_backup(at: &Located<'_>, password: &str) -> Result<Box<OpenedEngine>, Failure> {
+    use p_reserve_core::rustic::RusticEngine;
+    match at {
+        Located::Configured(target) if target.sftp.is_some() => {
+            let mut options = sftp_options(target.sftp.as_ref().expect("checked"));
+            if let Some(bytes) = target.upload_limit_now() {
+                options = options.upload_limit(bytes);
+            }
+            Ok(Box::new(RusticEngine::open_sftp(&options, password)?))
+        }
+        _ => engine(at, password),
+    }
+}
+
+#[cfg(not(feature = "engine-rustic"))]
+pub(crate) fn engine_for_backup(at: &Located<'_>, password: &str) -> Result<Box<OpenedEngine>, Failure> {
+    engine(at, password)
 }
 
 /// The connection of the site's target: the host key pledge named, the login by the agent's key.

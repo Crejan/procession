@@ -594,6 +594,8 @@ pub enum Reprovisioned {
     Initialised,
     /// The location holds a repository's config already: nothing was written, and the password was not tried.
     Exists,
+    /// The location held nothing and none was made: [`find`] and [`find_sftp`] only look.
+    Absent,
 }
 
 /// Why [`reprovision`] has no answer: the outcome and the words, as an [`EngineError`] has them, and what is known of
@@ -646,30 +648,54 @@ fn entries_in(dir: &Path) -> Result<Option<usize>, EngineError> {
 /// directory) is not proven absent: it is `failed` (and [`ReprovisionError::unseen`]), and nothing is written. Where a
 /// repository is there, nothing is written either ([`Reprovisioned::Exists`]).
 pub fn reprovision(location: &Location, password: &str) -> Result<Reprovisioned, ReprovisionError> {
+    reprovision_or_find(location, password, true)
+}
+
+/// [`reprovision`] that never makes the repository: where it is proven absent the answer is [`Reprovisioned::Absent`].
+/// For a machine that is not the repository's writer.
+pub fn find(location: &Location, password: &str) -> Result<Reprovisioned, ReprovisionError> {
+    reprovision_or_find(location, password, false)
+}
+
+fn reprovision_or_find(location: &Location, password: &str, make: bool) -> Result<Reprovisioned, ReprovisionError> {
     let mut options = BackendOptions::default().repository(location.repository.as_str());
     options.options = location.options.clone();
     let backends = options.to_backends().map_err(|e| seen(named(&e)))?;
     // A plain path is a directory this process can look at itself; other schemes only through the backend.
     let local = location.repository.starts_with('/').then(|| PathBuf::from(&location.repository));
     let entries = local.map(|dir| move || entries_in(&dir));
-    reprovision_backends(&backends, password, entries.as_ref().map(|f| f as &dyn Fn() -> _))
+    reprovision_backends(&backends, password, entries.as_ref().map(|f| f as &dyn Fn() -> _), make)
 }
 
 /// [`reprovision`] on an SFTP server, through [`SftpBackend`]; the connection's refusals are named as
 /// [`RusticEngine::open_sftp`] names them.
 pub fn reprovision_sftp(options: &SftpOptions, password: &str) -> Result<Reprovisioned, ReprovisionError> {
+    reprovision_sftp_or_find(options, password, true)
+}
+
+/// [`find`] on an SFTP server.
+pub fn find_sftp(options: &SftpOptions, password: &str) -> Result<Reprovisioned, ReprovisionError> {
+    reprovision_sftp_or_find(options, password, false)
+}
+
+fn reprovision_sftp_or_find(
+    options: &SftpOptions,
+    password: &str,
+    make: bool,
+) -> Result<Reprovisioned, ReprovisionError> {
     // `not-run` is an option that was refused, or `ssh` that did not start: the server was never asked.
     let connected = connect(options).map_err(|e| if e.outcome == Outcome::NotRun { seen(e) } else { unseen(e) });
     let backend = Arc::new(connected?);
     let probe = backend.clone();
     let entries = move || probe.entries_in_root().map_err(|e| named(&e));
-    reprovision_backends(&RepositoryBackends::new(backend, None), password, Some(&entries))
+    reprovision_backends(&RepositoryBackends::new(backend, None), password, Some(&entries), make)
 }
 
 fn reprovision_backends(
     backends: &RepositoryBackends,
     password: &str,
     entries: Option<&dyn Fn() -> Result<Option<usize>, EngineError>>,
+    make: bool,
 ) -> Result<Reprovisioned, ReprovisionError> {
     let repo = Repository::new(&repository_options(), backends).map_err(|e| seen(named(&e)))?;
     match repo.config_id() {
@@ -703,6 +729,9 @@ fn reprovision_backends(
         && held > 0
     {
         return Err(seen(refuse("entries in its directory", held)));
+    }
+    if !make {
+        return Ok(Reprovisioned::Absent);
     }
     repo.init(&Credentials::password(password), &KeyOptions::default(), &ConfigOptions::default())
         .map_err(|e| seen(named(&e)))?;

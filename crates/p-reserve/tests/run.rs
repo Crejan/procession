@@ -952,3 +952,70 @@ fn the_store_child_of_a_dataset_stores_what_is_mounted_at_the_datasets_path_unde
     assert_eq!(snapshots[0].paths, [mounted.to_str().unwrap()]);
     assert_eq!(snapshots[0].tags, ["dpool/home", "snap:autosnap_1"]);
 }
+
+#[test]
+fn a_hosts_backup_leaves_out_what_the_excludes_file_of_the_source_root_names_and_stores_nothing_if_it_cannot_be_used() {
+    let w = World::new(&[("home", "good")]);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    let home = w.root.join("home");
+    // no default list on a host: a name a Mac would leave out is stored, and what the file names is not
+    mkdir(&home.join("node_modules"));
+    write_mode(&home.join("node_modules/x.js"), "x\n", 0o644);
+    write_mode(&home.join(".backup_excludes"), "# the big one\nbig.bin\n/a.txt\n", 0o644);
+
+    let out = w.preserve(&["run", "--format", "json"]);
+    assert_eq!(code(&out), Some(0), "{out:?}");
+    let into = w.root.join("restored");
+    restore(&w, home.to_str().unwrap(), &into);
+    assert!(!into.join("d/big.bin").exists() && !into.join("a.txt").exists(), "what the file names was stored");
+    assert!(into.join("node_modules/x.js").is_file() && into.join(".backup_excludes").is_file());
+
+    // a file that group or others can write is no file to leave things out by: the pair fails, nothing is stored
+    // and the file is not taken for an empty one
+    fs::set_permissions(home.join(".backup_excludes"), fs::Permissions::from_mode(0o666)).unwrap();
+    let out = w.preserve(&["run", "--format", "json"]);
+    assert_eq!(code(&out), Some(3), "{out:?}");
+    assert_eq!(json(&out)["pairs"][0]["outcome"], "failed");
+    assert_eq!(ledger_entry(&w, "home", "good").last_cause.map(|c| c.name()), Some("excludes-refused"));
+    let listed = json(&w.preserve(&["snapshots", "good", "--format", "json"]));
+    assert_eq!(listed["snapshots"].as_array().unwrap().len(), 1, "the refused run stored a snapshot: {listed}");
+}
+
+#[test]
+fn a_target_this_machine_does_not_write_refuses_run_and_prune_whole_and_reprovision_makes_no_repository() {
+    let w = World::new(&[("home", "good")]);
+    let service = Service::new(&w, true);
+    let text = fs::read_to_string(&w.config).unwrap();
+    let flip = |writer: bool| {
+        let on = "name = \"good\"\n";
+        let text = text.replace(on, &format!("{on}writer = {writer}\n"));
+        write_mode(&w.config, &text, 0o644);
+    };
+    flip(false);
+    let said = |out: &Output| String::from_utf8_lossy(&out.stderr).into_owned();
+
+    // refused before a lock, a marker or a ledger entry, whatever the options: exit 3, the target named
+    for args in [&["run"][..], &["prune", "good"], &["prune", "good", "--dry-run"]] {
+        let out = w.preserve(args);
+        assert_eq!(code(&out), Some(3), "{args:?}: {out:?}");
+        assert!(said(&out).contains("not the writer of target good"), "{args:?}: {out:?}");
+    }
+    let ledger = fs::read_to_string(w.root.join("state/ledger.prom")).unwrap_or_default();
+    assert!(
+        ledger.lines().all(|line| line.is_empty() || line.starts_with('#')) && w.markers().is_empty(),
+        "a refused verb wrote to the books: {ledger}"
+    );
+
+    // reprovision restores and bootstraps as a writer's does, but makes no repository
+    fs::remove_file(&service.guard).unwrap();
+    assert_eq!(provisioned(&w), answer("absent", "bootstrapped", false));
+    assert!(!w.root.join("repo").exists(), "a repository was made by a machine that is not its writer");
+    assert!(said(&w.preserve(&["reprovision", "good"])).contains("not its writer"));
+
+    // over a repository that holds nothing of the service the writer's answer is a seed, and the reader's is not
+    flip(true);
+    assert_eq!(code(&w.preserve(&["reprovision", "good"])), Some(0));
+    assert_eq!(provisioned(&w), answer("exists", "kept", true));
+    flip(false);
+    assert_eq!(provisioned(&w), answer("exists", "kept", false));
+}

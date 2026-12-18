@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 use crate::dump::remove_whatever_is_at;
 use crate::engine::{Engine, EngineError, Node, NodeKind};
 use crate::instance::{fresh_directory, latest_of, restore_dump, step};
+use crate::leave_out;
+use crate::ledger::Cause;
 use crate::maintenance::MaintenanceCause;
 use crate::outcome::Outcome;
 
@@ -243,7 +245,19 @@ pub fn verify_zfs(
         }
         Err(why) => return Ok(Verdict::Failed(MaintenanceCause::failure(Outcome::Failed, None), why)),
     };
-    let Some(file) = pick_file(&dir) else {
+    // What the backup left out is not picked: the file of that backup, read from the snapshot it read. A file that cannot be
+    // used failed the backup, and fails this test the same way.
+    let refused = |why: String| {
+        Ok(Verdict::Failed(MaintenanceCause::failure(Outcome::Failed, Some(Cause::ExcludesRefused)), why))
+    };
+    let patterns = match leave_out::host_list(&dir) {
+        Ok(patterns) => patterns,
+        Err(why) => return refused(why.to_string()),
+    };
+    let Ok(leaves_out) = leave_out::Matcher::new(&dir, &patterns) else {
+        return refused(format!("{} cannot be used: a pattern cannot be read", leave_out::FILE_NAME));
+    };
+    let Some(file) = pick_file(&dir, &leaves_out) else {
         return Ok(Verdict::Skipped(
             MaintenanceCause::NOTHING_TO_COMPARE,
             "the snapshot holds no file within the scan budget",

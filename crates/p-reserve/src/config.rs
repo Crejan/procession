@@ -319,6 +319,47 @@ pub struct TargetConfig {
     /// What bounds the work of `prune`, beside what it keeps; without it the engine's own bounds stand.
     #[serde(default)]
     pub prune: Option<PruneConfig>,
+    /// The most KiB a second a backup uploads to this target inside `upload_limit_hours`; with it, both or neither.
+    #[serde(default)]
+    pub upload_limit_kib: Option<u64>,
+    /// `"<start>-<end>"`: the whole hours of the local day (`0 <= start < end <= 24`) in which the limit holds.
+    #[serde(default)]
+    pub upload_limit_hours: Option<String>,
+    /// Whether this machine is the writer of the repository (the default). Where it is not, `run` and `prune` are
+    /// refused, and `reprovision` restores but makes no repository.
+    #[serde(default = "is_writer")]
+    pub writer: bool,
+}
+
+fn is_writer() -> bool {
+    true
+}
+
+/// The hours of the local day an upload limit holds in, from `upload_limit_hours`: `start <= hour < end`.
+fn limit_window(text: &str) -> Result<(u32, u32), String> {
+    let refused = || "upload_limit_hours is \"<start>-<end>\", whole hours with 0 <= start < end <= 24".to_owned();
+    let (start, end) = text.split_once('-').ok_or_else(refused)?;
+    let whole = |part: &str| {
+        (!part.is_empty() && part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    match (whole(start), whole(end)) {
+        (Some(start), Some(end)) if start < end && end <= 24 => Ok((start, end)),
+        _ => Err(refused()),
+    }
+}
+
+/// The hour of the local day, 0 to 23.
+#[cfg(feature = "engine-rustic")]
+fn local_hour() -> u32 {
+    let time = unsafe { libc::time(std::ptr::null_mut()) };
+    // SAFETY: `tm` is plain data that `localtime_r` fills; `time` is a value.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+        return 0;
+    }
+    u32::try_from(tm.tm_hour).unwrap_or(0)
 }
 
 /// `[target.sftp]`: a repository on an SFTP server, opened through `p_reserve_core::sftp::SftpBackend`. Every key but
@@ -346,6 +387,20 @@ fn ssh_port() -> u16 {
 }
 
 impl TargetConfig {
+    /// The bytes a second a backup to this target may upload at `hour` of the local day: the limit where the hour is
+    /// inside `upload_limit_hours`, else none. A configuration that loaded has both keys or neither.
+    #[cfg(any(feature = "engine-rustic", test))]
+    pub fn upload_limit_at(&self, hour: u32) -> Option<u64> {
+        let (start, end) = limit_window(self.upload_limit_hours.as_deref()?).ok()?;
+        (start <= hour && hour < end).then(|| self.upload_limit_kib.map(|kib| kib.saturating_mul(1024)))?
+    }
+
+    /// [`TargetConfig::upload_limit_at`] for the hour it is now.
+    #[cfg(feature = "engine-rustic")]
+    pub fn upload_limit_now(&self) -> Option<u64> {
+        self.upload_limit_at(local_hour())
+    }
+
     /// The `repository` of a target that is not `[target.sftp]`; a configuration that loaded has one of the two.
     pub fn backend(&self) -> &str {
         self.repository.as_deref().unwrap_or_default()
@@ -646,6 +701,9 @@ impl Config {
                 retention: kept.retention.or(Some(STANDARD_RETENTION)),
                 check: kept.check,
                 prune: None,
+                upload_limit_kib: None,
+                upload_limit_hours: None,
+                writer: true,
             });
         }
         Ok(self)
@@ -750,6 +808,20 @@ impl Config {
             }
             if target.lock_file.as_ref().is_some_and(|file| !file.is_absolute()) {
                 return Err("a target's lock_file is an absolute path".to_owned());
+            }
+            if target.upload_limit_kib.is_some() != target.upload_limit_hours.is_some() {
+                return Err("`upload_limit_kib` and `upload_limit_hours` come together, or neither".to_owned());
+            }
+            if target.upload_limit_kib == Some(0) {
+                return Err("upload_limit_kib is at least 1; leave the limit out for none".to_owned());
+            }
+            if let Some(hours) = &target.upload_limit_hours {
+                limit_window(hours)?;
+                if target.sftp.is_none() {
+                    return Err(
+                        "an upload limit is for a `[target.sftp]` target, which is the one preserve limits".to_owned()
+                    );
+                }
             }
             check_keeping(target.retention.as_ref(), target.check.as_ref())?;
         }
@@ -1040,6 +1112,45 @@ mod tests {
         ));
         let big = write(dir.path(), &"#".repeat(p_ermit::settings::DEFAULT_MAX_BYTES as usize + 1), 0o600);
         assert!(matches!(Config::load(&big, &Targets::Configured), Err(ConfigError::File(SettingsError::TooLarge(_)))));
+    }
+
+    #[test]
+    fn an_upload_limit_is_both_keys_on_an_sftp_target_and_holds_in_the_hours_from_the_first_up_to_but_not_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600), &Targets::Configured);
+        let sftp = "[target.sftp]\nhost = \"h\"\nuser = \"u\"\npath = \"p\"\nknown_hosts = \"/k\"\nidentity = \"/i\"\n";
+        let file = |keys: &str| format!("[[target]]\nname = \"t\"\npassword_file = \"/p\"\n{keys}{sftp}");
+        let ok = load(&file("upload_limit_kib = 512\nupload_limit_hours = \"8-22\"\n")).unwrap().unwrap();
+        let target = ok.target("t").unwrap();
+        let at = |hour| target.upload_limit_at(hour);
+        assert_eq!((at(7), at(8), at(21), at(22), at(0)), (None, Some(524_288), Some(524_288), None, None));
+        assert_eq!(load(&file("")).unwrap().unwrap().target("t").unwrap().upload_limit_at(12), None);
+        assert!(
+            load(&file("upload_limit_kib = 1\nupload_limit_hours = \"0-24\"\n"))
+                .unwrap()
+                .unwrap()
+                .target("t")
+                .unwrap()
+                .upload_limit_at(23)
+                .is_some()
+        );
+        for refused in [
+            file("upload_limit_kib = 512\n"),
+            file("upload_limit_hours = \"8-22\"\n"),
+            file("upload_limit_kib = 0\nupload_limit_hours = \"8-22\"\n"),
+            file("upload_limit_kib = 1\nupload_limit_hours = \"22-8\"\n"),
+            file("upload_limit_kib = 1\nupload_limit_hours = \"8-8\"\n"),
+            file("upload_limit_kib = 1\nupload_limit_hours = \"8-25\"\n"),
+            file("upload_limit_kib = 1\nupload_limit_hours = \"8 - 22\"\n"),
+            file("upload_limit_kib = 1\nupload_limit_hours = \"\"\n"),
+            file("upload_limit_kib = 1\nupload_limit_hours = \"-22\"\n"),
+            // a backend that preserve does not write itself would not obey it
+            "[[target]]\nname = \"t\"\npassword_file = \"/p\"\nrepository = \"/r\"\nupload_limit_kib = 1\n\
+             upload_limit_hours = \"8-22\"\n"
+                .to_owned(),
+        ] {
+            assert!(load(&refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use p_ermit::spawn::StdioOnly as _;
 
+use crate::leave_out::Matcher;
+
 /// Where the kit mounted a dataset's snapshot, below which `<dataset>` is the mount point.
 pub const MOUNT_ROOT: &str = "/mnt/restic-snap";
 /// The tag that names the snapshot a copy was read from: `snap:<name>`.
@@ -340,9 +342,10 @@ pub fn snapshot_dir(zfs: &dyn Zfs, dataset: &str, name: &str) -> Result<Option<P
 }
 
 /// The first regular file of 1 byte to [`MAX_FILE_BYTES`] below `root`, in the order of the sorted names, looking at
-/// no more than [`MAX_SCAN_ENTRIES`] files (a snapshot of homes can hold millions of files).
+/// no more than [`MAX_SCAN_ENTRIES`] files (a snapshot of homes can hold millions of files). What `leaves_out` names is
+/// not picked, and a directory it names is not entered: the backup did not store it.
 #[must_use]
-pub fn pick_file(root: &Path) -> Option<PathBuf> {
+pub fn pick_file(root: &Path, leaves_out: &Matcher) -> Option<PathBuf> {
     let mut seen = 0usize;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -353,6 +356,9 @@ pub fn pick_file(root: &Path) -> Option<PathBuf> {
         for name in names {
             let full = dir.join(&name);
             let Ok(meta) = fs::symlink_metadata(&full) else { continue };
+            if leaves_out.leaves_out(&full, meta.is_dir()) {
+                continue;
+            }
             if meta.is_dir() {
                 dirs.push(full);
                 continue;
