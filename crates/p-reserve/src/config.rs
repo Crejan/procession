@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use p_reserve_core::engine::{Keep, Retention};
+use p_reserve_core::engine::{Keep, PruneLimits, Retention, Within, parse_size};
 use p_reserve_core::platform::{can_ask, reachable, server_reachable};
 use p_reserve_core::schedule::Policy;
 use p_reserve_core::snapshot::source::Mode;
@@ -304,6 +304,9 @@ pub struct TargetConfig {
     /// How `check` reads this repository back; without it `check` looks at the structure only.
     #[serde(default)]
     pub check: Option<CheckConfig>,
+    /// What bounds the work of `prune`, beside what it keeps; without it the engine's own bounds stand.
+    #[serde(default)]
+    pub prune: Option<PruneConfig>,
 }
 
 /// `[target.sftp]`: a repository on an SFTP server, opened through `p_reserve_core::sftp::SftpBackend`. Every key but
@@ -363,6 +366,8 @@ pub struct RetentionConfig {
     pub keep_monthly: Option<Keep>,
     pub keep_yearly: Option<Keep>,
     pub keep_within_days: Option<Keep>,
+    /// The same as `keep_within_days` as a duration (`"30d"`, `"1y6m"`); not both.
+    pub keep_within: Option<Within>,
 }
 
 /// The retention a prune keeps by, and whose it is.
@@ -383,13 +388,14 @@ pub const STANDARD_RETENTION: RetentionConfig = RetentionConfig {
     keep_monthly: Some(Keep::Unlimited),
     keep_yearly: None,
     keep_within_days: None,
+    keep_within: None,
 };
 
 impl RetentionConfig {
     /// Whether it sets at least one rule, and none of them to 0.
     pub(crate) fn sound(&self) -> bool {
         let policy = self.policy();
-        !policy.is_empty() && !policy.has_zero()
+        !policy.is_empty() && !policy.has_zero() && !policy.has_two_withins()
     }
 
     pub fn policy(&self) -> Retention {
@@ -401,6 +407,7 @@ impl RetentionConfig {
             keep_monthly: self.keep_monthly,
             keep_yearly: self.keep_yearly,
             keep_within_days: self.keep_within_days,
+            keep_within: self.keep_within,
         }
     }
 }
@@ -408,12 +415,57 @@ impl RetentionConfig {
 /// The rules of a retention and a check, wherever they are written.
 fn check_keeping(retention: Option<&RetentionConfig>, check: Option<&CheckConfig>) -> Result<(), String> {
     if retention.is_some_and(|retention| !retention.sound()) {
-        return Err("a target's retention sets at least one rule, and none of them to 0".to_owned());
+        return Err("a target's retention sets at least one rule, none of them to 0, and not both keep_within and keep_within_days".to_owned());
     }
     if check.is_some_and(|check| check.read_groups == Some(0)) {
         return Err("check.read_groups is at least 1".to_owned());
     }
     Ok(())
+}
+
+/// `[target.prune]`: what bounds the work of a prune. Not on a Mac's `[site]`: the site's bundle does not carry it.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(default, deny_unknown_fields)]
+pub struct PruneConfig {
+    /// The most a prune repacks, as restic's `--max-repack-size` says it: `"50G"`, digits with an optional k, m, g or t.
+    pub max_repack: Option<RepackSize>,
+}
+
+impl PruneConfig {
+    pub fn limits(&self) -> PruneLimits {
+        PruneLimits { max_repack: self.max_repack.map(|size| size.0) }
+    }
+}
+
+/// The limits of the prune of a target, as the file sets them.
+pub fn prune_limits(target: &TargetConfig) -> PruneLimits {
+    target.prune.map(|prune| prune.limits()).unwrap_or_default()
+}
+
+/// A size in bytes, read from a string (`"50G"`) or a whole number of bytes.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct RepackSize(pub u64);
+
+impl<'de> Deserialize<'de> for RepackSize {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<RepackSize, D::Error> {
+        struct Words;
+        impl serde::de::Visitor<'_> for Words {
+            type Value = RepackSize;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a size such as \"50G\": digits with an optional k, m, g or t, at least 1")
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<RepackSize, E> {
+                self.visit_str(&n.to_string())
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<RepackSize, E> {
+                self.visit_str(&n.to_string())
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<RepackSize, E> {
+                parse_size(text).map(RepackSize).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(Words)
+    }
 }
 
 /// How a check of a target reads data back: `read_groups = N` splits the data into N parts and each check reads one,
@@ -572,6 +624,7 @@ impl Config {
                 // the site's, where the bundle carries one, is read from pledge's answer when a prune starts
                 retention: kept.retention.or(Some(STANDARD_RETENTION)),
                 check: kept.check,
+                prune: None,
             });
         }
         Ok(self)
@@ -1121,6 +1174,62 @@ mod tests {
             "[schedule]\non_battery = true",
         ] {
             assert!(load(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_duration_and_a_size_are_read_as_restic_reads_them_and_what_restic_would_misread_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |text: &str| Config::load(&write(dir.path(), text, 0o600), &Targets::Configured);
+        let target =
+            |keys: &str| format!("[[target]]\nname = \"t\"\npassword_file = \"/p\"\nrepository = \"/r\"\n{keys}");
+        let within = |text: &str| load(&target(&format!("[target.retention]\nkeep_within = {text}\n")));
+        let kept = within("\"1y2m30d12h\"").unwrap().unwrap().target("t").unwrap().retention.unwrap();
+        assert_eq!(kept.keep_within, Some(Within { years: 1, months: 2, days: 30, hours: 12 }));
+        assert_eq!(
+            within("\"7d\"")
+                .unwrap()
+                .unwrap()
+                .target("t")
+                .unwrap()
+                .retention
+                .unwrap()
+                .policy()
+                .keep_within
+                .unwrap()
+                .days,
+            7
+        );
+        // restic takes "3h7d" as 7d3h, "1d2d" as 2d and " 7d" as 7d, and "0d" as no rule: each is a typo here
+        for bad in [
+            "\"3h7d\"",
+            "\"1d2d\"",
+            "\" 7d\"",
+            "\"0d\"",
+            "\"0y0d\"",
+            "\"\"",
+            "\"1.5d\"",
+            "\"30\"",
+            "\"1D\"",
+            "\"1w\"",
+            "\"unlimited\"",
+            "30",
+        ] {
+            assert!(within(bad).is_err(), "{bad}");
+        }
+        // one rule written twice, and a rule of 0, are refused
+        assert!(load(&target("[target.retention]\nkeep_within = \"7d\"\nkeep_within_days = 7\n")).is_err());
+        assert!(load(&target("[target.retention]\nkeep_within_days = 0\n")).is_err());
+
+        let max = |text: &str| load(&target(&format!("[target.prune]\nmax_repack = {text}\n")));
+        let limit = |text: &str| prune_limits(max(text).unwrap().unwrap().target("t").unwrap()).max_repack;
+        assert_eq!(
+            (limit("\"50G\""), limit("\"50g\""), limit("\"64k\""), limit("1048576")),
+            (Some(50 << 30), Some(50 << 30), Some(64 << 10), Some(1 << 20))
+        );
+        assert_eq!(prune_limits(load(&target("")).unwrap().unwrap().target("t").unwrap()).max_repack, None);
+        for bad in ["\"1.5G\"", "\"50GiB\"", "\"10%\"", "\"0\"", "0", "\"unlimited\"", "\"\"", "\"-1\""] {
+            assert!(max(bad).is_err(), "{bad}");
         }
     }
 

@@ -12,23 +12,25 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Component, Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use rustic_backend::BackendOptions;
+use rustic_core::jiff::civil::Date;
 use rustic_core::jiff::{Span, Zoned};
 use rustic_core::repofile::{IndexId, Node as RepoNode, NodeType, SnapshotFile, SnapshotId};
 use rustic_core::{
     BackupOptions, CheckOptions, ConfigOptions, Credentials, FileType, ForgetGroups, Grouped, IndexedFullStatus,
-    KeepOptions, KeyOptions, LocalDestination, LsOptions, PathList, PruneOptions, ReadBackend, ReadSubsetOption,
-    Repository, RepositoryBackends, RepositoryOptions, RestoreOptions, RusticError, SnapshotGroupCriterion,
-    SnapshotOptions,
+    KeepOptions, KeyOptions, LimitOption, LocalDestination, LsOptions, PathList, PruneOptions, ReadBackend,
+    ReadSubsetOption, Repository, RepositoryBackends, RepositoryOptions, RestoreOptions, RusticError,
+    SnapshotGroupCriterion, SnapshotOptions,
 };
 
 use crate::engine::{
-    BackupSummary, BrowseError, CheckSummary, Engine, EngineError, Keep, Node, NodeKind, PruneSummary, RestoreStep,
-    RestoreSummary, Retention, Slice, Snapshot, check_destination,
+    BackupSummary, BrowseError, CheckSummary, Engine, EngineError, Keep, Node, NodeKind, PruneLimits, PruneSummary,
+    RestoreStep, RestoreSummary, Retention, Slice, Snapshot, Within, check_destination,
 };
 use crate::leave_out;
 use crate::outcome::Outcome;
@@ -451,23 +453,26 @@ impl Engine for RusticEngine {
         self.store(file, Kind::File, file, tags, &[])
     }
 
-    fn prune(&self, retention: &Retention, dry_run: bool) -> Result<PruneSummary, EngineError> {
+    fn prune(&self, retention: &Retention, limits: &PruneLimits, dry_run: bool) -> Result<PruneSummary, EngineError> {
         if retention.is_empty() {
             return Err(fail(Outcome::Failed, "no retention policy is set: nothing is forgotten without one"));
         }
         if retention.has_zero() {
             return Err(fail(Outcome::Failed, "a retention rule of 0 would keep nothing of what it governs"));
         }
-        let keep = keep_options(retention)?;
+        if retention.has_two_withins() {
+            return Err(fail(Outcome::Failed, "keep_within and keep_within_days are one rule written twice: set one"));
+        }
+        let mut keep = keep_options(retention)?;
         let snapshots = self.repo.get_all_snapshots().map_err(|e| named(&e))?;
         // by host and path (not by label or tag): the snapshots of one tree are one history
         let criterion = SnapshotGroupCriterion::default();
-        let groups = ForgetGroups::from_grouped_snapshots_with_retention(
-            Grouped::from_items(snapshots, criterion),
-            &keep,
-            &Zoned::now(),
-        )
-        .map_err(|e| named(&e))?;
+        let grouped = Grouped::from_items(snapshots, criterion);
+        if let Some(within) = retention.keep_within {
+            keep = keep.keep_ids(kept_within(&grouped, within));
+        }
+        let groups = ForgetGroups::from_grouped_snapshots_with_retention(grouped, &keep, &Zoned::now())
+            .map_err(|e| named(&e))?;
         let mut forgotten = Vec::new();
         let mut kept = 0;
         for group in groups.0 {
@@ -489,7 +494,11 @@ impl Engine for RusticEngine {
             self.repo.delete_snapshots(&ids).map_err(|e| named(&e))?;
         }
         // rustic's own default: what no snapshot uses is marked first and removed by a later prune, a day on
-        let options = PruneOptions::default().keep_marked(Span::new().hours(23));
+        let mut options = PruneOptions::default().keep_marked(Span::new().hours(23));
+        if let Some(bytes) = limits.max_repack {
+            // by size in bytes: without one the engine's own bound stands
+            options = options.max_repack(LimitOption::from_str(&format!("{bytes}b")).map_err(|e| named(&e))?);
+        }
         let plan = self.repo.prune_plan(&options).map_err(|e| named(&e))?;
         let reclaimable_bytes = plan.stats.size_sum().unused;
         self.repo.prune(&options, plan).map_err(|e| named(&e))?;
@@ -514,6 +523,41 @@ impl Engine for RusticEngine {
         }
         Ok(CheckSummary { errors, warnings, read_subset })
     }
+}
+
+/// The ids of the snapshots a duration keeps, as restic decides it and not as the engine's own `keep_within` does: in
+/// each group the newest snapshot's time is counted back by the years and months (a day the shorter month does not have
+/// falls into the next month, as in Go, so 1 month before 31 March is 2 March) and then by the days and hours, and a
+/// snapshot is kept if it is after that. The engine adds the span to each snapshot instead and clamps to the end of a
+/// shorter month, which forgets a snapshot 29 days old for a `1m` counted from 29 February.
+fn kept_within(grouped: &Grouped<SnapshotFile>, within: Within) -> Vec<String> {
+    let mut kept = Vec::new();
+    for group in &grouped.groups {
+        let Some(newest) = group.items.iter().map(|sn| &sn.time).max() else { continue };
+        let cutoff = before(newest, within);
+        kept.extend(
+            group
+                .items
+                .iter()
+                .filter(|sn| cutoff.as_ref().is_none_or(|cutoff| sn.time > *cutoff))
+                .map(|sn| sn.id.to_hex().to_string()),
+        );
+    }
+    kept
+}
+
+/// `newest` counted back by `within`; `None` where that is before the calendar begins: every snapshot is within.
+fn before(newest: &Zoned, within: Within) -> Option<Zoned> {
+    let date = newest.date();
+    let months = i64::from(date.year()) * 12 + i64::from(date.month())
+        - 1
+        - i64::from(within.years) * 12
+        - i64::from(within.months);
+    let first =
+        Date::new(i16::try_from(months.div_euclid(12)).ok()?, i8::try_from(months.rem_euclid(12) + 1).ok()?, 1).ok()?;
+    let day = first.checked_add(Span::new().try_days(i64::from(date.day()) - 1 - i64::from(within.days)).ok()?).ok()?;
+    let back = day.to_datetime(newest.time()).to_zoned(newest.time_zone().clone()).ok()?;
+    back.checked_sub(Span::new().try_hours(i64::from(within.hours)).ok()?).ok()
 }
 
 /// The rules of a policy as rustic's `KeepOptions`.
@@ -1297,10 +1341,13 @@ mod tests {
         // a policy that is none, or keeps nothing of a rule, changes nothing
         let before = tree_listing(&repo);
         for refused in [Retention::default(), Retention { keep_daily: Some(Keep::Count(0)), ..policy }] {
-            assert_eq!(reopen(&repo).prune(&refused, false).unwrap_err().outcome, Outcome::Failed);
+            assert_eq!(
+                reopen(&repo).prune(&refused, &PruneLimits::default(), false).unwrap_err().outcome,
+                Outcome::Failed
+            );
         }
         // and a dry run says what it would do and changes nothing
-        let dry = reopen(&repo).prune(&policy, true).unwrap();
+        let dry = reopen(&repo).prune(&policy, &PruneLimits::default(), true).unwrap();
         assert_eq!((dry.forgotten.clone(), dry.kept, dry.dry_run), (ids[..2].to_vec(), 2, true));
         assert_eq!(tree_listing(&repo), before);
         // "unlimited" keeps every snapshot, whichever rule says it
@@ -1308,11 +1355,11 @@ mod tests {
             Retention { keep_last: Some(Keep::Unlimited), ..Retention::default() },
             Retention { keep_within_days: Some(Keep::Unlimited), ..Retention::default() },
         ] {
-            let all = reopen(&repo).prune(&keeps, true).unwrap();
+            let all = reopen(&repo).prune(&keeps, &PruneLimits::default(), true).unwrap();
             assert_eq!((all.forgotten.len(), all.kept), (0, 4), "{keeps:?}");
         }
 
-        let done = reopen(&repo).prune(&policy, false).unwrap();
+        let done = reopen(&repo).prune(&policy, &PruneLimits::default(), false).unwrap();
         assert_eq!(done.forgotten, ids[..2].to_vec());
         assert_eq!(done.kept, 2);
         assert!(done.reclaimable_bytes >= 1 << 20, "the file only the first snapshots held: {done:?}");
@@ -1328,7 +1375,7 @@ mod tests {
         assert!(checked.sound(), "{checked:?}");
 
         // the same policy again has nothing more to forget
-        let again = reopen(&repo).prune(&policy, false).unwrap();
+        let again = reopen(&repo).prune(&policy, &PruneLimits::default(), false).unwrap();
         assert_eq!((again.forgotten.len(), again.kept), (0, 2));
     }
 
@@ -1346,8 +1393,13 @@ mod tests {
                 newest.push(reopen(&repo).backup(&tree, &[name.to_owned()]).unwrap().snapshot);
             }
         }
-        let done =
-            reopen(&repo).prune(&Retention { keep_last: Some(Keep::Count(1)), ..Retention::default() }, false).unwrap();
+        let done = reopen(&repo)
+            .prune(
+                &Retention { keep_last: Some(Keep::Count(1)), ..Retention::default() },
+                &PruneLimits::default(),
+                false,
+            )
+            .unwrap();
         assert_eq!((done.forgotten.len(), done.kept), (4, 2));
         let left: Vec<String> = reopen(&repo).snapshots().unwrap().into_iter().map(|s| s.id).collect();
         assert!(left.contains(&newest[2]) && left.contains(&newest[5]) && left.len() == 2, "{left:?}");

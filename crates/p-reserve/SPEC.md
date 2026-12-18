@@ -740,7 +740,10 @@ A `[[target]]` may carry two tables:
 keep_last = 3            # the newest N snapshots
 keep_daily = 7           # also keep_hourly, keep_weekly, keep_monthly, keep_yearly
 keep_within_days = 30    # every snapshot within N days of the newest
+keep_within = "1y6m"     # the same as a duration, as restic writes it; not both (below)
 keep_monthly = "unlimited"  # a rule takes a number of at least 1, or "unlimited": every one of its kind
+[target.prune]
+max_repack = "50G"       # the most one prune repacks (below)
 [target.check]
 read_groups = 12         # split the data into N parts; each check reads one
 ```
@@ -748,6 +751,27 @@ read_groups = 12         # split the data into N parts; each check reads one
 - `prune <target> [--dry-run]` forgets what the policy does not keep, then prunes what no snapshot uses. A rule of
   `"unlimited"` keeps every snapshot of its kind (restic's word; rustic's -1): `keep_last = "unlimited"` keeps every
   snapshot (Atticus' preset "Keep everything"), so that the prune forgets nothing and still removes what no snapshot uses.
+  `keep_within` is a duration in restic's form, `^([0-9]+y)?([0-9]+m)?([0-9]+d)?([0-9]+h)?$`: years, months, days and
+  hours in this order, each at most once, at least one, the total above 0 (`"30d"`, `"1y6m"`, `"2d12h"`); it is
+  counted as restic counts it: from the newest snapshot of a tree back by the years and months, where a day the
+  shorter month does not have falls into the next month (a month before 31 March is 2 March), then by the days and
+  hours, and a snapshot is kept if it is after that moment (measured against restic 0.18.0's `forget --dry-run`:
+  1 month from 31 March, from 29 February, a year, 2 days 12 hours, with and without `keep_monthly = "unlimited"`,
+  the same set each time). The engine's own `keep_within` adds the span to each snapshot and clamps to the end of a
+  shorter month, which forgets a snapshot 29 days old for a month counted from 29 February; it is not used. Refused,
+  as restic misreads each of them: a space, a repeated unit, units out of order (restic takes `3h7d` as `7d3h`),
+  upper case, a decimal, `w`, a bare number, an empty text, a total of 0 (restic takes it as no rule), and
+  `"unlimited"` (restic has none; `keep_within_days = "unlimited"` and `keep_last = "unlimited"` say it). The span is
+  written once: `keep_within` and `keep_within_days` together are refused, and `keep_within_days` stays as it was (a
+  settings file of a Mac and pledge's bundle carry it). `keep_within` is read in the file's `[target.retention]` and
+  `[site.retention]`; the site's bundle does not carry it.
+  `[target.prune]` (not on a Mac's `[site]`) holds what bounds the work of a prune beside what it keeps. `max_repack` is
+  restic's `--max-repack-size`: the most bytes of packs one prune repacks, the rest is left to a later prune, so
+  `reclaimable_bytes` can be less than without it. It is digits with an optional `k`, `m`, `g` or `t` in either case
+  (powers of 1024), as a string or a whole number of bytes, at least 1; refused are a decimal, `GiB`, a percentage, 0
+  and `"unlimited"` (restic refuses each). Without it the engine's own bound stands, 10 % of the repository's size
+  (restic's has none), and there is no way to say "no bound". Not shown: that a bound changes what a prune repacks; a
+  prune with `max_repack` runs through and `restic check` finds the repository sound.
   On a Mac the retention is the site's, from the bundle, which binds, or else the file's `[site.retention]`, or else the
   preset Standard ("A Mac without a settings file"). The
   rules apply to each tree on its own (the snapshots of one host and path), and the newest snapshot of a tree is
@@ -1113,9 +1137,9 @@ identity = "/etc/fundament/backup/chat.key"
 - **`check --metrics <file>`** (P7, not in the set dai step one needs): the four families the rule
   `BackupCheckCompleted` reads, `<prefix>backup_check_last_run_timestamp_seconds`, `..._last_success`,
   `..._duration_seconds` and `..._errors`, with the labels `backup` and `target`, written atomically, 0644.
-- **Later** (P8 and P10): `keep_within` as a duration and `max_repack`; `.backup_excludes` on a host (a Mac has it:
-  "A Mac without a settings file"), the upload window and `writer`. Until P8, P10 and P11 hold, no existing repository
-  switches from the kit to preserve (the rule of one program that prunes, below).
+- **Later** (P10): `.backup_excludes` on a host (a Mac has it: "A Mac without a settings file"), the upload window and
+  `writer`. Until P10 and P11 hold, no existing repository switches from the kit to preserve (the rule of one program
+  that prunes, below).
 
 ## What the two predecessors require
 
@@ -1281,7 +1305,14 @@ to show of it is in `mac/hand-test/first-backup-run.sh` (`appsetup`, `app`,
 ## Repositories and restic
 
 - The repository format is restic's. An existing Atticus or fundament
-  repository is opened as it is; nothing is uploaded again.
+  repository is opened as it is; nothing is uploaded again. A test in the sweep, `continues_a_repository_restic_wrote`
+  (restic 0.18.0 on the PATH, a local repository), shows it for the host's verbs: restic wrote the history, `preserve
+  prune --dry-run` names the snapshots restic's `forget --dry-run` names for the same rules (counts, `unlimited` and
+  durations over a month end and a 29 February), the first `preserve run` takes restic's newest snapshot of the tree as
+  its parent, what it stored restores byte for byte by preserve and by restic, `preserve prune` with a host's rules
+  (daily 7, weekly 4, monthly 12) removes what restic's forget would, and `restic check --read-data` finds the repository
+  sound. Not shown by it: restic's versions before 0.18.0, a repository over SFTP, ZFS mounts and their device numbers,
+  and `restic prune` while a preserve backup runs (unsafe, above).
 - rustic does not take restic's locks. Per rustic's FAQ, both programs may
   use one repository, with one exception that matters: `restic prune` while
   rustic backs up is unsafe, because restic deletes at once and relies on a

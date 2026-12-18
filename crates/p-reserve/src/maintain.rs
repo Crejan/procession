@@ -321,7 +321,7 @@ fn prune(options: &Options, from: &Targets, out: &mut impl Write) -> Result<u8, 
         let job = session.job(JobKind::Prune, pairs_of(&session.config, &target.name), Some(&target.name));
         Some(session.books.begin(&job).map_err(|e| plain(e.to_string()))?)
     };
-    let result = engine.prune(&policy, options.dry_run).map_err(Failure::from);
+    let result = engine.prune(&policy, &crate::config::prune_limits(target), options.dry_run).map_err(Failure::from);
     if let Some(marker) = marker {
         let judged = result.as_ref().map_or_else(failed, |_| (MaintenanceResult::Ok, None));
         // a marker that stays says the job's result is not in the ledger

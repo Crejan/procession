@@ -244,7 +244,13 @@ impl Daemon {
                     .and_then(|k| k.ok_or_else(|| crate::repo::plain("no retention")))
                     .and_then(|keeping| {
                         self.say_what_keeps(keeping);
-                        open()?.prune(&keeping.retention.policy(), false).map_err(Failure::from)
+                        open()?
+                            .prune(
+                                &keeping.retention.policy(),
+                                &declared.map(crate::config::prune_limits).unwrap_or_default(),
+                                false,
+                            )
+                            .map_err(Failure::from)
                     });
                 match result {
                     Ok(summary) => {

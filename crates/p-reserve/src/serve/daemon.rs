@@ -1495,7 +1495,12 @@ mod tests {
         fn backup_file(&self, _: &std::path::Path, _: &[String]) -> Result<BackupSummary, EngineError> {
             unreachable!("a backup opens its own")
         }
-        fn prune(&self, _: &Retention, dry_run: bool) -> Result<PruneSummary, EngineError> {
+        fn prune(
+            &self,
+            _: &Retention,
+            _: &p_reserve_core::engine::PruneLimits,
+            dry_run: bool,
+        ) -> Result<PruneSummary, EngineError> {
             self.kept_in_order.lock().unwrap().push("prune");
             Ok(PruneSummary { forgotten: vec![SNAPSHOT.to_owned()], kept: 3, reclaimable_bytes: 0, dry_run })
         }
@@ -1582,6 +1587,7 @@ mod tests {
                     sftp: None,
                     retention: None,
                     check: None,
+                    prune: None,
                 })
                 .into(),
             source: vec![SourceConfig {

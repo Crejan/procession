@@ -190,6 +190,61 @@ impl<'de> Deserialize<'de> for Keep {
     }
 }
 
+/// A span of time as restic writes it for `--keep-within`: years, months, days and hours, in this order, each at most
+/// once, at least one, and not all of them 0 (`"30d"`, `"1y6m"`, `"2d12h"`). Years and months are calendar years and
+/// months counted back from the newest snapshot of a group. In a file it is that text and nothing else: no space, no
+/// upper case, no decimal, no `w`, no bare number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Within {
+    pub years: u32,
+    pub months: u32,
+    pub days: u32,
+    pub hours: u32,
+}
+
+impl Within {
+    /// The largest number each unit takes, so that the span stays one the engine's calendar can count back.
+    const MOST: [u32; 4] = [9_999, 99_999, 999_999, 99_999_999];
+}
+
+impl std::str::FromStr for Within {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Within, String> {
+        let wrong = || {
+            format!(
+                "{text:?} is not a duration of the form 1y6m10d12h (units y, m, d and h, in this order, each at most \
+                 once, at least one, not all 0)"
+            )
+        };
+        let (mut rest, mut next, mut found) = (text, 0, [0u32; 4]);
+        while !rest.is_empty() {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let (number, tail) = rest.split_at(digits);
+            let unit = tail.bytes().next().ok_or_else(wrong)?;
+            let at = ['y', 'm', 'd', 'h'][next..].iter().position(|u| *u as u8 == unit).ok_or_else(wrong)? + next;
+            let number: u32 = number.parse().map_err(|_| wrong())?;
+            if number > Within::MOST[at] {
+                return Err(format!("{text:?}: a number that is too large"));
+            }
+            found[at] = number;
+            next = at + 1;
+            rest = &tail[1..];
+        }
+        if text.is_empty() || found == [0; 4] {
+            return Err(wrong());
+        }
+        Ok(Within { years: found[0], months: found[1], days: found[2], hours: found[3] })
+    }
+}
+
+impl<'de> Deserialize<'de> for Within {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Within, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// How many snapshots to keep: the retention policy of a target. A snapshot is kept if any rule keeps it; the
 /// rules apply per group of snapshots of one host and path, and the newest snapshot of a group is always kept. A
 /// rule that is not set keeps nothing of its own. No rule at all is no policy, and nothing is forgotten without one.
@@ -205,10 +260,12 @@ pub struct Retention {
     pub keep_yearly: Option<Keep>,
     /// Every snapshot made within N days of the newest one.
     pub keep_within_days: Option<Keep>,
+    /// Every snapshot made within this span of the newest one. A policy has this or `keep_within_days`, not both.
+    pub keep_within: Option<Within>,
 }
 
 impl Retention {
-    /// The rules that are set.
+    /// The count rules that are set.
     fn rules(&self) -> [Option<Keep>; 7] {
         [
             self.keep_last,
@@ -223,13 +280,51 @@ impl Retention {
 
     /// Whether no rule is set.
     pub fn is_empty(&self) -> bool {
-        self.rules().iter().all(Option::is_none)
+        self.rules().iter().all(Option::is_none) && self.keep_within.is_none()
     }
 
     /// Whether a rule is set to 0, which would keep none of what it governs: refused, as a policy that keeps
     /// nothing is not one.
     pub fn has_zero(&self) -> bool {
         self.rules().contains(&Some(Keep::Count(0)))
+    }
+
+    /// Whether the span of time is written twice, in days and in a duration: refused, as one of the two would have to win.
+    pub fn has_two_withins(&self) -> bool {
+        self.keep_within.is_some() && self.keep_within_days.is_some()
+    }
+}
+
+/// What bounds the work of a prune beside what it keeps. Nothing set is the engine's own bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PruneLimits {
+    /// The most bytes of packs one prune repacks; what is left is repacked by a later prune.
+    pub max_repack: Option<u64>,
+}
+
+/// A size in bytes as restic reads `--max-repack-size`: digits with an optional suffix `k`, `m`, `g` or `t` in either
+/// case (powers of 1024), at least 1. A decimal, `GiB`, a percentage, 0 and `"unlimited"` are not sizes.
+///
+/// # Errors
+///
+/// The reason the text is not one.
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let wrong = || format!("{text:?} is not a size of the form 50G (digits, then k, m, g or t, at least 1)");
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, suffix) = text.split_at(digits);
+    let power = match suffix {
+        "" => 0,
+        "k" | "K" => 1,
+        "m" | "M" => 2,
+        "g" | "G" => 3,
+        "t" | "T" => 4,
+        _ => return Err(wrong()),
+    };
+    let number: u64 = number.parse().map_err(|_| wrong())?;
+    match number.checked_mul(1024u64.pow(power)) {
+        Some(0) => Err(wrong()),
+        Some(bytes) => Ok(bytes),
+        None => Err(format!("{text:?}: a size that is too large")),
     }
 }
 
@@ -349,10 +444,10 @@ pub trait Engine {
     /// own path.
     fn backup_file(&self, file: &Path, tags: &[String]) -> Result<BackupSummary, EngineError>;
 
-    /// Forget the snapshots the policy does not keep, then prune what no snapshot uses. Refuses an empty policy and a
-    /// rule set to 0 (`failed`, nothing changed). With `dry_run` it only says what it would do. Only this program
+    /// Forget the snapshots the policy does not keep, then prune what no snapshot uses. Refuses an empty policy, a
+    /// rule set to 0 and a span written in days and as a duration (`failed`, nothing changed). With `dry_run` it only says what it would do. Only this program
     /// prunes a repository it writes to: a restic client's prune beside it is the writer's to avoid (SPEC.md).
-    fn prune(&self, retention: &Retention, dry_run: bool) -> Result<PruneSummary, EngineError>;
+    fn prune(&self, retention: &Retention, limits: &PruneLimits, dry_run: bool) -> Result<PruneSummary, EngineError>;
 
     /// Check the repository's structure, and with `read_subset = Some((n, m))` read back the n-th of m parts of its
     /// data and check it against its hashes (1 <= n <= m); the parts of one m together are the whole repository.
