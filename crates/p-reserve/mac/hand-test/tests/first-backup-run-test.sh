@@ -8,6 +8,8 @@
 #     before is not said to have been shown;
 #   - what it moved aside is back after a run, and after --undo of a killed run;
 #   - it prunes nothing where the repository holds a backup that is not its own;
+#   - it writes nothing at the site's path, where the site's path holds backups the test did not make, and stops where the test
+#     path holds some (hand_session_writes_nothing_at_the_sites_path);
 #   - the copy it signed under preserve's identifier is gone however the run ends
 #     (hand_copy_under_preserves_identifier_is_removed_at_every_end).
 #   sh crates/p-reserve/mac/hand-test/tests/first-backup-run-test.sh
@@ -83,12 +85,20 @@ if [ "$1" = snapshots ] && [ -e "$T/app-signal" ] && grep -q "/preserve-app\$" "
   done
   [ -z "$target" ] || kill -"$signal" "$target"
 fi
+# Each path of the site's target is a repository of its own: $T/repos/<path>, with its snapshots and their copies. Every call that
+# writes names the path in $T/writes, for the test to look at.
+path=$(sed 's/.*"path":"\([^"]*\)".*/\1/' "$HOME/Library/Application Support/pledge/backup/site.json")
+repo=$T/repos/$(printf '%s' "$path" | tr / _)
 case "$1" in
   catalog) exit 0 ;;
   target-from-site)
     : > "$state/repository-password"
     echo "The repository password of this Mac's backup, shown this once: $SECRET" ;;
-  reprovision) echo '{"type":"reprovision","repository":"initialised"}' ;;
+  reprovision)
+    echo "$path" >> "$T/writes"
+    if [ -d "$repo" ]; then echo '{"type":"reprovision","repository":"exists"}'
+    else mkdir -p "$repo/snaps" && : > "$repo/snapshots" && echo '{"type":"reprovision","repository":"initialised"}'
+    fi ;;
   health)
     if grep -q '^\[\[target\]\]' "$config" 2> /dev/null; then echo "a target comes from the site" >&2; exit 3; fi
     if grep -q '^\[source.dump\]' "$config" 2> /dev/null; then echo "a source is a snapshot" >&2; exit 3; fi
@@ -101,24 +111,28 @@ case "$1" in
       "$(find "$src" -type f | wc -l | tr -d ' ')" "$(find "$src" -type f -exec cat {} + | wc -c | tr -d ' ')" ;;
   run)
     ! grep -qE '^\[\[target\]\]|^\[source.dump\]' "$config" 2> /dev/null || exit 3
+    [ -d "$repo" ] || { echo "no-repository" >&2; exit 3; }
+    echo "$path" >> "$T/writes"
     n=$(($(cat "$T/count" 2> /dev/null || echo 0) + 1)); echo "$n" > "$T/count"
     id=$(printf '%064d' "$n")
-    mkdir -p "$T/snaps" && cp -Rp "$HOME/preserve-hand-test-source" "$T/snaps/$id"
-    echo "$id $HOME/preserve-hand-test-source" >> "$T/snapshots"
+    cp -Rp "$HOME/preserve-hand-test-source" "$repo/snaps/$id"
+    echo "$id $HOME/preserve-hand-test-source" >> "$repo/snapshots"
     printf '{"type":"run","outcome":"ok","pairs":[{"snapshot":"%s","read":"snapshot","outcome":"ok"}]}\n' "$id" ;;
   snapshots)
+    [ -d "$repo" ] || { echo "no-repository" >&2; exit 3; }
     printf '{"type":"snapshots","snapshots":['
-    awk '{ printf "%s{\"id\":\"%s\",\"paths\":[\"%s\"]}", (NR > 1 ? "," : ""), $1, $2 }' "$T/snapshots" 2> /dev/null
+    awk '{ printf "%s{\"id\":\"%s\",\"paths\":[\"%s\"]}", (NR > 1 ? "," : ""), $1, $2 }' "$repo/snapshots" 2> /dev/null
     echo ']}' ;;
   restore)
     id=$3
-    [ "$id" != latest ] || id=$(tail -n 1 "$T/snapshots" | cut -d ' ' -f 1)
+    [ "$id" != latest ] || id=$(tail -n 1 "$repo/snapshots" | cut -d ' ' -f 1)
     rel=${4#"$HOME/preserve-hand-test-source"}
-    cp -Rp "$T/snaps/$id$rel" "$6" ;;
+    cp -Rp "$repo/snaps/$id$rel" "$6" ;;
   prune)
-    n=$(wc -l < "$T/snapshots")
-    ids=$(awk -v n=$((n)) 'NR < n { printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 }' "$T/snapshots")
-    tail -n 1 "$T/snapshots" > "$T/snapshots.new" && mv "$T/snapshots.new" "$T/snapshots"
+    echo "$path" >> "$T/writes"
+    n=$(wc -l < "$repo/snapshots")
+    ids=$(awk -v n=$((n)) 'NR < n { printf "%s\"%s\"", (NR > 1 ? "," : ""), $1 }' "$repo/snapshots")
+    tail -n 1 "$repo/snapshots" > "$repo/snapshots.new" && mv "$repo/snapshots.new" "$repo/snapshots"
     printf '{"type":"prune","forgotten":[%s]}\n' "$ids" ;;
 esac
 STUB
@@ -270,7 +284,14 @@ until grep -qx listening "$T/daemon.log" 2> /dev/null; do
 done
 
 seed() {
-  rm -rf "${RECORDS:?}" "${T:?}/snaps" "${T:?}/loaded" "${T:?}/snapshots" "${T:?}/count" "${T:?}/kill-at" "${T:?}/leaked"
+  rm -rf "${RECORDS:?}" "${T:?}/repos" "${T:?}/loaded" "${T:?}/count" "${T:?}/kill-at" "${T:?}/leaked" "${T:?}/writes"
+  # Preserve's launch agent as it runs on the person's Mac, and the person's own repository at the site's path, with backups
+  # this test did not make.
+  mkdir -p "$T/loaded" "$T/repos/repo/snaps"
+  : > "$T/loaded/de.c-it-work.procession.preserve.serve"
+  printf '%064d /Users/noa/Documents\n' 7 > "$T/repos/repo/snapshots"
+  cp "$T/repos/repo/snapshots" "$T/site-repo.was"
+  : > "$T/writes"
   rm -f "$PSTATE/repository-password" "$PSTATE/ledger.prom"
   echo "# the person's own configuration" > "$PSTATE/p-reserve.toml"
   printf '{"v":1,"site":"lab","person":"noa","backup":{"host":"backup.invalid","port":23,"user":"u1","path":"repo","host_key":"ssh-ed25519 AAAA","fresh_within_hours":24,"stale_after_hours":48}}\n' > "$SITE"
@@ -320,6 +341,12 @@ check "with preserve's app wanted, the app makes the password and preserve is no
 check "the password is in no file of the run, nor in its output" 'no_password_written'
 check "what the run moved aside is back" 'as_before'
 check "preserve's app is ended" 'no_app'
+# The site's path holds backups this test did not make (seed): the whole run, every property, reaches it with no write.
+NAME=hand_session_writes_nothing_at_the_sites_path
+check "$NAME: no write reached the site's path, whose backups are as they were" \
+  '[ -s "$T/writes" ] && ! grep -qx repo "$T/writes" && grep -qx repo-hand-test "$T/writes" && cmp -s "$T/repos/repo/snapshots" "$T/site-repo.was" && [ -z "$(ls -A "$T/repos/repo/snaps")" ]'
+check "$NAME: the person's own target is back, and preserve's launch agent runs again" \
+  'cmp -s "$SITE" "$T/site.was" && [ -e "$T/loaded/de.c-it-work.procession.preserve.serve" ]'
 
 echo "-- without preserve's app"
 seed
@@ -364,7 +391,7 @@ check "--undo after a kill removes the restored file and says that Full Disk Acc
 echo "-- a run that is killed"
 seed
 echo prune > "$T/kill-at"
-printf 'repository=u1@backup.invalid:23/repo\nsnapshot=%064d\nsha=x\nsource=%s\n' 99 "$HOME/preserve-hand-test-source" > "$T/candidate"
+printf 'repository=u1@backup.invalid:23/repo-hand-test\nsnapshot=%064d\nsha=x\nsource=%s\n' 99 "$HOME/preserve-hand-test-source" > "$T/candidate"
 mkdir -p "$RECORDS" && cp "$T/candidate" "$RECORDS/first-backup.candidate"
 of_mine --only pruned
 check "the run was killed at the prune, with preserve's configuration replaced" \
@@ -376,10 +403,11 @@ check "--undo ends 0" '[ "$?" = 0 ]'
 check "--undo puts back what the killed run moved aside" 'as_before'
 
 echo "-- the prune"
+# The test repository as an earlier run left it: one backup of the test's own, noted for the provider's snapshots.
 candidate() {
-  mkdir -p "$RECORDS" "$T/snaps/$(printf '%064d' 99)"
-  printf 'repository=u1@backup.invalid:23/repo\nsnapshot=%064d\nsha=x\nsource=%s\n' 99 "$HOME/preserve-hand-test-source" > "$RECORDS/first-backup.candidate"
-  printf '%064d %s\n' 99 "$HOME/preserve-hand-test-source" > "$T/snapshots"
+  mkdir -p "$RECORDS" "$T/repos/repo-hand-test/snaps/$(printf '%064d' 99)"
+  printf 'repository=u1@backup.invalid:23/repo-hand-test\nsnapshot=%064d\nsha=x\nsource=%s\n' 99 "$HOME/preserve-hand-test-source" > "$RECORDS/first-backup.candidate"
+  printf '%064d %s\n' 99 "$HOME/preserve-hand-test-source" > "$T/repos/repo-hand-test/snapshots"
 }
 seed
 candidate
@@ -387,10 +415,19 @@ of_mine --only pruned
 check "with only its own backups the script prunes (so that the next check means something)" 'grep -q "^preserve prune site" "$CALLS"'
 seed
 candidate
-printf '%064d /Users/noa/Documents\n' 98 >> "$T/snapshots"
+printf '%064d /Users/noa/Documents\n' 98 >> "$T/repos/repo-hand-test/snapshots"
 of_mine --only pruned
 check "with a backup that is not its own it prunes nothing" '! grep -q "^preserve prune" "$CALLS"'
 check "and says the property is not shown" 'grep -q "^pruned: not shown$" "$(record)"'
+
+echo "-- the test path holds a backup that is not the test's"
+seed
+mkdir -p "$T/repos/repo-hand-test/snaps"
+printf '%064d /Users/noa/Documents\n' 5 > "$T/repos/repo-hand-test/snapshots"
+of_mine --only first
+RC=$?
+check "$NAME: the run stops, writes nothing at either path, and puts everything back" \
+  '[ "$RC" = 1 ] && grep -q "the test path holds backups that are not this test" "$T/out" && [ ! -s "$T/writes" ] && as_before && [ -e "$T/loaded/de.c-it-work.procession.preserve.serve" ]'
 
 echo "-- every end"
 NAME=hand_copy_under_preserves_identifier_is_removed_at_every_end

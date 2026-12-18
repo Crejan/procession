@@ -370,3 +370,14 @@ first backup and restore.
   `backup`:
   [`a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup`](a-site-learns-by-a-finding-whether-its-pinned-pledge-reads-backup.md),
   accepted 2026-12-08. The decision is unchanged.
+- 2026-12-18: the hand check `mac_account_quota_holds` says that the quota is
+  "the one the site states, as the provider reports it", and the hand script
+  asked the person to look it up at the provider. That is no check a Mac's
+  session can make, and at a storage box there is no quota per account to look
+  up. What holds: at a host of the site's own the site's probe shows each
+  person's account with its quota within the hour, and that is the evidence; at a
+  storage box there is nothing to hold. The property leaves the Mac's session at
+  both kinds, and the script needs no provider kind, which the bundle does not
+  carry:
+  [`a-macs-hand-session-writes-only-beside-a-real-repository-and-the-switch-follows-it`](a-macs-hand-session-writes-only-beside-a-real-repository-and-the-switch-follows-it.md),
+  accepted 2026-12-18, point 2 (option K2). The decision is unchanged.

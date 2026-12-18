@@ -13,13 +13,20 @@
 # The run stops and says so where one of that is missing. The release candidate's session (ci/hand-test/session.sh
 # --rc 2) runs it; step 1 is the session's own.
 #
+# It never writes at the site's path (the target's backup.path, where your own repository lies, perhaps Atticus's or preserve's
+# own). Every writing step goes to the test path: the site's path with -hand-test added to its last segment, in the same account.
+# The site's path is only read, once (`preserve snapshots`, the result into the record). Before its first write the run reads the
+# test path too: where that holds a backup that is not this test's, or cannot be read, it stops and writes nothing; it never
+# falls back to the site's path. Where preserve's daemon has a backup or prune running, it stops before it changes anything.
+#
 # What it changes and puts back, also when it fails or is interrupted: preserve's configuration and ledger, your
-# ~/.backup_excludes and preserve's choices.json (moved aside and restored), pledge's copy of the site's target (backup/site.json: changed for three checks, restored after each),
-# the two launch agents (restarted). preserve's app, where this run opened it, is ended, and the one file you restore with
+# ~/.backup_excludes and preserve's choices.json (moved aside and restored), pledge's copy of the site's target (backup/site.json:
+# it names the test path for the whole run, and is your own file again only at the end or with --undo), the two launch agents
+# (preserve's is stopped for the run and started at its end, after the files are back). preserve's app, where this run opened it, is ended, and the one file you restore with
 # it is removed; where the run breaks off while you have preserve's Full Disk Access switched off, it says so: switch it on
 # again yourself. For the app it overwrites the clipboard. What it leaves, on purpose: the repository password of this Mac (made once; you are
-# told to put it into your password manager), the repository at the provider with the test's snapshots of one small
-# directory and one file of 64 MiB, and, between two runs, the note of one snapshot for the check of the provider's
+# told to put it into your password manager), the test repository at the provider, beside your own, with the test's snapshots of
+# one small directory and one file of 64 MiB (it counts in the provider's space), and, between two runs, the note of one snapshot for the check of the provider's
 # snapshots. It never writes the password into the record or any file of its own.
 #
 # On the Mac, in Terminal of the logged-in session (not over ssh), from the root of the checkout:
@@ -37,9 +44,15 @@
 #              check_and_verify_ask_on_a_mac, and the restore over the daemon's socket
 #   schedule   the holds of the schedule's gates (power, network, a quiet moment) and what the three commands behind them
 #              really print on this Mac
-#   account    mac_account_is_confined_to_its_path, mac_account_quota_holds
-#   pruned     provider_snapshot_holds_what_a_mac_pruned. It needs a snapshot of the provider taken after a backup of an
-#              earlier run: on the first day it says "not shown", and `--only pruned` shows it later.
+#   account    mac_account_is_confined_to_its_path (the listing shows the test path and the site's path; the account's directory
+#              holds both of your repositories). mac_account_quota_holds is not in this session: at a host of the site's own
+#              the site's probe shows it, and a storage box has no quota per account.
+#   pruned     provider_snapshot_holds_what_a_mac_pruned, in the test repository. It needs a snapshot of the provider taken
+#              after a backup of an earlier run: on the first day it says "not shown", and `--only pruned` shows it later.
+#              The account's own listing of .zfs/snapshot decides how: where it names snapshots the pruned backup is read
+#              back from one, where it names none the run waits, and where the directory is not there or refused the run
+#              prunes as before and prints one block for the operator to run as the main account of the box, from the host that
+#              writes the site's own repository, whose answer takes the place of the read-back.
 #   refusals   mac_configuration_names_no_target, mac_configuration_names_no_dump_source,
 #              mac_backup_logs_in_only_to_the_pinned_host
 #   relay      relay_answers_only_its_ssh, bound_key_serves_only_preserve (another program of yours, through pledge's agent
@@ -110,6 +123,20 @@ EVERY="appsetup first asks schedule account pruned app appaccess appcounts appse
 ATTENDED="appsetup first asks schedule account pruned app appaccess appcounts appsettings notify loginitem"
 
 refuse() { echo "STOP: $*" >&2; echo "NOT DONE: nothing was run" >&2; exit 2; }
+
+# json FILE PATH: the value at the dotted PATH; nothing and 1 where there is none.
+json() {
+  perl -MJSON::PP -e '
+    open my $f, "<", $ARGV[0] or exit 1; local $/; my $d = eval { JSON::PP->new->utf8->decode(scalar <$f>) };
+    exit 1 unless defined $d;
+    for my $k (split /\./, $ARGV[1]) {
+      $d = ref $d eq "ARRAY" ? $d->[$k] : ref $d eq "HASH" ? $d->{$k} : undef; exit 1 unless defined $d;
+    }
+    binmode STDOUT, ":utf8";
+    print ref $d ? JSON::PP->new->canonical->encode($d) : $d, "\n"' "$1" "$2"
+}
+# site MEMBER: of the target pledge keeps.
+site() { json "$SITE_JSON" "backup.$1"; }
 
 ONLY='' TEAM='' IDENTITY='' TARGET='' UNDO=0 ANY_OS=0
 while [ "$#" -gt 0 ]; do
@@ -194,14 +221,19 @@ put_back() {
     fi
     if loaded "$IMPOSTOR"; then launchctl bootout "gui/$UID_NOW/$IMPOSTOR" > /dev/null 2>&1; fi
     if loaded "$IMPOSTOR"; then echo "the launch agent $IMPOSTOR is still loaded" >&2; left=1; fi
-    for name in site config ledger excludes choices; do
+    # In this order: preserve's agent stopped, the configuration and what goes with it, then the target, then the agent. The
+    # target is the person's own file again only here and in --undo: inside a run it goes back to the test target.
+    if [ -e "$STATE/agent-stopped" ] || [ -e "$STATE/config.path" ]; then
+      ! loaded "$PRESERVE_AGENT" || launchctl bootout "gui/$UID_NOW/$PRESERVE_AGENT" > /dev/null 2>&1
+    fi
+    for name in config ledger excludes choices site; do
       restore "$name" || { echo "not restored: $(cat "$STATE/$name.path") (the copy is $STATE/$name.saved)" >&2; left=1; }
     done
     # The agents of the package, where this run stopped one or gave preserve's another configuration.
     if [ -e "$STATE/pledge-out" ] && [ -e "$AGENTS/$PLEDGE_AGENT.plist" ]; then
       agent_up "$PLEDGE_AGENT" > /dev/null 2>&1 || { echo "pledge's launch agent is not loaded" >&2; left=1; }
     fi
-    if [ -e "$STATE/config.path" ] && [ -e "$AGENTS/$PRESERVE_AGENT.plist" ]; then
+    if { [ -e "$STATE/agent-stopped" ] || [ -e "$STATE/config.path" ]; } && [ -e "$AGENTS/$PRESERVE_AGENT.plist" ]; then
       agent_up "$PRESERVE_AGENT" > /dev/null 2>&1 || { echo "preserve's launch agent did not start" >&2; left=1; }
     fi
     # Only where this run asked for that restore: the name was free then.
@@ -255,6 +287,13 @@ esac
 [ -f "$SITE_JSON" ] || refuse "pledge keeps no backup target ($SITE_JSON is not there). Set pledge up for yourself first,
 from a site bundle with a backup: $PLEDGE setup FILE.pledge ; send the enrolment file it names to the administrator, and
 run this again once the administrator has enrolled you (person enrol --in-person) and converged the site."
+# The test path: where every writing step of this run goes. The site's path is only read.
+REAL_PATH=$(site path) || refuse "pledge's copy of the target has no backup.path"
+case "$REAL_PATH" in
+  ''|/*|*/|*//*|.|..|./*|../*|*/.|*/..|*/./*|*/../*) refuse "the site's backup.path is not a plain relative path: this run cannot name a test path beside it" ;;
+esac
+TEST_PATH=$REAL_PATH-hand-test
+[ "$TEST_PATH" != "$REAL_PATH" ] || refuse "the test path is the site's path"
 [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$WORK" ] || refuse "$WORK is there: sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"
 [ ! -e "$SRC" ] || refuse "$SRC is there and this script did not just make it: look at it and move it away"
@@ -349,19 +388,6 @@ pres() {
   note "exit $RC"
   keep "$WORK/$name.out" "$WORK/$name.err"
 }
-# json FILE PATH: the value at the dotted PATH; nothing and 1 where there is none.
-json() {
-  perl -MJSON::PP -e '
-    open my $f, "<", $ARGV[0] or exit 1; local $/; my $d = eval { JSON::PP->new->utf8->decode(scalar <$f>) };
-    exit 1 unless defined $d;
-    for my $k (split /\./, $ARGV[1]) {
-      $d = ref $d eq "ARRAY" ? $d->[$k] : ref $d eq "HASH" ? $d->{$k} : undef; exit 1 unless defined $d;
-    }
-    binmode STDOUT, ":utf8";
-    print ref $d ? JSON::PP->new->canonical->encode($d) : $d, "\n"' "$1" "$2"
-}
-# site MEMBER: of the target pledge keeps.
-site() { json "$SITE_JSON" "backup.$1"; }
 # site_set MEMBER VALUE: pledge's copy of the target says VALUE there; `restore site` puts it back.
 site_set() {
   save site "$SITE_JSON" || return 1
@@ -372,6 +398,13 @@ site_set() {
       open my $o, ">", $to or die; print $o JSON::PP->new->utf8->canonical->encode($d); close $o or die' \
       "$SITE_JSON" "$SITE_JSON.hand-test" "$1" "$2" ) && mv "$SITE_JSON.hand-test" "$SITE_JSON"
 }
+# use_test_target: pledge's copy of the target names the test path, for the whole run; `test_target_back` returns to it
+# after a check changed a member. Only put_back and --undo restore the person's own file.
+use_test_target() {
+  site_set path "$TEST_PATH" || return 1
+  cp -p "$SITE_JSON" "$STATE/site-test.saved" && printf '%s\n' "$SITE_JSON" > "$STATE/site-test.path"
+}
+test_target_back() { restore site-test; }
 # known_hosts FILE: the site's host key as preserve pins it.
 known_hosts() {
   if [ "$(site port)" = 22 ]; then printf '%s %s\n' "$(site host)" "$(site host_key)" > "$1"
@@ -501,7 +534,7 @@ finish() {
   if [ "$left" = 0 ]; then say "what the run changed is put back"
   else say "STILL THERE: sh crates/p-reserve/mac/hand-test/first-backup-run.sh --undo"; fails=1
   fi
-  say "left on purpose: the repository password in $PSTATE, and the repository at the provider"
+  say "left on purpose: the repository password in $PSTATE, and the test repository at the provider, beside your own (it holds this test's snapshots only)"
   say "the record, to send back:"
   say "$RECORD"
   exit "$fails"
@@ -909,6 +942,17 @@ settings_in_the_file() {
 }
 
 # -- your pledge and preserve, and the first backup ------------------------------------------------------------------------------
+# jobs_open: how many jobs of preserve's daemon have not ended; 0 where the daemon does not answer.
+jobs_open() {
+  daemon 5 '{"type":"jobs"}' > "$WORK/jobs.out" 2>&1 || { echo 0; return 0; }
+  reply "$WORK/jobs.out" 1 || { echo 0; return 0; }
+  perl -MJSON::PP -e '
+    local $/; open my $f, "<", $ARGV[0] or exit 1; my $d = eval { JSON::PP->new->utf8->decode(scalar <$f>) }; exit 1 unless $d;
+    my $n = 0; for my $j (@{ $d->{result}{jobs} // [] }) { $n++ unless ($j->{state} // "") eq "finished" }
+    print "$n\n"' "$WORK/reply"
+}
+open_jobs=$(jobs_open) || stop "cannot tell whether a backup or prune of yours is running"
+[ "$open_jobs" = 0 ] || stop "a backup or prune of yours is running: wait until it has ended, then run this again. Nothing was changed."
 say ""
 say "== your pledge, and a backup the other checks stand on"
 agent_up "$PLEDGE_AGENT" >> "$RECORD" 2>&1 || stop "pledge's launch agent does not start"
@@ -921,6 +965,14 @@ grep -Eq '^person: ' "$WORK/status.out" && ! grep -q '^person: not set' "$WORK/s
 limit 20 "$PLEDGE" keys list > "$WORK/keys.out" 2>&1 || stop "pledge keys list fails: $(first_lines "$WORK/keys.out")"
 keep "$WORK/keys.out"
 grep -q '^bound ' "$WORK/keys.out" || stop "pledge has no bound key: set pledge up from a bundle with a backup"
+
+# -- the test target: every writing step of this run goes to the test path, and the site's path is only read ----------------------
+# The target is the test's from here to the end of the run (put_back and --undo give the person's own file back).
+# preserve's launch agent stays stopped until put_back: no scheduled backup or prune starts while the target and the configuration
+# are the test's.
+: > "$STATE/agent-stopped"
+! loaded "$PRESERVE_AGENT" || launchctl bootout "gui/$UID_NOW/$PRESERVE_AGENT" >> "$RECORD" 2>&1
+use_test_target || stop "cannot write pledge's copy of the target for the test path"
 
 ( umask 077; mkdir -p "$PSTATE" ) || stop "cannot make $PSTATE"
 mkdir "$SRC" || stop "cannot make $SRC"
@@ -950,6 +1002,31 @@ if [ ! -e "$PSTATE/repository-password" ]; then
 fi
 # The daemon's own backups are judged by preserve's grant, and the package's uninstall takes it away.
 wait_return "Full Disk Access: System Settings, Privacy and Security, Full Disk Access. Is /usr/local/bin/preserve listed and switched on? If not: + , then Cmd-Shift-G, type /usr/local/bin/preserve, add it and switch it on."
+# Before the first write, read only, once the password is there: one look at the site's path with the person's own target (it goes
+# into the record), and what the test path holds with the test target.
+restore site || stop "pledge's copy of the target is not restored"
+pres site-look snapshots site --format json
+if [ "$RC" = 0 ]; then look="ok, $(grep -o '"id"' "$WORK/site-look.out" | wc -l | tr -d ' ') snapshot(s)"
+elif grep -q 'wrong-password' "$WORK/site-look.out" "$WORK/site-look.err"; then look=wrong-password
+elif grep -q 'no-repository' "$WORK/site-look.out" "$WORK/site-look.err"; then look=no-repository
+else look="not read (exit $RC)"
+fi
+say "the site's path, read only with your own target: $look"
+test_target_back || stop "pledge's copy of the target is not restored"
+# What the test path holds, read only, before anything is written there.
+pres tell snapshots site --format json
+if [ "$RC" = 0 ]; then
+  strangers=$(perl -MJSON::PP -e '
+    local $/; open my $f, "<", $ARGV[0] or die; my $d = JSON::PP->new->utf8->decode(scalar <$f>);
+    my $n = 0; for my $s (@{ $d->{snapshots} }) { $n++ unless @{ $s->{paths} } == 1 && $s->{paths}[0] eq $ARGV[1] }
+    print "$n\n"' "$WORK/tell.out" "$SRC" 2> /dev/null) || strangers=''
+  [ -n "$strangers" ] || stop "cannot tell whether the test path is a test repository (its listing could not be read). Nothing was written."
+  [ "$strangers" = 0 ] || stop "the test path holds backups that are not this test's. Nothing was written."
+elif grep -q 'no-repository' "$WORK/tell.out" "$WORK/tell.err"; then
+  say "the test path holds no repository: reprovision makes it"
+else
+  stop "cannot tell whether the test path is a test repository (preserve snapshots: exit $RC: $(first_lines "$WORK/tell.err")). Nothing was written."
+fi
 SNAPSHOTS_BEFORE=$(snapshots_now)
 pres reprovision reprovision site --format json
 [ "$RC" = 0 ] || stop "preserve reprovision site: exit $RC: $(first_lines "$WORK/reprovision.err")"
@@ -1147,14 +1224,41 @@ p_account() {
   begin account "the account at the provider"
   drop_typed
   say "Signing the tool as preserve for one listing. Where the keychain asks: Allow, never Always Allow."
-  listing_of . / .. ../.. /home "$(site path)"
+  listing_of . / .. ../.. /home "$(site path)" "$REAL_PATH"
   expect "mac_account_is_confined_to_its_path: preserve's key logs in" "$([ "$RC" = 0 ] && grep -q '^logged in' "$WORK/listing.out" && echo 0 || echo 1)" "$(first_lines "$WORK/listing.out")"
   [ "$RC" = 0 ] || return
   cat "$WORK/listing.out"
   confirm "mac_account_is_confined_to_its_path: nothing foreign is reached" \
-    "Above: what your key reaches at the provider. Is all of it your own account's (no other person's directory, repository or account)?"
-  confirm "mac_account_quota_holds" \
-    "Look up the quota of the account $(site user) at the provider (its panel, or the administrator). Is it the one the site states?"
+    "Above: what your key reaches at the provider. Its directory holds both of your repositories, yours ($REAL_PATH) and this test's ($TEST_PATH). Is all of it your own account's (no other person's directory, repository or account, and nothing of the site's own repository)?"
+}
+# main_look OLD: the one step that only the main account of the box can show, where the Mac's account does not see the provider's
+# snapshots: a block for the operator, every value filled in. 0 as expected, 1 differs, 2 waits for the next snapshot, 3 not shown.
+main_look() {
+  user=$(site user)
+  case "$user" in
+    *-sub[0-9]*) main=${user%-sub*} ;;
+    *) miss "provider_snapshot_holds_what_a_mac_pruned" "the main account's name cannot be read from the account $user: the look is not shown"; return 3 ;;
+  esac
+  keys=/etc/fundament/backup
+  show() { printf '%s\n' "$*"; }
+  show "The account does not show the provider's snapshots. They are looked at as the main account of the box, from the host that"
+  show "writes the site's own repository. On that host, as an administrator, paste this block as it stands; it prints one line per"
+  show "provider snapshot that holds the pruned backup, and nothing where none does yet:"
+  show ""
+  show "for k in $keys/*.key; do"
+  show "  echo 'ls -l /home/.zfs/snapshot/*/*/$TEST_PATH/snapshots/$1' | sudo sftp -b - -P $(site port) -i \"\$k\" -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$keys/known_hosts -o StrictHostKeyChecking=yes $main@$(site host) && break"
+  show "done"
+  show ""
+  note "the main account looked at the provider snapshots for the noted backup $1 (the block went to the terminal only)"
+  drop_typed
+  printf 'Was a line listed? Type y if one was, none if nothing was listed, unknown, then return: '
+  answer
+  case "$ANSWER" in
+    y) ok "provider_snapshot_holds_what_a_mac_pruned: the provider's snapshot holds the pruned backup's snapshot file (main account's look; its bytes are not restored: only you hold the repository's password)"; return 0 ;;
+    none) WAITS=1; miss "provider_snapshot_holds_what_a_mac_pruned" "no provider snapshot holds it yet; $later"; return 2 ;;
+    unknown) miss "provider_snapshot_holds_what_a_mac_pruned" "the person does not know"; return 3 ;;
+    *) bad "provider_snapshot_holds_what_a_mac_pruned" "the main account saw: $ANSWER"; return 1 ;;
+  esac
 }
 p_pruned() {
   begin pruned "a pruned backup in the provider's own snapshots"
@@ -1168,14 +1272,20 @@ sh crates/p-reserve/mac/hand-test/first-backup-run.sh --only pruned"
   say "Signing the tool as preserve for two listings. Where the keychain asks: Allow, never Always Allow."
   listing_of .zfs/snapshot
   [ "$RC" = 0 ] || { bad "the provider's snapshots can be listed" "$(first_lines "$WORK/listing.out")"; return; }
-  set --
-  for name in $(sed -n 's/^  "\([A-Za-z0-9._:+-]*\)"$/\1/p' "$WORK/listing.out" | grep -v '^\.\.*$' | sort -r | head -n 40); do
-    set -- "$@" ".zfs/snapshot/$name/$path/snapshots"
-  done
-  [ "$#" -gt 0 ] || { waits "the account shows no snapshot of the provider under .zfs/snapshot"; return; }
-  listing_of "$@"
-  held=$(awk -v want="\"$old\"" '/^dir / { split($2, part, "\""); split(part[2], seg, "/"); name = seg[3] } $1 == want { print name; exit }' "$WORK/listing.out")
-  [ -n "$held" ] || { waits "no snapshot of the provider holds the backup $old yet"; return; }
+  # What the account's own listing says decides: the provider's snapshots are seen, or the directory is not there or refused.
+  held=''
+  if grep -q -e '^dir "\.zfs/snapshot" has no path' -e '^  not listed:' "$WORK/listing.out"; then sees=0
+  else
+    sees=1
+    set --
+    for name in $(sed -n 's/^  "\([A-Za-z0-9._:+-]*\)"$/\1/p' "$WORK/listing.out" | grep -v '^\.\.*$' | sort -r | head -n 40); do
+      set -- "$@" ".zfs/snapshot/$name/$path/snapshots"
+    done
+    [ "$#" -gt 0 ] || { waits "the account shows no snapshot of the provider under .zfs/snapshot"; return; }
+    listing_of "$@"
+    held=$(awk -v want="\"$old\"" '/^dir / { split($2, part, "\""); split(part[2], seg, "/"); name = seg[3] } $1 == want { print name; exit }' "$WORK/listing.out")
+    [ -n "$held" ] || { waits "no snapshot of the provider holds the backup $old yet"; return; }
+  fi
   pres all snapshots site --format json
   # A prune forgets by tree. Only a repository that holds this test's backups and nothing else is pruned.
   others=$(perl -MJSON::PP -e '
@@ -1183,18 +1293,26 @@ sh crates/p-reserve/mac/hand-test/first-backup-run.sh --only pruned"
     my $n = 0; for my $s (@{ $d->{snapshots} }) { $n++ unless @{ $s->{paths} } == 1 && $s->{paths}[0] eq $ARGV[1] }
     print "$n\n"' "$WORK/all.out" "$from" 2> /dev/null)
   [ "$others" = 0 ] || { miss "provider_snapshot_holds_what_a_mac_pruned" "the repository holds backups that are not this test's (${others:-unknown}): nothing is pruned"; return; }
-  pruning_config() { base_config; printf '\n[site.retention]\nkeep_last = 1\n'; }
-  configure pruning_config || stop "cannot write $CONFIG"
-  pres prune prune site --format json
-  configure base_config || stop "cannot write $CONFIG"
-  pres after snapshots site --format json
-  expect "the Mac forgot and pruned the noted backup" "$([ "$RC" = 0 ] && has "$WORK/prune.out" "$old" && ! has "$WORK/after.out" "$old" && echo 0 || echo 1)" "the prune or the list says otherwise"
-  site_set path ".zfs/snapshot/$held/$path" || stop "cannot change pledge's copy of the target"
-  wait_return "preserve now restores the pruned backup out of the provider's snapshot $held. AUTHENTICATE."
-  pres provider restore site "$old" "$from/keep.txt" --to "$WORK/from-provider"
-  restore site || stop "pledge's copy of the target is not restored"
-  expect "provider_snapshot_holds_what_a_mac_pruned: the file is read from the provider's snapshot, equal by SHA-256" \
-    "$([ "$RC" = 0 ] && [ "$(shasum -a 256 "$WORK/from-provider" 2> /dev/null | cut -d ' ' -f 1)" = "$sha" ] && echo 0 || echo 1)" "exit $RC: $(first_lines "$WORK/provider.err")"
+  if [ "$sees" = 0 ] && ! has "$WORK/all.out" "$old"; then
+    ok "the Mac forgot and pruned the noted backup (at an earlier run: the test repository no longer lists it)"
+  else
+    pruning_config() { base_config; printf '\n[site.retention]\nkeep_last = 1\n'; }
+    configure pruning_config || stop "cannot write $CONFIG"
+    pres prune prune site --format json
+    configure base_config || stop "cannot write $CONFIG"
+    pres after snapshots site --format json
+    expect "the Mac forgot and pruned the noted backup" "$([ "$RC" = 0 ] && has "$WORK/prune.out" "$old" && ! has "$WORK/after.out" "$old" && echo 0 || echo 1)" "the prune or the list says otherwise"
+  fi
+  if [ "$sees" = 0 ]; then
+    main_look "$old" || return
+  else
+    site_set path ".zfs/snapshot/$held/$path" || stop "cannot change pledge's copy of the target"
+    wait_return "preserve now restores the pruned backup out of the provider's snapshot $held. AUTHENTICATE."
+    pres provider restore site "$old" "$from/keep.txt" --to "$WORK/from-provider"
+    test_target_back || stop "pledge's copy of the target is not restored"
+    expect "provider_snapshot_holds_what_a_mac_pruned: the file is read from the provider's snapshot, equal by SHA-256" \
+      "$([ "$RC" = 0 ] && [ "$(shasum -a 256 "$WORK/from-provider" 2> /dev/null | cut -d ' ' -f 1)" = "$sha" ] && echo 0 || echo 1)" "exit $RC: $(first_lines "$WORK/provider.err")"
+  fi
   [ "${BAD_pruned:-0}" = 1 ] || rm -f "$CANDIDATE"
 }
 
@@ -1240,7 +1358,7 @@ p_refusals() {
   limit 60 "$PLEDGE" history > "$WORK/history.before" 2>&1
   site_set host_key "$(awk '{ print $1 " " $2 }' "$WORK/other-host.pub")" || stop "cannot change pledge's copy of the target"
   pres pinned run
-  restore site || stop "pledge's copy of the target is not restored"
+  test_target_back || stop "pledge's copy of the target is not restored"
   limit 60 "$PLEDGE" history > "$WORK/history.after" 2>&1
   expect "mac_backup_logs_in_only_to_the_pinned_host: with another pinned key the backup fails at the host key" \
     "$([ "$RC" = 3 ] && grep -qi 'host *key' "$WORK/pinned.err" "$WORK/pinned.out" && echo 0 || echo 1)" "exit $RC: $(first_lines "$WORK/pinned.err")"

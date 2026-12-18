@@ -174,9 +174,21 @@ site's bundle, send the enrolment file, wait until the administrator has run
 `person enrol --in-person` and converged the site, then take the package away
 (`sudo sh /usr/local/libexec/pledge/uninstall.sh`: keys and state stay). Without
 a backup target the session lists those properties as not shown. The part puts
-back what it changes; the repository password and the repository at the provider
-stay. Its check of the provider's snapshots needs a snapshot taken after a
-backup of an earlier run, so the first session leaves it owed. It also opens the
+back what it changes; the repository password and the test repository at the
+provider stay. It writes only to that test repository: the site's path (the
+target's `backup.path`, where the person's own repository lies) gets one
+read-only look, and the test path is the same path with `-hand-test` added to its
+last segment, in the same account. Where the test path holds a backup that is not
+the test's, or cannot be read, the part stops before any write; where preserve's
+daemon has a backup or prune running, it stops before it changes anything. Its
+check of the provider's snapshots needs a snapshot taken after a backup of an
+earlier run, so the first session leaves it owed; it goes by what the account's
+own listing of `.zfs/snapshot` returns, and where the account does not see the
+provider's snapshots (a storage box's sub-account perhaps) it prints one block for
+the operator to run as the main account of the box from the host that writes the
+site's own repository (about 5 minutes, the day after). The quota of the account is
+not asked: at a host of the site's own the site's probe shows it, and a storage box
+has no quota per account. It also opens the
 installed `preserve.app` against that preserve (above), puts a marker of its own
 on the clipboard and takes only the length of what is there.
 

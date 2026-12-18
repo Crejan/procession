@@ -40,7 +40,9 @@
 # person's own pledge, not against directories of a test: before the session, that person has set pledge up from the site's
 # bundle with a backup, has been enrolled (person enrol --in-person) and the site converged, and has taken the package away
 # again (sudo sh /usr/local/libexec/pledge/uninstall.sh: keys and state stay). Without that its properties are listed as
-# not shown.
+# not shown. That part writes only to a test repository beside the site's path (the target's backup.path with -hand-test
+# added to its last segment, in the same account); the site's path, where the person's own repository lies, is only read, and
+# the part stops where the test path holds a backup that is not its own.
 # WHAT IT DOES NOT SHOW: the VPN profiles, but for what pledge's app shows of them (pledgeappvpn runs their script with the app,
 # crates/p-ledge/doc/vpn-on-a-mac.md); with --rc 1, that the administrator's `person
 # enrol --in-person` shows the fingerprint of preserve's key and that preserve's first backup logs in with it, and
@@ -387,8 +389,8 @@ plan() {
   ! owed first || add "the first backup and restore" 3
   ! owed asks || add "preserve's questions" 6
   ! owed schedule || add "preserve's schedule" 8
-  ! owed account || add "the provider's account" 3
-  ! owed pruned || add "a pruned backup" 1
+  ! owed account || add "the provider's account" 2
+  ! owed pruned || add "a pruned backup (5 more at the site's host where the account does not see the provider's snapshots)" 1
   ! owed appsetup || add "preserve's app at setup" 4
   ! owed app || add "preserve's app" 8
   ! owed appaccess || add "preserve's app without Full Disk Access" 3
