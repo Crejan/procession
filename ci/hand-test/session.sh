@@ -277,6 +277,13 @@ commit_of() {
        /^\+ git -C .* rev-parse HEAD$/ { if ((getline) > 0) print $1; exit }' "$1"
 }
 
+# broke_off RECORD: the record of a run that stopped, did not do all it planned, or has a step that differs or stopped. Only
+# run.sh writes the result block of such a run (abandon, with its differences line); the others write their line of a clean
+# run (every step as expected, all checks as expected) after the last step only.
+broke_off() {
+  grep -Eq '^STOPPED: |^NOT DONE' "$1" || grep -Eq '^( *\| )?[A-Za-z0-9]+: (differs|STOP)' "$1"
+}
+
 # clean RECORD KIND ARG: whether the record shows that need as expected.
 clean() {
   case $2 in
@@ -294,7 +301,8 @@ clean() {
       grep -q '^== the first signed run' "$1" || return 1
       # A limited run names its steps and never stands as a whole one.
       ! grep -q '^steps: ' "$1" || return 1
-      grep -qx 'differences: 0' "$1" && return 0
+      # A run that stopped writes its result block too, with differences: 0 where no step differed before it stopped.
+      grep -qx 'differences: 0' "$1" && ! broke_off "$1" && return 0
       case "$(commit_of "$1")" in b7d8467*) return 0 ;; esac
       return 1 ;;
   esac
@@ -344,8 +352,7 @@ limited_clean() {
   [ -n "$list" ] && [ "$(grep -c '^steps: ' "$1")" = 1 ] || return 1
   grep -q '^== the first signed run' "$1" && return 1
   grep -qx 'differences: 0' "$1" || return 1
-  ! grep -Eq '^STOPPED: |^NOT DONE' "$1" || return 1
-  ! grep -Eq '^( *\| )?[A-Za-z0-9]+: (differs|STOP)' "$1" || return 1
+  ! broke_off "$1" || return 1
   for n in $(printf '%s' "$list" | tr ',' ' '); do
     grep -Eq "^( *\| )?H$n: as expected\$" "$1" || return 1
   done

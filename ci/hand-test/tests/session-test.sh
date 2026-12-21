@@ -548,7 +548,9 @@ ok "the options the driver passes were looked for in the real scripts"
 # The holder's property: a whole record, and on top of it a limited run (run.sh --steps) whose steps include those the table names
 # for each file that changed since. Stand-in records; the real run.sh is shown to write the lines read (above).
 NAME=a_limited_record_never_stands_for_code_it_did_not_show
-rec_whole() { printf 'commit of the run (HEAD): %s\n== the first signed run, step 1\n== result\ndifferences: 0\n' "$1" > "$RECORDS/first-approval-$2.log"; }
+# rec_whole COMMIT STAMP [BAD]: BAD is a line a run that stopped has, beside the differences: 0 it writes all the same.
+rec_whole() { printf 'commit of the run (HEAD): %s\n== the first signed run, step 1\n== result\n%sdifferences: 0\n' "$1" "${3:+$3
+}" > "$RECORDS/first-approval-$2.log"; }
 # rec_limited COMMIT STAMP STEPS [BAD]: BAD is a line the record has besides, and says the run was not clean.
 rec_limited() {
   { printf 'commit of the run (HEAD): %s\nsteps: %s\n== the limited first signed run, step 1\n== result\n' "$1" "$3"
@@ -571,6 +573,10 @@ check "$NAME: a limited record of those steps at the changed commit counts, on t
   'holder_is covered && ! grep -q "NOT run by this session: the key holder" "$T/out" || { cat "$T/out"; false; }'
 rm -f "$RECORDS"/first-approval-*.log
 check "$NAME: with no whole record it counts for nothing" 'holder_is owed && grep -q "no clean whole record" "$T/out" || { cat "$T/out"; false; }'
+rec_whole "$B" 20260102T000100Z "STOPPED: interrupted in step H12"
+check "$NAME: a whole record of a run that stopped counts for nothing, though it says differences: 0" 'holder_is owed && grep -q "no clean whole record" "$T/out" || { cat "$T/out"; false; }'
+rec_whole "$B" 20260102T000100Z "  | H12: STOP: the keychain was not asked"
+check "$NAME: nor does a whole record with a step that stopped" 'holder_is owed && grep -q "no clean whole record" "$T/out" || { cat "$T/out"; false; }'
 rec_whole "$B" 20260102T000100Z
 
 # The record does not stand for what was not shown: a clean one, each time spoiled in one way.

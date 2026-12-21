@@ -56,7 +56,9 @@ The VPN profiles are not part of it: they are shown at a site's first dial.
 ### The key holder: a whole run, or a limited one on top of it
 
 The property `holder` is shown by the first signed run of the key holder, which has a run of its own and is not part of the
-session (`sh hand-test/run.sh` in `crates/p-ledge/mac`, about 70 minutes of a person: its two whole runs took 67 and 75). Where
+session (`sh hand-test/run.sh` in `crates/p-ledge/mac`, about 70 minutes of a person: its two whole runs took 67 and 75). A
+whole record is clean where it has `differences: 0` and no `STOPPED:` or `NOT DONE` line and no step that differs or stopped
+(a run that stops writes its result block too). Where
 only some of the holder's files changed since the newest clean whole record, the list says `owed above for steps ...` and
 the command `sh hand-test/run.sh --steps 20,21,22`, with the minutes of a person (an estimate: six for the signatures and the
 keys, one for each step). The table `crates/p-ledge/mac/hand-test/holder-steps.table` gives the steps for each file; a file
