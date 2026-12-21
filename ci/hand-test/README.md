@@ -644,6 +644,17 @@ sh ci/runner/account-trial.sh cleanup
   processes of the account; `--remove-account` (asked once more, by name) deletes the
   account and its home.
 
+Two facts hold for every subcommand that starts anything in the account. The account's
+processes have no terminal: each command runs in a session of its own (a small `perl`,
+started by `sudo` as the account, forks, calls `setsid` and execs), so it cannot open
+`/dev/tty`, read what is typed in the operator's window, write to its screen or push keys
+into it. `trial` checks this in the account before any step runs and stops where
+`/dev/tty` opens (the line `no terminal: ok`); `launchctl managername` is read in that
+same terminal-less session. And every subcommand that asked for `sudo` ends, on a good
+end, a stop or Ctrl-C alike, with `sudo -k`: the keep-alive stops and the credentials of
+that terminal are dropped, so a `sudo` typed there afterwards asks for the password. While
+`trial` runs, that terminal window is used for nothing else.
+
 `home` stands apart from that order: `sh ci/runner/account-trial.sh home` makes the
 person's own home `0700` after printing its modes and ACL, and `home --undo` puts back
 the mode it found (written to `~/procession-archives/hand-checks/runner-home.state`).

@@ -12,6 +12,17 @@
 # The order is account, probe, trial, cleanup; home stands apart (below). A subcommand that needs an earlier one says which.
 # Nothing is read from the environment as a value: the account's name is fixed, the commit is the checkout's agent/main
 # (after gastown/sync), the repository is the one the checkout's gh names.
+# While trial runs, this terminal window is used for nothing else.
+#
+# NO TERMINAL FOR THE ACCOUNT. Everything this script starts in the account (as_acct below) runs in a session of its own
+# without a controlling terminal: a small perl, started by sudo as the account, forks, the child calls setsid and execs the
+# command, the parent waits and hands on the exit status. The trial runs code the person does not want near their own
+# session (the clone, rustup's installer, the build scripts of every dependency, the test binaries, for hours); a process with
+# a controlling terminal can open /dev/tty whatever the device's mode, read what is typed there, write to the screen and, where
+# the system allows it, push keystrokes into the terminal's input. Without one it can do none of that. Its descriptors 0, 1 and
+# 2 are never a terminal (the helper refuses to start the command if one is) and all above 2 are closed. The trial checks
+# it first, in the account: opening /dev/tty fails there, or the trial stops before any step runs. Every sudo the script asks
+# for ends with `sudo -k`, which drops the credentials of this terminal, so that a `sudo` typed here afterwards asks again.
 #
 # WHAT EACH ONE DOES
 #   account  makes the account where there is none (sudo sysadminctl -addUser, then hides it from the login window), and
@@ -38,7 +49,8 @@
 #            asked nothing after the start (sudo's password is asked at the start and kept alive); it may run for hours; the
 #            Mac is kept awake; Ctrl-C ends it. The record copies the set-up record, the summary and the last 60 lines of
 #            the log of each red step into this script's own record, and names where the same step stands in the person's own
-#            account (the newest ~/procession-archives/before-tag/*-tests).
+#            account (the newest ~/procession-archives/before-tag/*-tests). Before any step it checks that the account's
+#            processes have no terminal (a line `no terminal: ok`).
 #   cleanup  takes away the account's trial directory, .cargo and .rustup and its processes, and checks that nothing of it is
 #            left. With --remove-account (asked once more, by name) it deletes the account and its home as well. Where
 #            nothing is there it says so and ends with 0.
@@ -50,7 +62,8 @@
 #            this Mac may still read a checkout by its path; that is not this script's to say.
 #
 # WHAT IT CHANGES: the account procession-ci (and nothing of any other account), the one mode of the person's home (home),
-# and its records. Every sudo of it is for the account's own files and processes or for creating or deleting the account.
+# and its records. Every sudo of it is for the account's own files and processes or for creating or deleting the account,
+# and at every end of it (good end, stop, Ctrl-C) the person's sudo credentials of this terminal are dropped (sudo -k).
 # No password, token or key is read, generated, written or printed; the output of gh is held back from the record where it
 # looks like a token. No runner is registered here.
 #
@@ -62,7 +75,8 @@
 #
 # Records: ~/procession-archives/hand-checks/runner-<subcommand>-<UTC time>.log, whose path is the last line but one; the
 # last line is RESULT. A subcommand that is ended (Ctrl-C, a signal) ends the processes of the account, takes away the
-# crontab line it made and writes what was measured so far. The trial directory and the toolchain stay until cleanup, so that
+# crontab line it made and writes what was measured so far (the processes of the account get the signal from the helper
+# above, not from the terminal: it ends their process group, then the script ends every process of the account). The trial directory and the toolchain stay until cleanup, so that
 # the logs can be read.
 # Exit code: 0 every check as expected (probe, account, home, cleanup) or the trial ran through; 1 something differed or the
 # run stopped; 2 it could not start.
@@ -146,7 +160,7 @@ LOG=$RECORDS/runner-$KIND-$(date -u +%Y%m%dT%H%M%SZ).log
 ( umask 077; : > "$LOG" ) || refuse "cannot write $LOG"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/runner-trial.XXXXXX") || refuse "cannot make a temporary directory"
 
-OKS=0 DIFFS=0 NOTES=0 HOOK=: KEEP='' CAFF='' ANSWER=''
+OKS=0 DIFFS=0 NOTES=0 HOOK=: KEEP='' CAFF='' ANSWER='' SUDO_USED=0
 
 # -- the record -------------------------------------------------------------------------------------------------------------
 # scrub: what looks like a token never reaches the screen or the record.
@@ -163,10 +177,11 @@ note() { NOTES=$((NOTES + 1)); say "finding: $*"; }
 # leave RESULT CODE: the end of every run, once.
 leave() {
   trap - EXIT HUP INT TERM
-  [ -z "$KEEP" ] || kill "$KEEP" > /dev/null 2>&1
+  [ -z "$KEEP" ] || { kill "$KEEP" > /dev/null 2>&1; wait "$KEEP" > /dev/null 2>&1; }
   [ -z "$CAFF" ] || kill "$CAFF" > /dev/null 2>&1
   rm -rf "${WORK:?}"
   say ""
+  [ "$SUDO_USED" = 0 ] || drop_sudo
   say "the record, to send back:"
   say "$LOG"
   say "RESULT: $1"
@@ -236,25 +251,81 @@ limited() { perl "$WORK/limit.pl" "$@"; }
 
 acct_exists() { id -u "$ACCT" > /dev/null 2>&1; }
 
-# as_acct SCRIPT [NAME=value ...]: SCRIPT, in sh, as the account, from /, with the environment sudo and env give it and
-# nothing else. Never sudo -i: it hands the command to a login shell, which turns the newlines of a script into
-# continuations and expands the dollars itself. HOME is the account's (-H), and AH says which it must be.
+# The perl that runs in the account in front of every command of it (DETACH_PL, run by as_acct as `perl -e`): the command gets a
+# session of its own, so that it has no controlling terminal. setsid fails in a process group leader, hence the fork. It
+# refuses where descriptor 0, 1 or 2 is a terminal (the caller redirects all three), closes every descriptor above 2, and hands
+# on the exit status (128 plus the signal where the command was killed). A HUP, INT or TERM that reaches it (Ctrl-C does: it is the
+# terminal's foreground group) it hands to the command's whole group at once and, five seconds later, KILL; it then still waits,
+# so that the exit status is the command's. The command does not get the terminal's signals itself: it has no terminal.
+DETACH_PL='
+use POSIX ();
+for my $h (\*STDIN, \*STDOUT, \*STDERR) { if (-t $h) { print STDERR "STOP: a standard descriptor of the account is a terminal\n"; exit 125 } }
+POSIX::close($_) for 3 .. 255;
+my ($pid, $sig, %no) = (0, 0, INT => 2, TERM => 15, HUP => 1);
+for my $name (keys %no) { $SIG{$name} = sub { $sig ||= 128 + $no{$name}; if ($pid) { kill "TERM", -$pid; kill "TERM", $pid; alarm 5 } } }
+$SIG{ALRM} = sub { kill "KILL", -$pid; kill "KILL", $pid };
+$pid = fork;
+defined $pid or do { print STDERR "cannot fork: $!\n"; exit 125 };
+if (!$pid) {
+  defined POSIX::setsid() or do { print STDERR "cannot setsid: $!\n"; POSIX::_exit(125) };
+  for my $name (keys %no) { $SIG{$name} = "DEFAULT" }
+  $SIG{ALRM} = "DEFAULT";
+  exec { $ARGV[0] } @ARGV;
+  print STDERR "cannot run $ARGV[0]: $!\n";
+  POSIX::_exit(127);
+}
+my $got;
+while (($got = waitpid($pid, 0)) == -1 && $!{EINTR}) { }
+my $st = $got == $pid ? $? : 125 << 8;
+exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
+'
+
+# as_acct SCRIPT [NAME=value ...]: SCRIPT, in sh, as the account, from /, in a session of its own without a controlling
+# terminal (DETACH_PL), with the environment sudo and env give it and nothing else. Standard input, output and error are
+# all redirected by the caller, to /dev/null, files or pipes, never to the terminal. Never sudo -i: it hands the command to a
+# login shell, which turns the newlines of a script into continuations and expands the dollars itself. HOME is the
+# account's (-H), and AH says which it must be. Nothing else of the account is started by another form.
 as_acct() {
   _script=$1
   shift
-  ( cd / && sudo -u "$ACCT" -H env "$@" PATH="$ACCT_PATH" AH="$AH" /bin/sh -c "$_script" )
+  ( cd / && sudo -u "$ACCT" -H env "$@" PATH="$ACCT_PATH" AH="$AH" /usr/bin/perl -e "$DETACH_PL" -- /bin/sh -c "$_script" )
 }
 
 # What the account's scripts begin with: its HOME is the one that dscl names, never something else.
 HOME_GUARD='[ -n "${HOME:-}" ] && [ "$HOME" = "$AH" ] || { echo "HOME is not $AH" >&2; exit 3; }'
 
+# What the trial reads in the account before it starts anything there (run as as_acct does everything): whether /dev/tty
+# opens, which descriptors are open, whether one of them is a terminal, and the names (never the values) of the environment.
+NOTERM_PL='
+use POSIX ();
+if (open(my $t, "<", "/dev/tty")) { print "terminal: /dev/tty opens\n"; exit 0 }
+print "terminal: none\nreason: $!\n";
+my @open = grep { my $d = POSIX::dup($_); defined $d and POSIX::close($d); defined $d } 0 .. 255;
+print "descriptors: @open\n";
+my @tty = grep { open(my $h, "<&", $_) and -t $h } @open;
+print "terminal descriptors: ", (@tty ? "@tty" : "none"), "\n";
+print "environment: ", join(" ", sort keys %ENV), "\n";
+'
+
 # sudo_start: the person's password, once; kept alive while this script runs, so that nothing asks again later.
 sudo_start() {
-  say "sudo asks for your password now, once; this script keeps it alive while it runs."
+  SUDO_USED=1
+  say "sudo asks for your password now, once; this script keeps it alive while it runs and drops it (sudo -k) at its end."
   sudo -v || stop "sudo did not give its credentials"
   # Ends by itself when this script's process is gone or sudo no longer answers without a password.
   ( while kill -0 "$$" 2> /dev/null; do sudo -n -v 2> /dev/null || exit 0; sleep 50; done ) &
   KEEP=$!
+}
+
+# drop_sudo: at every end of a run that asked for sudo (leave, which every end goes through), the keep-alive having been ended
+# first: the credentials of this terminal are dropped, so that a sudo typed here afterwards asks for the password.
+drop_sudo() {
+  sudo -k > /dev/null 2>&1
+  if sudo -n true > /dev/null 2>&1; then
+    say "sudo -k ran, but sudo -n true still works without a password (a NOPASSWD rule in sudoers?): your sudo credentials are not dropped by this script"
+  else
+    say "sudo's credentials of this terminal are dropped (sudo -k; sudo -n true asks for the password now)"
+  fi
 }
 
 # kill_acct: every process of the account is ended; then looks that none is left.
@@ -375,20 +446,20 @@ cmd_account() {
     differ "$AH does not exist (createhomedir did not make it)"
   fi
 
-  (cd / && sudo -u "$ACCT" -H sh -c 'id; echo $HOME; launchctl managername') > "$WORK/enter.out" 2> "$WORK/enter.err" < /dev/null
+  as_acct 'id; echo "$HOME"; launchctl managername' > "$WORK/enter.out" 2> "$WORK/enter.err" < /dev/null
   erc=$?
   l1=$(sed -n 1p "$WORK/enter.out")
   l2=$(sed -n 2p "$WORK/enter.out")
   l3=$(sed -n 3p "$WORK/enter.out")
   if [ "$erc" != 0 ]; then
-    differ "sudo -u $ACCT -H sh -c 'id; ...' ended with $erc ($(why "$WORK/enter.err"))"
+    differ "sudo -u $ACCT -H (id; ...) ended with $erc ($(why "$WORK/enter.err"))"
   else
     case "$l1" in
       "uid=$uid($ACCT)"*) ok "sudo -u into $ACCT gives uid $uid" ;;
       *) differ "sudo -u into $ACCT gives \"$l1\"" ;;
     esac
     if [ "$l2" = "$AH" ]; then ok "its HOME there is $AH"; else differ "its HOME there is \"$l2\""; fi
-    note "launchctl managername as $ACCT: ${l3:-nothing printed} ($(why "$WORK/enter.err"))"
+    note "launchctl managername as $ACCT, read in a session without a controlling terminal: ${l3:-nothing printed} ($(why "$WORK/enter.err"))"
   fi
   conclude "account"
 }
@@ -427,7 +498,7 @@ cmd_probe() {
   if acct_exists; then
     say "sudo is asked once, for the next line."
     sudo_start
-    (cd / && sudo -u "$ACCT" -H ls "$HOME") > /dev/null 2>&1 < /dev/null
+    as_acct 'ls "$PH"' PH="$HOME" > /dev/null 2>&1 < /dev/null
     lrc=$?
     if [ "$lrc" = 0 ]; then lword=succeeds; else lword="fails ($lrc)"; fi
     note "your home has mode $hmode; listing it as $ACCT $lword (before the subcommand home it succeeds, after it must fail)"
@@ -620,6 +691,8 @@ cmd_trial() {
   say "  toolchain   rustup's installer from https://sh.rustup.rs is run in that account (download not measured: some hundred MB)"
   say "  steps       every step of sweep.sh --test-steps, one at a time, each ended after $TEST_LIMIT s, CARGO_BUILD_JOBS=$E"
   say "  you         are asked sudo's password now, and nothing after it. It may run for hours: the Mac is kept awake."
+  say "  terminal    use this terminal window for nothing else while the trial runs. The processes of $ACCT have no terminal"
+  say "              (the trial checks it first); your sudo password is kept alive for the trial and dropped (sudo -k) at its end."
   say "  Ctrl-C      ends it: the processes of $ACCT end, the crontab line goes, what was measured is written."
   say "  it stays    the directory trial and the toolchain of the account stay until: sh ci/runner/account-trial.sh cleanup"
   say ""
@@ -636,9 +709,26 @@ cmd_trial() {
   fi
 
   say "== 4.1 the set-up"
-  as_acct "$HOME_GUARD"'; rm -rf "${HOME:?}/trial" && mkdir "$HOME/trial" "$HOME/trial/logs" && chmod 700 "$HOME/trial"' < /dev/null \
-    || stop "the directory trial of $ACCT could not be made"
-  as_acct "$HOME_GUARD"'; cat > "$HOME/trial/limit.pl"' < "$WORK/limit.pl" || stop "the time limit could not be written into the account"
+  as_acct 'perl -e "$PL"' PL="$NOTERM_PL" < /dev/null > "$WORK/noterm.out" 2>&1
+  if [ "$(sed -n 's/^terminal: //p' "$WORK/noterm.out" | head -n 1)" != none ]; then
+    quote "$WORK/noterm.out"
+    stop "the processes of $ACCT have a terminal (or the check did not run): nothing was started there"
+  fi
+  fds=$(sed -n 's/^descriptors: //p' "$WORK/noterm.out" | head -n 1)
+  case "$fds" in
+    '0 1 2'|'0 1'|'0 2'|'1 2'|0|1|2) ;;
+    *) quote "$WORK/noterm.out"; stop "the account's processes hold descriptors above 2 ($fds): nothing was started there" ;;
+  esac
+  if [ "$(sed -n 's/^terminal descriptors: //p' "$WORK/noterm.out" | head -n 1)" != none ]; then
+    quote "$WORK/noterm.out"
+    stop "a standard descriptor of the account's processes is a terminal: nothing was started there"
+  fi
+  ok "no terminal: ok, opening /dev/tty in $ACCT fails ($(sed -n 's/^reason: //p' "$WORK/noterm.out" | head -n 1)); open descriptors: $fds, none a terminal"
+  note "the environment names the account's processes get: $(sed -n 's/^environment: //p' "$WORK/noterm.out" | head -n 1)"
+  as_acct "$HOME_GUARD"'; rm -rf "${HOME:?}/trial" && mkdir "$HOME/trial" "$HOME/trial/logs" && chmod 700 "$HOME/trial"' < /dev/null > "$WORK/mk.out" 2>&1 \
+    || { quote "$WORK/mk.out"; stop "the directory trial of $ACCT could not be made"; }
+  as_acct "$HOME_GUARD"'; cat > "$HOME/trial/limit.pl"' < "$WORK/limit.pl" > "$WORK/mk.out" 2>&1 \
+    || { quote "$WORK/mk.out"; stop "the time limit could not be written into the account"; }
 
   as_acct "$HOME_GUARD"'
 cd "$HOME/trial" || exit 1
@@ -685,7 +775,7 @@ else
 fi
 if ls "$PH" > /dev/null 2>&1; then echo "lists-home: yes"; else echo "lists-home: no"; fi
 ' TAG="$CRON_TAG" PH="$PH" < /dev/null > "$WORK/facts.out" 2>&1
-  { echo "-- facts of the account"; cat "$WORK/facts.out"; } | as_acct "$HOME_GUARD"'; cat >> "$HOME/trial/setup.log"'
+  { echo "-- facts of the account"; cat "$WORK/facts.out"; } | as_acct "$HOME_GUARD"'; cat >> "$HOME/trial/setup.log"' > "$WORK/mk.out" 2>&1
   fact() { sed -n "s/^$1: //p" "$WORK/facts.out" | head -n 1; }
   xc=$(fact xcodebuild)
   case "$xc" in
@@ -696,7 +786,7 @@ if ls "$PH" > /dev/null 2>&1; then echo "lists-home: yes"; else echo "lists-home
     p=$(fact "$tool")
     if [ "$p" = missing ]; then note "$tool is not found by $ACCT: its steps will not run, as in release.sh"; else note "$tool is at $p"; fi
   done
-  note "launchctl managername as $ACCT, in a sudo session: $(fact managername)"
+  note "launchctl managername as $ACCT, read in a session without a controlling terminal: $(fact managername)"
   note "crontab as $ACCT: before \"$(fact crontab-before)\"; install \"$(fact crontab-install)\"; listed \"$(fact crontab-listed)\"; after removal \"$(fact crontab-after)\""
   if cron_gone; then ok "the crontab line of the trial is not there"; else differ "the crontab line of the trial is still there"; fi
   note "$ACCT lists your home: $(fact lists-home) (before the subcommand home it does)"
@@ -770,11 +860,11 @@ cmd_cleanup() {
   [ "$REMOVE" = 0 ] || tty_open
   sudo_start
   kill_acct || differ "processes of $ACCT could not be ended"
-  as_acct "$HOME_GUARD"'; rm -rf "${HOME:?}/trial" "${HOME:?}/.cargo" "${HOME:?}/.rustup"' < /dev/null || differ "the trial directory, .cargo or .rustup of $ACCT could not be removed"
+  as_acct "$HOME_GUARD"'; rm -rf "${HOME:?}/trial" "${HOME:?}/.cargo" "${HOME:?}/.rustup"' < /dev/null > "$WORK/rm.out" 2>&1 || differ "the trial directory, .cargo or .rustup of $ACCT could not be removed"
   # What the trial's steps made under /tmp as the account (rt.XXXXXX), by its full path each; nothing of anyone else's.
   find /private/tmp -maxdepth 1 -user "$ACCT" -name 'rt.??????' 2> /dev/null > "$WORK/tmps"
   while IFS= read -r d; do
-    case "$d" in /private/tmp/rt.??????) as_acct 'rm -rf "$D"' D="$d" < /dev/null ;; esac
+    case "$d" in /private/tmp/rt.??????) as_acct 'rm -rf "$D"' D="$d" < /dev/null > /dev/null 2>&1 ;; esac
   done < "$WORK/tmps"
   cron_gone || differ "the crontab line of the trial is still there"
   if as_acct '[ ! -e "$HOME/trial" ] && [ ! -e "$HOME/.cargo" ] && [ ! -e "$HOME/.rustup" ]' < /dev/null > /dev/null 2>&1; then
@@ -813,7 +903,7 @@ cmd_cleanup() {
 # listing_as_acct: whether the account can list the person's home, into the record; sets LRC and LIST_WORD.
 listing_as_acct() {
   if ! acct_exists; then LRC=none LIST_WORD="not read (no account $ACCT yet)"; return; fi
-  (cd / && sudo -u "$ACCT" -H ls "$HOME") > "$WORK/ls.out" 2> "$WORK/ls.err" < /dev/null
+  as_acct 'ls "$PH"' PH="$HOME" > "$WORK/ls.out" 2> "$WORK/ls.err" < /dev/null
   LRC=$?
   if [ "$LRC" = 0 ]; then LIST_WORD="succeeds"; else LIST_WORD="fails with: $(why "$WORK/ls.err")"; fi
 }
