@@ -24,6 +24,10 @@ deleted with it, so the site never hears of these keys. The same bundle and code
 can be used again for a setup that is kept, as long as the bundle has not
 expired and no enrolment was taken for it.
 
+The run does not show what a person's own pledge does where the account already
+serves another site: that setup is refused, because one account serves one site
+(`../../../doc/a-persons-approval-keys.md`, section 1, "One account, one site").
+
 One script runs the page and writes the record,
 [`../mac/hand-test/setup-run.sh`](../mac/hand-test/setup-run.sh); this page says
 what each step runs and shows. Save the bundle to the Downloads folder, then, in

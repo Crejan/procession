@@ -249,6 +249,32 @@ Unless a step says otherwise: on the Mac, in Terminal of the logged-in session (
 your own account, in the root of procession's checkout. Atticus stays installed and running
 throughout; only step 17 switches its schedule and prune off.
 
+**Before the first command: what this account already holds** (checks 1 to 4, read only, nothing
+changes; about 3 minutes; write down what each prints, and give it to the mayor where a line below
+says stop). They tell whether step 10 will be a first setup or be refused, and whether an older
+`pledge serve` is running that the package's serve would meet:
+
+1. `for p in $(pgrep -f 'pledge serve'); do ps -o pid,lstart,command -p "$p"; done`. Expect nothing
+   on a Mac that serves no approvals. A line is a running `pledge serve`; its `lstart` is when it
+   began. One that began before the install of step 8 is the older release's: it holds this
+   account's record and sockets, so the package's serve will not start beside it (launchd tries
+   again every 10 seconds) and step 13's `pgrep` shows it too. **To see**: each line.
+2. `launchctl print "gui/$(id -u)/de.c-it-work.procession.pledge.serve" | grep -E 'state|pid|last exit'`.
+   Expect `Could not find service` where no package is installed; with one, `state = running` and a
+   `pid`, or `state = waiting` with a `last exit code` where the serve cannot start.
+3. `ls -la "$HOME/Library/Application Support/pledge"`. Expect `No such file or directory` where
+   this account never ran pledge; else `config.json`, `record.jsonl` and `keys/` (the older release's
+   key files) or `own-keys.json` (a release's pledge made keys in the key holder). **To see**: which of the two is there. `own-keys.json` there means step 10 is a
+   setup again at the same site or, for another site, the refusal with `already-exists` of the
+   note under step 10.
+4. `grep -E '"(person|site|address)"' "$HOME/Library/Application Support/pledge/config.json"`. Expect
+   `No such file or directory`, or no line, where `config.json` names no person and no broker (a first
+   setup); else the person, the site and the broker's address this account serves. Compare the site
+   with the site this run is for (step 9's bundle `<login>-<site>.pledge` carries its name): the same
+   is a setup again, another is the refusal at step 10. `config.json` holds public values only, no secret. **Stop**
+   before step 8 if it names another site than this run's: step 10 will be refused (note under
+   step 10), and what then is the operator's decision for this account; tell the mayor.
+
 **A. The release** (any time before step 8; nothing at the provider):
 
 1. After `gastown/sync --apply` has brought `agent/main`:
@@ -309,13 +335,56 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
     setup) or after `name the four existing keys ... again` (a setup again), and
     `Send this file to the administrator:` with the `.enrolment` path beside the bundle. A refusal
     (`already-exists`, `a first setup takes no VPN key`): stop, nothing is sent; tell the mayor what
-    it said. Then `pledge keys list`: a line that begins `bound`. Where this Mac's pledge state was
-    written by `release-2026-12-01` (approval keys as files in `keys/` under
-    `~/Library/Application Support/pledge`), expect the first wording, a first setup: the package's
-    pledge keeps its keys in the key holder and never reads those files, so it makes four new keys
-    (P-256) and leaves the old files unread where they lie; there is nothing to move aside, and the
-    refusal needs a `vpn/key.pk8` that only a later release makes (read in `crates/p-ledge/src/setup.rs`,
-    `check`, with the old layout of `6e29efc74d8b`). Person: about 5 minutes.
+    it said. Then `pledge keys list`: a line that begins `bound`. Person: about 5 minutes.
+
+    Where this Mac's pledge state was written by `release-2026-12-01` (approval keys as files in
+    `keys/` under `~/Library/Application Support/pledge`), the package's pledge keeps its keys in
+    the key holder and never reads, moves or removes those files, and reads `config.json` as it
+    stands (`crates/p-ledge/src/package_form.rs`, `serve.rs` `choose`). What the setup then does
+    depends on that `config.json` (`crates/p-ledge/src/setup.rs`, `check` and `differs`):
+
+    - It names no person and no broker, or no `config.json` is there: a first setup, the first
+      wording above, nothing to move aside. It makes four new keys (P-256), writes the bundle's
+      person and broker into `config.json` beside the members that are there, and leaves the old
+      files unread where they lie. A `vpn/key.pk8` that is there is refused (`already-exists`); 12-01 made none.
+    - It names the bundle's own person, site, broker and anchors: a setup again, the second
+      wording, as step 10 says.
+    - It names another person, another site, another broker address or name, or other anchors
+      (`config.json`'s `person` and `broker`, which check 4 above shows): the
+      setup is REFUSED before anything is made, with `config.json is of another site` (or
+      `config.json is another person's`, `config.json names another broker`, `an anchor in
+      config.json ... is another one than the bundle's`) and `Nothing was made, nothing was
+      overwritten.` A Mac where approvals at another site are in use is this case. Nothing is sent,
+      nothing is changed: stop, tell the mayor the line it said, and do not go on with steps 11 to
+      13. Setup never replaces or merges a site and never deletes a key.
+
+    What moving `config.json` aside, the way the refusal's words say, loses and keeps. Only where the
+    operator has decided that this account's pledge is to serve the new site from now on; it ends the
+    other site's approvals in this account:
+
+    ```
+    launchctl bootout "gui/$(id -u)/de.c-it-work.procession.pledge.serve"
+    mv "$HOME/Library/Application Support/pledge/config.json" "$HOME/Library/Application Support/pledge/config.json.other-site"
+    launchctl bootstrap "gui/$(id -u)" /Library/LaunchAgents/de.c-it-work.procession.pledge.serve.plist
+    ```
+
+    Expect no output from the three. A `pledge serve` of the older release that still runs (check 1
+    above) holds the record's lock and the sockets, and the package's serve does not start until it has
+    ended: end it where it runs (Control-C in its terminal window). Then the setup of step 10 is a
+    first setup (no `own-keys.json` is there). Lost: the old file's `person`, `broker` and
+    `hosts`, `services`, `tls_root`, `deadline_seconds`, `max_waiting`, `service_group` leave the
+    active state, and the setup writes a new `config.json` with the bundle's person and broker only;
+    moving the old file back (with `pledge serve` stopped) brings them back. Kept: the old file under
+    its new name, the 12-01 key files, the record, anything at the other site. Not undone by moving
+    the file back: at the new site step 11's enrolment replaces the row's approval keys, and the other
+    site's approvals work with this release's pledge again only through a setup from that site's bundle
+    and an enrolment by its administrator, which in turn is refused while `config.json` names the new
+    site. Where this account's pledge was already set up with a release's package for the other site
+    (an `own-keys.json` is there), moving the file is not enough: its four keys are there and the
+    setup says `there are keys already, and this pledge is not one that is set up` (`already-exists`);
+    the way out is to retire them (`pledge keys retire`), which deletes the other site's keys. One
+    account serves one site's approvals with the release's package (see "One account, one site" in
+    `doc/a-persons-approval-keys.md`).
 11. The enrolment, as the site's page says, with the file of step 10 and `--in-person`, comparing
     the fifth fingerprint with the `bound` line of step 10; then what `enrol` says last (commit the
     person file, the converge it names) and, where it wrote a `.vpn` file, that file to pledge.

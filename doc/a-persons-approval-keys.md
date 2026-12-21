@@ -126,6 +126,31 @@ setting of another person, site, broker or anchor; the person's own members of
 of what it does, and what a failure leaves, is `crates/p-ledge/SPEC.md`,
 section 7.
 
+**One account, one site.** The state directory is the account's
+(`~/Library/Application Support/pledge` on a Mac, `crates/p-ledge/src/paths.rs`),
+and with it `config.json`, `own-keys.json` and the record; `pledge serve` takes
+one configuration, with one person and one broker. So a person with a second
+site cannot add it by running `pledge setup` with that site's bundle in the same
+account: it is refused with `config.json is of another site` (or another
+person's, another broker, another anchor), and nothing is made. What can be
+done at this commit: stop `pledge serve`, move `config.json` away, start it and
+run the command again, which makes the account serve the new site and ends the
+approvals of the old one (the old site is served again only by a setup from its
+bundle and an enrolment by its administrator, which is refused in turn while
+`config.json` names the new site). Where the account's pledge made keys in the
+key holder for the old site already, that is not enough: its four keys are
+there, and the setup is refused with `there are keys already` until they are
+retired, which deletes them. Not built: two sites in one state, or a pledge
+that serves the one site or the other as the person chooses. A `pledge serve`
+started by hand on a state directory of its own is not a form this page offers;
+it has not been run for a second site, and that preserve (which asks pledge's
+Mach service `de.c-it-work.procession.pledge.target`, declared by the package's
+launch agent, `crates/p-ledge/mac/service/serve.plist.in`) would reach such a
+pledge was not shown. The steps for a Mac, with what
+the move loses and keeps and the read-only checks before it, are in
+`ci/hand-test/README.md`, "A Mac whose site backup is new", the note under
+step 10 and the checks before step 1.
+
 **A site with a VPN.** `pledge setup` from a bundle with a VPN also makes the
 VPN key, where pledge holds none, in `vpn/key.pk8` of its state directory under
 every form of keys, and puts its signing request into the enrolment file; the
@@ -289,7 +314,10 @@ A state left by the builds `release-2026-12-01` and
 `mac-unsigned-release-2026-12-01`, or older ones, has no `own-keys.json`, so
 its keys are over: withdraw each with `pledge keys retire`, make new ones
 (`pledge setup`, or the commands above), and have the administrator enter the
-new ones and block the old. If `config.json` names a broker, `pledge serve`
+new ones and block the old. That is for a pledge that keeps keys in files. A
+release's pledge for a Mac never reads `keys/`: it does not list those files,
+cannot retire them, moves and removes none of them, and makes its keys in the
+key holder (section 5, "On a Mac"); its `config.json` is read as it stands. If `config.json` names a broker, `pledge serve`
 runs without the link to it: `pledge setup` connects on the running pledge;
 whoever makes the keys with `pledge keys create` starts pledge again afterwards.
 
@@ -486,7 +514,9 @@ Nothing else chooses this: no option, no variable of the environment, no
 request. A program that is named and cannot be started stops `pledge serve`
 with the reason; pledge never starts with keys in files instead. The keys of
 the two forms are different keys: a pledge that had keys in files has none in
-the key holder, and is set up anew, with a new enrolment.
+the key holder, and is set up anew, with a new enrolment. That setup is a
+first setup only where `config.json` names no other person and no broker; where
+it names another site it is refused (section 1, "One account, one site").
 
 So the TLS root (twice) and the CA are values in the file, as text; the state
 directory holds no path to a certificate. The `site_ca` is a key line and the
