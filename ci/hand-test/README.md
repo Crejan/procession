@@ -582,6 +582,56 @@ script that calls this one.
 
 `crates/p-ledge/mac/hand-test/window-run.sh` is the example.
 
+## The trial of the runner account
+
+`ci/runner/account-trial.sh` is the one script for the trial of the Mac's test steps in
+a macOS account of its own, `procession-ci` (the design of a release by promotion
+puts the Mac half of a dry run on a runner there; nothing of that design is built
+before this trial's result). It is run in Terminal of the operator's own account, from
+the root of a checkout of procession, one subcommand at a time, in this order:
+
+```
+sh ci/runner/account-trial.sh account
+sh ci/runner/account-trial.sh probe
+sh ci/runner/account-trial.sh trial
+sh ci/runner/account-trial.sh cleanup
+```
+
+- `account` (about 3 minutes): makes the account where there is none, asks for sudo and
+  then for the new account's password (sysadminctl asks it on the terminal; it is the
+  person's to choose and is not needed again), and checks one line each: not in `admin`,
+  UniqueID 501 or above, home mode `drwx------`, and what `sudo -u` into it gives
+  (the word of `launchctl managername` is a finding). On an account that is there it
+  only checks.
+- `probe` (about 5 minutes, reads only): what other accounts read of the person's files
+  outside the home, each volume's `Owners` line, and GitHub through the person's `gh`:
+  collaborators, deploy keys, the counts of Actions secrets and of environments, the
+  approval for workflows of fork pull requests. Three answers are the person's (the
+  readable files, the installed GitHub Apps, and the fork approval where the API does
+  not answer). The exit code says whether all were as expected.
+- `trial` (about 5 minutes of a person at the start, then hours with nobody): clones
+  GitHub's `agent/main` anonymously in the account (the commit of the person's
+  `agent/main`; `gastown/sync` comes first), installs the pinned Rust with rustup there,
+  records what the account has (Xcode, jq, restic, crontab, the person's home), and runs
+  `cargo fetch --locked` and every step of `sh ci/sweep/sweep.sh --test-steps`, each as
+  `release.sh` step 3 runs it, under `time -l` and `taskpolicy -b`. One line for each
+  step: exit code, seconds, peak resident bytes, and where the same step stands in the
+  newest `~/procession-archives/before-tag/*-tests`. A red step does not stop it. Ctrl-C
+  ends the account's processes, takes away the crontab line it made and writes what was
+  measured.
+- `cleanup` (1 minute): takes away the trial directory, `.cargo`, `.rustup` and the
+  processes of the account; `--remove-account` (asked once more, by name) deletes the
+  account and its home.
+
+`home` stands apart from that order: `sh ci/runner/account-trial.sh home` makes the
+person's own home `0700` after printing its modes and ACL, and `home --undo` puts back
+the mode it found (written to `~/procession-archives/hand-checks/runner-home.state`).
+
+Each subcommand writes one record, `~/procession-archives/hand-checks/runner-<subcommand>-<time>.log`,
+ends with one `RESULT` line, and prints the record's path before it; send that file
+back. Exit code: 0 as expected (the trial: it ran through), 1 a difference or a stop,
+2 it could not start. The records hold no secret. No runner is registered here.
+
 ## The checks
 
 - `pty-check.sh`: the tests of `p-ermit` and `p-ledge` that need a pseudo-terminal,
