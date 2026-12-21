@@ -8,16 +8,49 @@
 # preserve's snapshot helper goes too: it is ended, every snapshot its record still names is unmounted and removed by its exact
 # name (Time Machine's own snapshots are never named there), then its record, its mount directory, its property list and its
 # program go, and Full Disk Access of preserve and of the helper is reset. A failure of one of these is said and stops nothing.
+# It refuses first, before it changes anything, while another account has a graphical session in which one of the package's agents
+# is loaded or one of its programs runs (busy_accounts, the same text as in preinstall): the removal ends only the agents of the
+# person in front, and an account in the background would go on running from deleted programs. The refusal names each such account
+# and says to log it out; exit code 1. Ending another account's agents from here is not built.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 HOLDER=de.c-it-work.procession.pledge.holder
 SERVE=de.c-it-work.procession.pledge.serve
 LIBEXEC=/usr/local/libexec/pledge
 PRESERVE=de.c-it-work.procession.preserve
+PRESERVE_SERVE=$PRESERVE.serve
 PRESERVE_HELPER=$PRESERVE.helper
 PRESERVE_LIBEXEC=/usr/local/libexec/preserve
 RECORD_DIR=/private/var/db/$PRESERVE_HELPER
 RUN_DIR=/private/var/run/$PRESERVE_HELPER
 if [ "$(id -u)" != 0 ]; then echo "STOP: this is run as root: sudo sh $0" >&2; exit 2; fi
+# The accounts other than the one in front that have a graphical session (a loginwindow process) in which one of the
+# package's agents is loaded or one of its programs runs: one line each, the short name first. It changes nothing. An account
+# without a graphical session has none of the agents loaded; what it runs from a terminal is not asked here.
+busy_accounts() {
+  front=$(stat -f %u /dev/console 2> /dev/null)
+  procs=$(ps -axo uid=,comm= 2> /dev/null)
+  dscl . -list /Users UniqueID 2> /dev/null | while read -r name uid; do
+    case "$uid" in ''|*[!0-9]*) continue ;; esac
+    if [ "$uid" -lt 500 ] || [ "$uid" = "$front" ]; then continue; fi
+    printf '%s\n' "$procs" | awk -v u="$uid" '$1 == u && $2 ~ /loginwindow$/ { f = 1 } END { exit !f }' || continue
+    loaded=
+    for label in "$SERVE" "$HOLDER.asking" "$HOLDER.automatic" "$PRESERVE_SERVE"; do
+      if launchctl print "gui/$uid/$label" > /dev/null 2>&1; then loaded="$loaded${loaded:+, }$label"; fi
+    done
+    running=$(printf '%s\n' "$procs" | awk -v u="$uid" '$1 == u {
+      sub(/^ *[0-9]+ +/, "")
+      if (($0 ~ "^/usr/local/bin/(pledge|pact|preserve)$" || $0 ~ "^/usr/local/libexec/pledge/" || $0 ~ "^/Applications/(pledge|preserve)[.]app/") && !seen[$0]++) out = out (out == "" ? "" : ", ") $0
+    } END { print out }')
+    if [ -n "$loaded" ] || [ -n "$running" ]; then echo "$name (agents loaded: ${loaded:-none}; programs running: ${running:-none})"; fi
+  done
+}
+BUSY=$(busy_accounts)
+if [ -n "$BUSY" ]; then
+  echo "STOP: another account is logged in with the package's agents or programs:" >&2
+  echo "$BUSY" | sed 's/^/  /' >&2
+  echo "STOP: log each of these accounts out (Apple menu, Log Out, in that account), then run this again: sudo sh $0. Nothing was changed." >&2
+  exit 1
+fi
 USER_ID=$(stat -f %u /dev/console 2> /dev/null)
 # preserve serve first, so that no backup of it holds a snapshot or asks for one while they are removed.
 case "$USER_ID" in ''|0|*[!0-9]*) ;; *) launchctl bootout "gui/$USER_ID/$PRESERVE.serve" > /dev/null 2>&1 ;; esac

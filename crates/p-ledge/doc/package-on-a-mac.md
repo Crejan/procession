@@ -125,7 +125,7 @@ run.
 | 1 | `pkgutil --check-signature $PKG` | `Status: signed by a developer certificate issued by Apple for distribution`, `Developer ID Installer:` and `Signed with a trusted timestamp on:`. **To see**: the line about the notarization, as the Mac words it. **Stop** if the status is another |
 | 2 | `spctl --assess --type install --verbose $PKG` | `accepted` and `source=Notarized Developer ID`. **Stop** if it says rejected |
 | 3 | `ls -d $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /usr/local/bin/pledge $APP $PAPP` | five times `No such file or directory`: nothing of an earlier installation. **Stop** if one is there: the person's own pledge may be using it; take that package away first (step 31's command) or use another Mac |
-| 4 | `sudo installer -pkg $PKG -target /` | the password prompt of `sudo`; then `installer: The install was successful.`. **Stop** otherwise: the next steps look at what it put there. Before and after it, `ls -ld /Applications`: the same mode, owner and group, since that directory is the system's |
+| 4 | `sudo installer -pkg $PKG -target /` | the password prompt of `sudo`; then `installer: The install was successful.`. **Stop** otherwise: the next steps look at what it put there. Before and after it, `ls -ld /Applications`: the same mode, owner and group, since that directory is the system's . Where another account is logged in with the package's agents or programs: `installer: The install failed`, and nothing is put in place; see the bullet "The refusal where another account is logged in" below. **Stop**: log that account out first |
 | 5 | `sudo grep 'pledge package:' /var/log/install.log` | the scripts' lines of this installation (older ones of earlier installations may stand above), among them `pledge package: loaded de.c-it-work.procession.pledge.holder.asking for the user` `pledge package: loaded de.c-it-work.procession.pledge.holder.automatic for the user` `pledge package: loaded de.c-it-work.procession.pledge.serve for the user` and `pledge package: loaded de.c-it-work.procession.preserve.serve for the user`. **To see**: whether the installer logs a script's output at all; where the lines are not there, steps 13 and 14 show whether the services are loaded |
 | 6 | `ls -ld /usr/local /usr/local/libexec $LIB $LIB/pledge-key-holder.app $LIB/pledge-dialog $LIB/uninstall.sh /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist /usr/local/bin/pledge` | eleven lines, each owned by `root` and with no `w` for group or others. **Stop** if the account owns `/usr/local` or `/usr/local/libexec`: `pledge serve` refuses the dialog there; say which |
 | 7 | `codesign --verify --strict --verbose=2 /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB/pledge-dialog $LIB/pledge-key-holder.app` | five times `valid on disk` and five times `satisfies its Designated Requirement` |
@@ -163,7 +163,7 @@ run.
 | 46 | `open -n $PAPP --args --pledge-socket-dir $R/run --socket-dir $R/none` | the script starts step 22's `pledge serve` again and looks for the release's rule as in step 41. After a return of yours the installed `preserve.app` opens, pointed at this run's `pledge` and at no `preserve`. **You**: choose Setup, and say whether it shows at its first step `pledge answers.` and at its second `The site states no backup for you.`: this `pledge` was set up from no bundle, so that is the answer to `backup.target`, which a program that is not let in never gets. No line of `pledge` says it dropped a connection. The script ends the app |
 | 47 | `mkdir $R/copy && cp $PAPP/Contents/MacOS/preserve-app $R/copy/preserve-app && codesign --force --sign - --identifier de.c-it-work.procession.preserve.app $R/copy/preserve-app && codesign --display --verbose=4 $R/copy/preserve-app` | as step 43, of preserve's app: `Signature=adhoc`, `Identifier=de.c-it-work.procession.preserve.app`. The script runs `$R/copy/preserve-app --pledge-socket-dir $R/run --socket-dir $R/none`. **You**: choose Setup in the copy's window, since the app asks `pledge` only there. `pledge` says `control socket: a connection was dropped: it is not code that holds a Developer ID signature`. Then the script ends the copy and removes it (`rm -r $R/copy`), and ends the serving `pledge` |
 | 48 | `open -n $PAPP` | the installed `preserve.app` opens as it does for a person: no argument, so against the launch agent's `preserve serve` of step 38 and the person's own `pledge`, on a Mac that has no site bundle and no backup target (the script looks for the socket of step 38 first). **You**: say whether the window shows a side bar with `Backup, Snapshots, Jobs, Repository and Setup`, and on its right a notice or a pane, and not an empty window (no window: the drive symbol in the menu bar, Open window). Where it does not, the script takes a sample of the app and its log of the last two minutes into `~/procession-archives/hand-checks`, and says where. The script ends the app. What the window shows with a site is [`first-backup-run.sh`](../../p-reserve/mac/hand-test/first-backup-run.sh)'s |
-| 31 | `sudo sh $LIB/uninstall.sh` | the password prompt of `sudo` (it may not ask again); then `pledge package: removed.` |
+| 31 | `sudo sh $LIB/uninstall.sh` | the password prompt of `sudo` (it may not ask again); then `pledge package: removed.`. Where another account is logged in with the package's agents or programs: the lines `STOP: another account is logged in ...` naming it, exit code 1, nothing removed. **Stop**: log that account out first |
 | 32 | `ls -d /usr/local/bin/pledge /usr/local/bin/pact /usr/local/bin/preserve $LIB /Library/LaunchAgents/$HOLDER_ID.asking.plist /Library/LaunchAgents/$HOLDER_ID.automatic.plist /Library/LaunchAgents/$SERVE_ID.plist /Library/LaunchAgents/$PRESERVE_SERVE_ID.plist $APP $PAPP` | ten times `No such file or directory` |
 | 33 | `launchctl print gui/$(id -u)/$HOLDER_ID.asking` | `Could not find service` |
 | 34 | `launchctl print gui/$(id -u)/$SERVE_ID; launchctl print gui/$(id -u)/$PRESERVE_SERVE_ID` | twice `Could not find service`: the removal ended the jobs of `pledge serve` and of `preserve serve` too |
@@ -233,4 +233,24 @@ that names no run, and that stays: `uninstall.sh` removes no state.
   step 15's script does the second where the job does not run.
 - **Another person's login**: the property list lies in `/Library/LaunchAgents`,
   so `launchd` starts `pledge serve` for every account that logs in at this Mac.
+- **The refusal where another account is logged in**: `preinstall` (step 4) and
+  `uninstall.sh` (step 31) change nothing and stop with exit code 1 while an account
+  other than the one in front has a graphical session (a `loginwindow` process of its
+  own) in which one of the four agents of the package is loaded
+  (`launchctl print gui/<its user id>/<label>` finds it) or one of its programs runs
+  (`/usr/local/bin/pledge`, `pact` or `preserve`, anything under
+  `/usr/local/libexec/pledge/`, the two apps). Each such account is named with what
+  was found, and the account is to be logged out (Apple menu, Log Out, in that
+  account) before the command is run again. The installer words the failure itself;
+  the lines of `preinstall` are in `sudo grep 'pledge package:' /var/log/install.log`,
+  and `uninstall.sh` prints its lines to the Terminal. Ending another account's agents from
+  `root` is not built, since a `bootout` and `bootstrap` into another account's
+  domain was never verified. An account without a graphical session has none of the
+  agents loaded, and what it runs from a terminal is not asked. **Not run, not
+  verified on a Mac**: that `dscl`, `ps -axo uid=,comm=` and `launchctl print
+  gui/<id>/<label>` give what the script reads from them as `root`, that `ps` names
+  the programs by their full path, and that an installer stops at a `preinstall`
+  that exits 1 before it puts anything in place. A test against a model of
+  `launchctl` would show none of it; this page's steps 4 and 31 never meet the refusal
+  on a Mac where nobody else is logged in.
 - **A Mac where the account owns `/usr/local`**: step 6 stops there.

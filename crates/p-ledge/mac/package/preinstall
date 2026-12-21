@@ -2,10 +2,15 @@
 # Run by the installer as root, before the files of the package are put in place (ci/package/sign-mac.sh makes the package
 # with it). An earlier release's pledge serve and key holder may be running in the session of the person who is logged in:
 # they are told to end, pledge serve first, so that the new programs are the ones launchd starts (pledge serve at the
-# installation, the holder at the next message of pledge). Nothing here is a failure of the installation; what cannot be
-# done is said, and the new ones are then started with the next login.
+# installation, the holder at the next message of pledge). Nothing here is a failure of the installation, except the refusal
+# below; what cannot be done is said, and the new ones are then started with the next login.
 # The labels are the holder identifier and a role, and pledge's identifier and .serve (ci/package/package.sh: MAC_HOLDER_ID,
 # MAC_SERVE_ID).
+# Before it changes anything it refuses, while another account has a graphical session in which one of the package's agents is
+# loaded or one of its programs runs (busy_accounts, the same text as in uninstall.sh): the installation ends only the agents of
+# the person in front, and an account in the background would go on running from the programs it replaces. The refusal names each
+# such account and says to log it out; the installer then stops with this script's exit code 1 and puts nothing in place. Ending
+# another account's agents from here is not built.
 # preserve serve of that person is ended first of all: a backup of it uses the snapshot helper and pledge serve; it records
 # the backup as interrupted at its next start. preserve's snapshot helper is a launch daemon of the system, not of a person: an
 # earlier one is ended next, whoever is logged in, which is the end of every snapshot it holds
@@ -13,6 +18,36 @@
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 PRESERVE_HELPER=de.c-it-work.procession.preserve.helper
 PRESERVE_SERVE=de.c-it-work.procession.preserve.serve
+HOLDER=de.c-it-work.procession.pledge.holder
+SERVE=de.c-it-work.procession.pledge.serve
+# The accounts other than the one in front that have a graphical session (a loginwindow process) in which one of the
+# package's agents is loaded or one of its programs runs: one line each, the short name first. It changes nothing. An account
+# without a graphical session has none of the agents loaded; what it runs from a terminal is not asked here.
+busy_accounts() {
+  front=$(stat -f %u /dev/console 2> /dev/null)
+  procs=$(ps -axo uid=,comm= 2> /dev/null)
+  dscl . -list /Users UniqueID 2> /dev/null | while read -r name uid; do
+    case "$uid" in ''|*[!0-9]*) continue ;; esac
+    if [ "$uid" -lt 500 ] || [ "$uid" = "$front" ]; then continue; fi
+    printf '%s\n' "$procs" | awk -v u="$uid" '$1 == u && $2 ~ /loginwindow$/ { f = 1 } END { exit !f }' || continue
+    loaded=
+    for label in "$SERVE" "$HOLDER.asking" "$HOLDER.automatic" "$PRESERVE_SERVE"; do
+      if launchctl print "gui/$uid/$label" > /dev/null 2>&1; then loaded="$loaded${loaded:+, }$label"; fi
+    done
+    running=$(printf '%s\n' "$procs" | awk -v u="$uid" '$1 == u {
+      sub(/^ *[0-9]+ +/, "")
+      if (($0 ~ "^/usr/local/bin/(pledge|pact|preserve)$" || $0 ~ "^/usr/local/libexec/pledge/" || $0 ~ "^/Applications/(pledge|preserve)[.]app/") && !seen[$0]++) out = out (out == "" ? "" : ", ") $0
+    } END { print out }')
+    if [ -n "$loaded" ] || [ -n "$running" ]; then echo "$name (agents loaded: ${loaded:-none}; programs running: ${running:-none})"; fi
+  done
+}
+BUSY=$(busy_accounts)
+if [ -n "$BUSY" ]; then
+  echo "pledge package: not installed: another account is logged in with the package's agents or programs:" >&2
+  echo "$BUSY" | sed 's/^/pledge package:   /' >&2
+  echo "pledge package: log each of these accounts out (Apple menu, Log Out, in that account), then install again. Nothing was changed." >&2
+  exit 1
+fi
 USER_ID=$(stat -f %u /dev/console 2> /dev/null)
 case "$USER_ID" in
   ''|0|*[!0-9]*) ;;
@@ -23,8 +58,6 @@ esac
 if launchctl bootout "system/$PRESERVE_HELPER" > /dev/null 2>&1; then
   echo "pledge package: ended $PRESERVE_HELPER"
 fi
-HOLDER=de.c-it-work.procession.pledge.holder
-SERVE=de.c-it-work.procession.pledge.serve
 case "$USER_ID" in ''|0|*[!0-9]*) echo "pledge package: nobody is logged in at the Mac: nothing of a person to end"; exit 0 ;; esac
 for label in "$SERVE" "$HOLDER.asking" "$HOLDER.automatic"; do
   if launchctl bootout "gui/$USER_ID/$label" > /dev/null 2>&1; then

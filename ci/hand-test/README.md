@@ -256,7 +256,7 @@ site gets an account of its own, and the Mac's steps are the subcommands of
 that the daily account keeps. Every other account is logged out before the session (step 14) and
 before every uninstall or install (steps 8, 13 and 15): an uninstall or install acts on the account in
 front only, so another account's serve and holder would go on running from programs that are
-gone. `sh crates/p-ledge/mac/person/site-account.sh pause-other B` checks that account B has no
+gone; the package's `preinstall` and `uninstall.sh` refuse and name such an account (not verified on a Mac). `sh crates/p-ledge/mac/person/site-account.sh pause-other B` checks that account B has no
 session and that no `pledge serve` runs on the Mac; there is no resume, the next login of B is it.
 
 **Before the first command: what this account already holds** (checks 1 to 4, read only, nothing

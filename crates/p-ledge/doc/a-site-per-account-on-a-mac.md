@@ -169,7 +169,11 @@ other account is logged out first:
 - B is logged out before **every** uninstall or install, not only the session's:
   an uninstall ends only the agents of the account in front, so B's serve and
   holder would go on running from deleted programs and mix versions after a
-  reinstall. That the package ends them itself is not built.
+  reinstall. The package's `preinstall` and `uninstall.sh` therefore refuse, before
+  they change anything, while B has a session with one of the package's agents loaded or
+  one of its programs running, name B and say to log it out
+  ([`package-on-a-mac.md`](package-on-a-mac.md), "The refusal where another account is logged in"; not verified on a Mac). That the package ends B's
+  agents itself is not built.
 
 ## Account B
 
