@@ -695,7 +695,15 @@ if owed preserveappadmitted || owed appsetup || owed app || owed appaccess || ow
   ! pgrep -f 'preserve.app/Contents/MacOS/preserve-app' > /dev/null 2>&1 || refuse "preserve's app is running: quit it first (the drive symbol in the menu bar, Quit)"
 fi
 if [ "$NEED_PKG" = 1 ]; then
-  ! pgrep -f 'pledge serve' > /dev/null 2>&1 || refuse "a pledge serve is running (pgrep -fl 'pledge serve'): end it first"
+  if pgrep -f 'pledge serve' > /dev/null 2>&1; then
+    # Of which account: pgrep without -u sees every account's processes, and a serve of another account is no serve of this
+    # terminal's, so ending it means logging that account out (its serve is a launch agent of its session).
+    serving=''
+    for serving_uid in $(ps -axo uid=,command= 2> /dev/null | awk '$2 ~ /\/pledge$/ && $3 == "serve" { print $1 }' | sort -u); do
+      serving=${serving:+$serving, }$(id -un "$serving_uid" 2> /dev/null || echo "uid $serving_uid")
+    done
+    refuse "a pledge serve is running${serving:+ in the account $serving} (pgrep -fl 'pledge serve'): end it first; one that is not of the account you are in is ended by logging that account out (Apple menu, Log Out), since its serve is a launch agent of its own session (crates/p-ledge/mac/person/site-account.sh pause-other)"
+  fi
   for there in "${SESSION_ROOT:-}/usr/local/libexec/pledge" "${SESSION_ROOT:-}/usr/local/bin/pledge" "${SESSION_ROOT:-}/Applications/pledge.app" \
     "${SESSION_ROOT:-}/Applications/preserve.app"; do
     [ ! -e "$there" ] || refuse "$there is there: pledge is installed already; sudo sh /usr/local/libexec/pledge/uninstall.sh first"

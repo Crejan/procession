@@ -963,7 +963,10 @@ the grant is missing, back up nothing and record the pair as `failed` with the
 cause `no-file-access`; the daemon's `status` says `file_access` (`granted`,
 `missing` or `unknown`).
 The person grants it once: System Settings, Privacy and Security, Full Disk
-Access, add `/usr/local/bin/preserve`. The grant follows the team and the
+Access, add `/usr/local/bin/preserve`. Whether macOS keeps the grant once for the Mac or once in each account, and
+whether the uninstall's reset takes it from every account, is not verified until
+a Mac with a second account has shown it: on such a Mac the person looks in each
+account that runs preserve (`ci/hand-test/README.md`, step 16). The grant follows the team and the
 identifier, so it outlives a release. Whether the helper needs it too is
 measured on a Mac (hand check H3 of the record); if it does, the run says
 `helper-needs-file-access` and the helper

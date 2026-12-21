@@ -249,6 +249,16 @@ Unless a step says otherwise: on the Mac, in Terminal of the logged-in session (
 your own account, in the root of procession's checkout. Atticus stays installed and running
 throughout; only step 17 switches its schedule and prune off.
 
+**A Mac whose person has two sites** does not go by this list from step 8 on in one account. Each
+site gets an account of its own, and the Mac's steps are the subcommands of
+`sh crates/p-ledge/mac/person/site-account.sh` (its page: `crates/p-ledge/doc/a-site-per-account-on-a-mac.md`):
+`check --other B` first, which prints the next command whole. The list below is then run for the site
+that the daily account keeps. Every other account is logged out before the session (step 14) and
+before every uninstall or install (steps 8, 13 and 15): an uninstall or install acts on the account in
+front only, so another account's serve and holder would go on running from programs that are
+gone. `sh crates/p-ledge/mac/person/site-account.sh pause-other B` checks that account B has no
+session and that no `pledge serve` runs on the Mac; there is no resume, the next login of B is it.
+
 **Before the first command: what this account already holds** (checks 1 to 4, read only, nothing
 changes; about 3 minutes; write down what each prints, and give it to the mayor where a line below
 says stop). They tell whether step 10 will be a first setup or be refused, and whether an older
@@ -318,7 +328,8 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
 
 **D. Setup and enrolment** (the site's part two, with procession's steps between):
 
-8. Install the package: `sudo installer -pkg "$PKG" -target /`, then `pledge --version`. Expect
+8. Install the package (on a Mac with a second account that has its own pledge: that account
+   logged out first, see above): `sudo installer -pkg "$PKG" -target /`, then `pledge --version`. Expect
    `installer: The install was successful.` and `(release <the tag of step 1>, built from ...)`.
    Do not open `/Applications/preserve.app` from here until the session (step 14): its setup makes
    the repository password and shows it once in the Mac's life, and the session then cannot show
@@ -395,7 +406,9 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
     setup says `there are keys already, and this pledge is not one that is set up` (`already-exists`);
     the way out is to retire them (`pledge keys retire`), which deletes the other site's keys. One
     account serves one site's approvals with the release's package (see "One account, one site" in
-    `doc/a-persons-approval-keys.md`).
+    `doc/a-persons-approval-keys.md`). Where this Mac's person has a second site, this note is not
+    the way: the first site moves to an account of its own by `site-account.sh` (its `retire-old`
+    does the three lines above on the whole state directory, in the right order, with its checks).
 11. The enrolment, as the site's page says, with the file of step 10 and `--in-person`, comparing
     the fifth fingerprint with the `bound` line of step 10; then what `enrol` says last (commit the
     person file, the converge it names) and, where it wrote a `.vpn` file, that file to pledge.
@@ -405,7 +418,9 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
 12. The bound key's line into the sub-account, as the site's page says (over SFTP as the box's main
     account, the line as the only line of the sub-account's `.ssh/authorized_keys`). Atticus keeps
     its own login unchanged. Person: about 5 minutes.
-13. Take the package away: `sudo sh /usr/local/libexec/pledge/uninstall.sh`. Expect
+13. Take the package away (every other account of the Mac logged out first: Apple menu, Log Out
+    in that account; the uninstall ends the agents of the account in front only):
+    `sudo sh /usr/local/libexec/pledge/uninstall.sh`. Expect
     `pledge package: removed.` Then:
 
     ```
@@ -421,7 +436,8 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
 
 14. `sh ci/hand-test/session.sh --list --rc 2`, then `sh ci/hand-test/session.sh --rc 2`. It
     needs: the checkout clean on the tag of step 1, no package installed, no `pledge serve`
-    running, the bundle in Downloads (where there are several it asks for the number: take the
+    running (in any account: it names the account of each one it finds, and an account other than
+    yours is logged out), the bundle in Downloads (where there are several it asks for the number: take the
     newest, of step 9), the code of step 9 at hand, `restic`, `rustfmt` and `clippy` for the
     sweep. Expect the list with the minutes of a person, one `Go on?`, then the parts. The first
     backup's part shows preserve's repository password once: into the password manager. It writes only to
@@ -434,13 +450,18 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
 
 **F. The switch** (in one sitting, right after the session or later; the package stays):
 
-15. `sudo installer -pkg "$PKG" -target /`. Expect `installer: The install was successful.`
-    Person: 1 minute.
+15. `sudo installer -pkg "$PKG" -target /`, with every other account of the Mac logged out (the
+    install ends the agents of the account in front only; the other account logs in again after).
+    Expect `installer: The install was successful.` Person: 1 minute.
 16. Full Disk Access for preserve: the session's removal of the package took it away. System
     Settings, Privacy and Security, Full Disk Access, add `/usr/local/bin/preserve` and switch it
     on. The switch reads it from preserve's daemon (`file_access`) and stops before it changes
     anything, naming the grant, unless it says `granted`: without it the first run after the key is
-    deleted would back up nothing, and the gap would grow. Person: 2 minutes.
+    deleted would back up nothing, and the gap would grow. Person: 2 minutes. Whether Full Disk
+    Access is given once for the Mac or once in each account, and whether the uninstall's reset
+    (`tccutil reset`) takes it from every account, is **not verified** until a Mac has shown it: on
+    a Mac with a second account, look at System Settings, Privacy and Security, Full Disk Access, in
+    each account that runs preserve, and write down what you see.
 17. Open Atticus's settings and the provider's Console in a browser, then
     `sh crates/p-reserve/mac/hand-test/switch-run.sh`. Its step 2 asks whether Atticus backs up to
     the same directory; it names the repository as the sub-account sees it, and Atticus may log in

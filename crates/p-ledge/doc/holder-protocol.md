@@ -289,7 +289,16 @@ The pairs below were observed on the owner's Mac (`port-0kp`, results of
 
 Not observed, and so not in the table: lockout after more failures, no
 sensor, no finger enrolled, no interaction possible (`port-mg0`, "Not yet
-observed"). They are failed, reason `3`, until a hand check shows them.
+observed"), and a session that is not in front: the holder of an account
+that is switched out while another account is in front (fast user switching).
+Whether `LocalAuthentication` answers there as behind a locked screen (-4,
+then the request is cannot-ask-now, waits and is asked again within about 5
+seconds after the switch) or with any other pair (then failed, reason `3`,
+refused at once) is not known; no read-only command shows it. It is one request
+that needs a touch, made to that account's pledge while another account is in
+front, then the holder's log (about 5 minutes, for a release candidate's one
+session; `a-site-per-account-on-a-mac.md`). They are failed, reason `3`, until a
+hand check shows them.
 
 A key that ended is listed with state `1` from then on.
 

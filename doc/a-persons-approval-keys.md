@@ -151,6 +151,24 @@ the move loses and keeps and the read-only checks before it, are in
 `ci/hand-test/README.md`, "A Mac whose site backup is new", the note under
 step 10 and the checks before step 1.
 
+**The form: one site per macOS account.** A person who is a person at two sites
+on one Mac gives each site an account of its own: the daily account (an
+administrator) serves one, and a new standard account serves the other. The
+Mac side is one script, `crates/p-ledge/mac/person/site-account.sh`, and its
+page `crates/p-ledge/doc/a-site-per-account-on-a-mac.md`, which has the order
+and the one step that cannot be undone (the converge of the first site's broker
+after the enrolment from the new account). Its cost is that everything a person
+uses pledge for at a site serves only work done in the account that holds that
+site's pledge: the approvals that need the person (asked in that account's
+session, with nothing that tells the other account), the agents and pact, the
+SSH agent and the person's own logins, the VPN profile, and preserve's backup of
+that account's home. A terminal in the other account reaches no host of that site
+through pledge. Against a program of the other account that has no `sudo` the
+separation is real; against that account's administrator it is organisational (an
+administrator is root, and on a Mac where it holds the team's identity it can sign
+a pledge that reaches the other account's keys). What was never observed on a Mac,
+among it what the key holder does in a session that is not in front, the page lists.
+
 **A site with a VPN.** `pledge setup` from a bundle with a VPN also makes the
 VPN key, where pledge holds none, in `vpn/key.pk8` of its state directory under
 every form of keys, and puts its signing request into the enrolment file; the
