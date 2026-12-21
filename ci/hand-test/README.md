@@ -285,6 +285,18 @@ says stop). They tell whether step 10 will be a first setup or be refused, and w
    before step 8 if it names another site than this run's: step 10 will be refused (note under
    step 10), and what then is the operator's decision for this account; tell the mayor.
 
+**Optional, beside an older serve: the key holder's run against the installed package.** One command,
+from the root of any checkout of this repository that has the installed release's commit:
+`sh crates/p-ledge/mac/person/installed-approval.sh`. It reads what the run needs (the installed pledge and the
+commit it was built from, every running `pledge serve`, the package's two holder services, the names in the
+state directory) and stops at the first line that differs with nothing made; it then runs
+`run.sh --installed` in a throwaway clone of the repository at that commit, so that this checkout is neither
+switched nor touched and may be dirty; at every end, Ctrl-C included, it removes the clone, reads the serves
+again and compares them with the first reading (the same serves, none more), and prints the paths of its log and
+of run.sh's record. Where a holder service is not loaded it says not to log out and in while an older serve
+runs. The run covers `approval` and `withdrawn` for the session. About 6 minutes of the person, 3 for
+`--steps 30a` (estimates; not measured on a Mac), plus a cold build of `ask-pledge`.
+
 **A. The release** (any time before step 8; nothing at the provider):
 
 1. After `gastown/sync --apply` has brought `agent/main`:

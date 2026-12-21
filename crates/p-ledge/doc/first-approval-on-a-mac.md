@@ -188,11 +188,38 @@ that the release's package installed
 ([`package-on-a-mac.md`](package-on-a-mac.md), its parts `install` and
 `checks`), for a change in how pledge runs its dialog program or speaks to the
 holder, and for step 30a in what a withdrawal does to a request that waits. From
-the root of the checkout of the release's commit:
+the root of any checkout of this repository that has the release's commit:
 
 ```
-sh crates/p-ledge/mac/hand-test/run.sh --installed
+sh crates/p-ledge/mac/person/installed-approval.sh
 ```
+
+That one command is the person's. Before anything is made it reads the installed
+`pledge --version` (the release and the commit it was built from), every running
+`pledge serve` with its account, start and command (a serve of this account on a
+state directory under a temporary directory is a leftover of an earlier run: it
+refuses and names it), the package's two holder services, and the names in this
+account's state directory, and it says in words which case this is: a state of the
+release before `own-keys.json` with its own serve running (the run goes beside it
+and touches nothing of it), the package's own state, or no state. It stops at the
+first line that differs. Where a holder service is not loaded it says not to log
+out and in while a serve of the release before runs: a new login starts the
+package's serve, which waits for the old one. It then makes a clone of the
+repository that shares its objects, at the commit the installed pledge was built
+from, in a new directory under the temporary directory, and runs
+`sh hand-test/run.sh --installed` there: the checkout of the person is not
+switched, not built in and may be dirty. At every end, Ctrl-C included, it undoes
+what `run.sh` left (`run.sh --undo` of the same clone), removes the clone, reads
+the serves again and compares them with the first reading (the same serves, none
+more), and prints the path of `run.sh`'s record and of its own log,
+`$HOME/procession-archives/hand-checks/installed-wrapper-<UTC time>.log`. A prompt
+or window that the run did not announce comes from a serve of the person's own and
+is theirs to answer as always. `--steps` goes through to `run.sh`. The site's name
+in `config.json` and the package's serve service are not read there: they are
+`site-account.sh check` of the same directory. The clone's cold build of
+`ask-pledge` took 35 seconds on a 24-core Linux guest; not measured on a Mac. The
+rest of this section is what `run.sh --installed` itself does, from the root of the
+checkout of the release's commit (`sh crates/p-ledge/mac/hand-test/run.sh --installed`).
 
 - **It signs nothing, installs nothing and takes no value.** It builds
   `ask-pledge` alone. It stops before anything is made where the package is not
