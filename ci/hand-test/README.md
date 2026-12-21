@@ -347,8 +347,19 @@ one above it, the sub-account, the box's automatic snapshot plan, the report to 
       wording above, nothing to move aside. It makes four new keys (P-256), writes the bundle's
       person and broker into `config.json` beside the members that are there, and leaves the old
       files unread where they lie. A `vpn/key.pk8` that is there is refused (`already-exists`); 12-01 made none.
-    - It names the bundle's own person, site, broker and anchors: a setup again, the second
-      wording, as step 10 says.
+    - It names the bundle's own person, site, broker and anchors: `config.json` is no refusal, and
+      what tells a first setup from a setup again is `own-keys.json` in the state directory (the
+      keys pledge made, `crates/p-ledge/src/setup.rs` `check`). Where it lists the four keys (one
+      per purpose) and the key holder has them, it is a setup again: the window says `name the
+      four existing keys of <login> to the site <site> again: ...` and no key but the VPN key and
+      the backup key is made. Where it is not there, as in a state of `release-2026-12-01` (keys
+      as files, no `own-keys.json`), or lists none of the four, it is a first setup, however well
+      `config.json` fits the bundle: the window says `set up pledge for <login> at the site
+      <site>: make the keys ...`, four new keys and the bound key are made, `config.json` keeps its
+      other members, and a `vpn/key.pk8` that is there is refused as above. A part of the four
+      (not one of each purpose) is refused with `already-exists`, nothing made. Look before the
+      setup: `ls "$HOME/Library/Application Support/pledge/own-keys.json"` finds the file or says
+      `No such file or directory`.
     - It names another person, another site, another broker address or name, or other anchors
       (`config.json`'s `person` and `broker`, which check 4 above shows): the
       setup is REFUSED before anything is made, with `config.json is of another site` (or
