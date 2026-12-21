@@ -18,6 +18,9 @@
 # (~/procession-archives/mac-release.values, holder_profile=), else the one doc/mvp-install.md, section 2, keeps, else the
 # one in Downloads; it is asked for only where none of them has it. Where there are several of one, one question asks for
 # its number.
+# The key holder is a property this session lists and does not run: its first signed run (crates/p-ledge/mac/hand-test/run.sh) has
+# a run of its own. Where only files that hand-test/holder-steps.table names changed since the newest whole record, the list says
+# which steps are owed and the command (run.sh --steps LIST); a limited record counts on top of the whole one (measure_holder).
 # The full sweep (sh ci/sweep/sweep.sh) is a property of the session that needs nobody. It is owed where any file but a
 # `.md` changed since its newest clean record. It runs last: nobody is needed any more, the parts have ended (the package among them,
 # removed where no keys are left in it), and it builds into target/ over the programs they ran, so none of them is disturbed.
@@ -238,7 +241,6 @@ paths_of() {
 # needs_of PROPERTY: what has to have a clean record, one a line: the records' prefixes, the kind of look, its argument.
 needs_of() {
   case $1 in
-    holder) echo "first-approval holder -" ;;
     package) printf 'package part %s\n' install checks remove ;;
     setup) echo "setup every -" ;;
     backup) echo "setup backup -" ;;
@@ -290,6 +292,8 @@ clean() {
     # and are none of the key holder's.
     holder)
       grep -q '^== the first signed run' "$1" || return 1
+      # A limited run names its steps and never stands as a whole one.
+      ! grep -q '^steps: ' "$1" || return 1
       grep -qx 'differences: 0' "$1" && return 0
       case "$(commit_of "$1")" in b7d8467*) return 0 ;; esac
       return 1 ;;
@@ -309,8 +313,91 @@ newest_clean() {
   done
 }
 
+# -- the key holder: a whole run, or a limited one on top of it -------------------------------------------------------------------
+# hand-test/holder-steps.table says which steps of the first signed run show each file of the holder's paths. A limited run
+# (run.sh --steps) counts only on top of the newest clean whole record W, at B: its commit C descends from B, the holder's paths
+# do not change from C to HEAD, its steps include those of every file that changed from B to C, and no such file is missing
+# from the table. Changes add up against W, never against a limited record. A step of its setup, its named steps or its undo
+# that differs or stops makes it unclean.
+HOLDER_TABLE=$PLEDGE_HAND/holder-steps.table
+# holder_steps FILE: the steps the table names for the file, with commas; nothing where it names none.
+holder_steps() { awk -v f="$1" '$1 == f { print $2 }' "$HOLDER_TABLE" 2> /dev/null; }
+# holder_union FILES...: the steps of all those files, one a line, in order; fails where one of them is in no line.
+holder_union() {
+  all=''
+  for f in "$@"; do
+    steps=$(holder_steps "$f")
+    [ -n "$steps" ] || return 1
+    all="$all$steps,"
+  done
+  [ -n "$all" ] || return 1
+  printf '%s\n' "$all" | tr ',' '\n' | grep . | sort -un
+}
+# limited_clean RECORD: a limited record whose every step is as expected, to the end of the run.
+limited_clean() {
+  list=$(sed -n 's/^steps: //p' "$1")
+  [ -n "$list" ] && [ "$(grep -c '^steps: ' "$1")" = 1 ] || return 1
+  grep -q '^== the first signed run' "$1" && return 1
+  grep -qx 'differences: 0' "$1" || return 1
+  ! grep -Eq '^STOPPED: |^NOT DONE' "$1" || return 1
+  ! grep -Eq '^( *\| )?[A-Za-z0-9]+: (differs|STOP)' "$1" || return 1
+  for n in $(printf '%s' "$list" | tr ',' ' '); do
+    grep -Eq "^( *\| )?H$n: as expected\$" "$1" || return 1
+  done
+}
+# holder_minutes N: what a limited run of N named steps asks of a person, an estimate: about six minutes for the signatures'
+# prompts and the retiring of the keys, one for each named step.
+holder_minutes() { echo $((6 + $1)); }
+
+# measure_holder: as measure, for the holder. HOLDER_NEED is the steps a limited run has to name, with commas, where one can
+# show what changed since the whole record, and nothing where only a whole run can.
+measure_holder() {
+  STATE=covered WHY='' HOLDER_NEED=''
+  whole=$(newest_clean first-approval holder -)
+  if [ -z "$whole" ]; then STATE=owed WHY="no clean whole record"; return; fi
+  b=$(commit_of "$whole")
+  if ! git -C "$ROOT" rev-parse --verify -q "$b^{commit}" > /dev/null 2>&1; then
+    STATE=owed WHY="${whole##*/} names a commit this checkout does not have"
+    return
+  fi
+  b=$(git -C "$ROOT" rev-parse --short=7 "$b^{commit}")
+  paths=$(paths_of holder)
+  if (set -f; git -C "$ROOT" diff --quiet "$b" HEAD -- $paths) 2> /dev/null; then
+    WHY="${whole##*/} ($b)"
+    return
+  fi
+  STATE=owed WHY="its code changed since the whole record ${whole##*/} ($b)"
+  # What changed since it, and whether the table can say which steps show it.
+  (set -f; git -C "$ROOT" diff --name-only "$b" HEAD -- $paths) > "$WORK/holder-files" 2> /dev/null
+  need=$(holder_union $(cat "$WORK/holder-files")) || need=''
+  if [ -z "$need" ]; then
+    WHY="$WHY; a changed file is in no line of the table, so only the whole run shows it"
+    return
+  fi
+  HOLDER_NEED=$(printf '%s' "$need" | tr '\n' ',' | sed 's/,$//')
+  WHY="$WHY; its changed files are shown by steps $HOLDER_NEED"
+  for f in $(ls "$RECORDS"/holder-steps-[0-9]*.log 2> /dev/null | sort -r); do
+    limited_clean "$f" || continue
+    c=$(commit_of "$f")
+    git -C "$ROOT" rev-parse --verify -q "$c^{commit}" > /dev/null 2>&1 || continue
+    git -C "$ROOT" merge-base --is-ancestor "$b" "$c" 2> /dev/null || continue
+    (set -f; git -C "$ROOT" diff --quiet "$c" HEAD -- $paths) 2> /dev/null || continue
+    # Its steps include the steps of every file that changed from the whole record to its own commit.
+    (set -f; git -C "$ROOT" diff --name-only "$b" "$c" -- $paths) > "$WORK/holder-files-c" 2> /dev/null
+    need_c=$(holder_union $(cat "$WORK/holder-files-c")) || continue
+    have=$(sed -n 's/^steps: //p' "$f" | tr ',' '\n')
+    missing=''
+    for n in $need_c; do printf '%s\n' "$have" | grep -qx "$n" || missing=1; done
+    [ -z "$missing" ] || continue
+    STATE=covered WHY="${whole##*/} ($b) and ${f##*/} (steps $(sed -n 's/^steps: //p' "$f"))"
+    HOLDER_NEED=''
+    return
+  done
+}
+
 # measure PROPERTY: STATE is covered or owed, WHY the records that cover it or what is missing.
 measure() {
+  if [ "$1" = holder ]; then measure_holder; return; fi
   STATE=covered WHY=''
   needs_of "$1" > "$WORK/needs"
   while IFS=' ' read -r prefixes kind arg <&4; do
@@ -421,7 +508,11 @@ print_list() {
     echo "The full sweep needs 0 minutes of a person and runs last. Its unattended time is $(sweep_time)."
   fi
   if owed holder; then
-    echo "NOT run by this session: the key holder, owed above, has a run of its own, from crates/p-ledge/mac: sh hand-test/run.sh"
+    if [ -n "$HOLDER_NEED" ]; then
+      echo "NOT run by this session: the key holder, owed above for steps $HOLDER_NEED of its run alone, has a run of its own, about $(holder_minutes "$(printf '%s\n' "$HOLDER_NEED" | tr ',' '\n' | wc -l | tr -d ' ')") minutes of a person (estimate: six for its signatures and keys, one for each step), from crates/p-ledge/mac: sh hand-test/run.sh --steps $HOLDER_NEED"
+    else
+      echo "NOT run by this session: the key holder, owed above, has a run of its own, about 70 minutes of a person (its two whole runs took 67 and 75), from crates/p-ledge/mac: sh hand-test/run.sh"
+    fi
   fi
   echo "Not part of this session: the VPN profiles but for pledge's app's part of them (the site's first dial)."
   [ "$RC_NO" != 2 ] || echo "Not part of this session, its own script after it: the switch of an adopted repository (adopted_repository_opens_only_for_preserve, crates/p-reserve/mac/hand-test/switch-run.sh), about 15 minutes of a person (estimate), once per repository, and the package installed for keeps first."

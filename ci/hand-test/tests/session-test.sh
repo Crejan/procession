@@ -42,6 +42,8 @@ echo one > "$REPO/mac/apps/Sources/AppFrame/Frame.swift"
 cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$ROOT/crates/p-ledge/mac/hand-test/bundle-facts.pl" "$PH/"
 echo one > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
 echo one > "$REPO/crates/p-ledge/mac/src/Holder.swift"
+for name in Call Desk Words; do echo one > "$REPO/crates/p-ledge/mac/src/$name.swift"; done
+cp "$ROOT/crates/p-ledge/mac/hand-test/holder-steps.table" "$PH/"
 echo one > "$REPO/crates/p-ledge/mac/Makefile"
 echo one > "$REPO/crates/p-ledge/src/backup.rs"
 echo one > "$REPO/crates/p-ledge/src/agents.rs"
@@ -540,6 +542,76 @@ for pair in "$PL/package-run.sh --phase --tag --package --team --holder-profile 
   done
 done
 ok "the options the driver passes were looked for in the real scripts"
+
+# -- a limited record never stands for code it did not show ------------------------------------------------------------------------
+# The holder's property: a whole record, and on top of it a limited run (run.sh --steps) whose steps include those the table names
+# for each file that changed since. Stand-in records; the real run.sh is shown to write the lines read (above).
+NAME=a_limited_record_never_stands_for_code_it_did_not_show
+rec_whole() { printf 'commit of the run (HEAD): %s\n== the first signed run, step 1\n== result\ndifferences: 0\n' "$1" > "$RECORDS/first-approval-$2.log"; }
+# rec_limited COMMIT STAMP STEPS [BAD]: BAD is a line the record has besides, and says the run was not clean.
+rec_limited() {
+  { printf 'commit of the run (HEAD): %s\nsteps: %s\n== the limited first signed run, step 1\n== result\n' "$1" "$3"
+    for n in $(echo "$3" | tr ',' ' '); do echo "  | H$n: as expected"; done
+    [ -z "${4:-}" ] || printf '%s\n' "$4"
+    if [ -n "${4:-}" ]; then echo "differences: 1"; else echo "differences: 0"; fi; } > "$RECORDS/holder-steps-$2.log"
+}
+hold() { session "$T/yes" --list; sed -n 's/^ *\(covered\|owed\) *the key holder itself: .*/&/p' "$T/out"; }
+holder_is() { hold | grep -q "^ *$1  *the key holder itself"; }
+fresh
+echo "# the commit the whole run saw" >> "$REPO/ci/neutral" && commit h0
+B=$(g rev-parse HEAD)
+echo two > "$REPO/crates/p-ledge/mac/src/Call.swift" && commit h1
+C1=$(g rev-parse HEAD)
+rec_whole "$B" 20260102T000100Z
+check "$NAME: with a whole record and a change the table names, it says which steps are owed, the command and the minutes" \
+  'holder_is owed && grep -q "owed above for steps 20,21,22 of its run alone, has a run of its own, about 9 minutes of a person.*sh hand-test/run.sh --steps 20,21,22\$" "$T/out" || { cat "$T/out"; false; }'
+rec_limited "$C1" 20260102T000200Z 20,21,22
+check "$NAME: a limited record of those steps at the changed commit counts, on top of the whole one" \
+  'holder_is covered && ! grep -q "NOT run by this session: the key holder" "$T/out" || { cat "$T/out"; false; }'
+rm -f "$RECORDS"/first-approval-*.log
+check "$NAME: with no whole record it counts for nothing" 'holder_is owed && grep -q "no clean whole record" "$T/out" || { cat "$T/out"; false; }'
+rec_whole "$B" 20260102T000100Z
+
+# The record does not stand for what was not shown: a clean one, each time spoiled in one way.
+rec_limited "$C1" 20260102T000200Z 20,21
+check "$NAME: a step of the union that the record does not name" 'holder_is owed || { cat "$T/out"; false; }'
+rec_limited "$C1" 20260102T000200Z 20,21,22 "  | H21: differs: expected closed by stop"
+check "$NAME: a difference in a named step makes it unclean" 'holder_is owed || { cat "$T/out"; false; }'
+rec_limited "$C1" 20260102T000200Z 20,21,22 "  | H5: STOP: the keychain was not asked"
+check "$NAME: a stop in the setup makes it unclean" 'holder_is owed || { cat "$T/out"; false; }'
+rec_limited "$C1" 20260102T000200Z 20,21,22 "STOPPED: interrupted in step H22"
+check "$NAME: a run that stopped before its named steps were run is unclean" 'holder_is owed || { cat "$T/out"; false; }'
+{ printf 'commit of the run (HEAD): %s\n' "$C1"; echo "== the first signed run, step 20"; echo "steps: 20,21,22"; echo "== result"; echo "differences: 0"; } > "$RECORDS/holder-steps-20260102T000200Z.log"
+check "$NAME: a record with the heading of a whole run is no limited one" 'holder_is owed || { cat "$T/out"; false; }'
+rm -f "$RECORDS"/holder-steps-*.log
+
+# A change after the limited run, and a limited run on top of another one.
+rec_limited "$C1" 20260102T000200Z 20,21,22
+echo two > "$REPO/crates/p-ledge/mac/src/Words.swift" && commit h2
+C2=$(g rev-parse HEAD)
+check "$NAME: a change of the holder's paths after the record's commit is not shown by it" \
+  'holder_is owed && grep -q "steps 16,20,21,22,25 of its run alone" "$T/out" || { cat "$T/out"; false; }'
+rec_limited "$C2" 20260102T000300Z 16,25
+check "$NAME: a limited run built on another limited run covers only what changed since that one" 'holder_is owed || { cat "$T/out"; false; }'
+rec_limited "$C2" 20260102T000300Z 16,20,21,22,25
+check "$NAME: a limited run at the new commit with the whole union counts" 'holder_is covered || { cat "$T/out"; false; }'
+
+# A changed file the table does not name asks for the whole run, whatever the record names.
+echo two > "$REPO/crates/p-ledge/mac/src/Holder.swift" && commit h3
+C3=$(g rev-parse HEAD)
+rec_limited "$C3" 20260102T000400Z 16,20,21,22,25
+check "$NAME: a changed file in no line of the table is shown by the whole run alone" \
+  'holder_is owed && grep -q "no line of the table" "$T/out" && grep -q "has a run of its own, about 70 minutes of a person.*sh hand-test/run.sh\$" "$T/out" || { cat "$T/out"; false; }'
+
+# A record whose commit does not lead on from the whole one.
+rm -f "$RECORDS"/holder-steps-*.log
+echo three > "$REPO/crates/p-ledge/mac/src/Holder.swift" && commit h4
+g checkout -q "$B" && echo side > "$REPO/crates/p-ledge/mac/src/Desk.swift" && commit side
+SIDE=$(g rev-parse HEAD)
+g checkout -q - 
+rec_limited "$SIDE" 20260102T000500Z 16,20,21,22,25
+check "$NAME: a record whose commit does not descend from the whole record's is not counted" 'holder_is owed || { cat "$T/out"; false; }'
+
 # writes SCRIPT WORDS: the script has the words the driver reads in its records.
 writes() { grep -qF -- "$2" "$ROOT/$1" || bad "$1 does not write: $2"; }
 for script in "$PL/package-run.sh" "$PL/setup-run.sh"; do
@@ -559,6 +631,10 @@ writes "$PL/vpn-run.sh" "every step as expected, or to see"
 writes "$PL/vpn-run.sh" 'STATE=$RECORDS/vpn.state'
 writes "$PL/run.sh" "commit of the run (HEAD): "
 writes "$PL/run.sh" "differences: "
+writes "$PL/run.sh" 'say "steps: $STEPS"'
+writes "$PL/run.sh" 'RECORD=$RECORDS/holder-steps-'
+writes "$PL/run.sh" 'say "STOPPED: $1"'
+writes "$PL/run.sh" "NOT DONE (H: the first signed run, P: the first approval)"
 writes "$PL/window-run.sh" 'rev-parse HEAD'
 writes "$PL/window-run.sh" 'echo "$STEP: as expected"'
 for script in "$PL/identity-run.sh" "$PL/control-run.sh"; do

@@ -37,7 +37,7 @@ moved() {
 moved "$HERE/../run.sh" "$TREE/mac/hand-test/run.sh"
 moved "$HERE/../../../doc/first-approval-on-a-mac.md" "$TREE/doc/first-approval-on-a-mac.md"
 moved "$HERE/../../../doc/holder-for-a-mac.md" "$TREE/doc/holder-for-a-mac.md"
-cp "$HERE/../found.sh" "$TREE/mac/hand-test/found.sh"
+cp "$HERE/../found.sh" "$HERE/../holder-steps.table" "$TREE/mac/hand-test/"
 . "$HERE/../found.sh"
 export STANDIN_HELPERS=$HERE/../found.sh
 printf 'target/\nbuild/\n' > "$T/repo/.gitignore"
@@ -65,6 +65,7 @@ S
 stub codesign <<S
 #!/bin/sh
 echo "\$*" >> "$F/codesign.log"
+echo "\${*##* }: replacing existing signature"
 S
 for name in xcrun swiftc curl; do
   stub "$name" <<'S'
@@ -108,10 +109,53 @@ case "\$plain" in
   *) exec /usr/bin/pgrep "\$@" ;;
 esac
 S
-# make: only `make -C DIR clean`, which takes DIR's build away.
-stub make <<'S'
+# The key holder's tool of the first signed run, as the page's `make drive` makes it: it keeps its keys in a file beside it,
+# lists them as the real one does and signs nothing. STUB_SLOW=1: the call with a timeout says that it was closed too early.
+cat > "$T/drive" <<'S'
 #!/bin/sh
-[ "$1 $3" != "-C clean" ] || rm -rf "${2:?}/build"
+keys=$(cd "$(dirname "$0")" && pwd -P)/keys
+touch "$keys"
+case "$1" in
+  list)
+    echo "version 1, asks: true"
+    n=0
+    while read -r purpose account; do
+      if [ "$purpose" = automatic ]; then protection="protection none"; else protection="protection presence"; fi
+      echo "$n: $purpose, $protection"
+      echo "    ecdsa-sha2-nistp256 AAAA$n"
+      echo "    keychain account $account"
+      n=$((n + 1))
+    done < "$keys" ;;
+  create)
+    account=$(printf '%064d' "$(($(wc -l < "$keys") + 1))")
+    echo "$2 $account" >> "$keys"
+    echo "made"
+    echo "ecdsa-sha2-nistp256 AAAA"
+    echo "keychain account $account" ;;
+  sign)
+    case "$*" in
+      *"--timeout 5000"*) if [ -n "${STUB_SLOW:-}" ]; then echo "after 1.2 s: closed at the deadline"; else echo "after 5.2 s: closed at the deadline"; fi ;;
+      *"--stop-after 3000"*) echo "stop"; echo "after 3.2 s: closed by stop" ;;
+      *"--stop-after 0"*) echo "after 0.0 s: closed by stop" ;;
+      *) echo "done, a signature of 100 bytes" ;;
+    esac ;;
+  retire)
+    sed "$(($2 + 1))d" "$keys" > "$keys.new"; mv "$keys.new" "$keys"
+    echo "done" ;;
+esac
+S
+# make: `make clean` and `make -C DIR clean` take the build away; `make drive`, `make program` and `make agent` make what the page says.
+stub make <<S
+#!/bin/sh
+case "\$1" in
+  -C) [ "\$3" != clean ] || rm -rf "\${2:?}/build" ;;
+  clean) rm -rf build ;;
+  drive) mkdir -p build && cp "$T/drive" build/pledge-key-holder-drive && chmod +x build/pledge-key-holder-drive && echo "swiftc drive" ;;
+  program)
+    mkdir -p build/pledge-key-holder.app/Contents/MacOS && : > build/pledge-key-holder.entitlements
+    echo "wrote build/pledge-key-holder.app and build/pledge-key-holder.entitlements" ;;
+  agent) mkdir -p build && : > "build/\${2#HOLDER_ID=}.asking.plist" ;;
+esac
 exit 0
 S
 # The real pkill is reached only by a pattern that names this test's own directory (a stand-in serving there; the script
@@ -307,16 +351,54 @@ check "a whole run finds the commit, the identity, CALLER_ID and the profile of 
   'test "$rc" -eq 1 && grep -q "^CALLER_ID: de.example.hand\$" "$T/out" && grep -q "^team: TESTTEAM00" "$T/out" && grep -q "provisioning profile: .*hand checks.provisionprofile" "$T/out" && grep -q "pledge does not build" "$T/out" && ! grep -q "^Type " "$T/out"'
 
 
-# -- the undo of a whole run, and what a run refuses: it ends and removes only what it made ---------------------------------
-# A key holder that runs: a link to sleep under that path, so that its command line starts with the path, as a holder
-# that launchd started has it. A link, not a copy: a Mac ends a copy of one of its programs at its start. The sleep ends
-# by itself after 600 s; the trap at the top ends every such process under this test's directory at every exit.
+# -- the first signed run, limited to the steps a change owes ---------------------------------------------------------------
+# The tool of the stand-ins keeps its keys in a file and signs nothing: this shows what the script runs, in what order, what its
+# record says of itself and what it leaves; whether the holder does what the page says, only a Mac shows.
+# limited ARGS: a person who answers y at each step, none to the question where the keychain asked, no to the one about a dialog.
+limited() {
+  # One answer for each named step and for step 40, which each ask the person to go on.
+  n=$(( $(printf '%s' "${2:-}" | tr ',' '\n' | wc -l) + 2 ))
+  { while [ "$n" -gt 0 ]; do echo y; n=$((n - 1)); done; echo none; echo no; } > "$T/answers"
+  HOME=$T/home TMPDIR=$T/tmp SSH_CONNECTION='' PATH="$T/stubs:$PATH" sh "$RUN" "$@" > "$T/out" 2>&1 < /dev/null
+}
+LIMITED_RECORDS() { ls "$RECORDS"/holder-steps-*.log 2> /dev/null; }
+steps_run() { sed -n 's/^== the limited first signed run, step //p' "$(LIMITED_RECORDS | tail -n 1)" | tr '\n' ' '; }
+NAME=a_limited_run_runs_only_its_setup_its_steps_and_its_undo
 holder_at() {
   mkdir -p "$(dirname "$1")" && { [ -e "$1" ] || ln -s "$(command -v sleep)" "$1"; } && ("$1" 600 > /dev/null 2>&1 &)
 }
 holder_alive() { /usr/bin/pgrep -f "^$1" > /dev/null 2>&1; }
 OWN_HOLDER=$TREE/mac/build/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
 RELEASE_HOLDER=$SYS/usr/local/libexec/pledge/pledge-key-holder.app/Contents/MacOS/pledge-key-holder
+rm -f "$RECORDS"/holder-steps-*.log
+fresh; holder_at "$RELEASE_HOLDER"; limited --steps 20,21,22; rc=$?
+check "$NAME: the setup the steps need, the named steps and the undo, in that order, and nothing of the first approval" \
+  'test "$rc" -eq 0 && test "$(steps_run)" = "1 1a 5 B 10 11 12 20 21 22 40 41 44 45 46 " && ! grep -q "first approval" "$(LIMITED_RECORDS)" \
+    && ! test -e "$F/cargo.log" && ! test -e "$F/sudo.log" && grep -q "^differences: 0\$" "$T/out"'
+check "$NAME: the record names its steps and carries no heading of a whole run" \
+  'test "$(grep -c "^steps: 20,21,22\$" "$(LIMITED_RECORDS)")" = 1 && ! grep -q "^== the first signed run" "$(LIMITED_RECORDS)" \
+    && test "$(sed -n "\$p" "$(LIMITED_RECORDS)" | head -n 1)" = "$(LIMITED_RECORDS)"'
+check "$NAME: it signs the holder and the tool once each, and goes beside the package's holder, which it leaves running" \
+  'test "$(wc -l < "$F/codesign.log" | tr -d " ")" = 2 && holder_alive "$RELEASE_HOLDER" && ! test -e "$F/pkill-refused" \
+    && grep -q "a holder of another program runs" "$T/out" && ! grep -q "^bootout .*de.c-it-work" "$F/launchctl.log"'
+check "$NAME: nothing of it is left" '! test -e "$RECORDS/first-approval.state" && ! test -d "$TREE/mac/build" && no_directory && no_serve'
+holder_stop() { /usr/bin/pkill -f "^$1" > /dev/null 2>&1; }
+holder_stop "$RELEASE_HOLDER"
+
+fresh; limited --steps 23; rc=$?
+check "$NAME: a step the table does not name is refused before anything is made" \
+  'test "$rc" -eq 2 && grep -q "steps takes steps of 16,20,21,22,25, in that order: 23" "$T/out" && ! test -e "$F/codesign.log"'
+fresh; limited --steps 22,20; rc=$?
+check "$NAME: steps out of order are refused" 'test "$rc" -eq 2 && ! test -e "$F/codesign.log"'
+fresh; with STUB_SLOW=1 limited --steps 20; rc=$?
+check "$NAME: a step that differs ends the run with the undo done, and the record says so" \
+  'test "$rc" -eq 1 && grep -q "^ *| H20: differs" "$(LIMITED_RECORDS | tail -n 1)" && grep -q "^steps: 20\$" "$(LIMITED_RECORDS | tail -n 1)" \
+    && ! test -d "$TREE/mac/build" && no_directory'
+
+# -- the undo of a whole run, and what a run refuses: it ends and removes only what it made ---------------------------------
+# A key holder that runs: a link to sleep under that path, so that its command line starts with the path, as a holder
+# that launchd started has it. A link, not a copy: a Mac ends a copy of one of its programs at its start. The sleep ends
+# by itself after 600 s; the trap at the top ends every such process under this test's directory at every exit.
 WHOLE_STATE=$RECORDS/first-approval.state
 # What a whole run that stopped has written down. A later undo reads it.
 whole_state() {
@@ -358,16 +440,8 @@ whole_state de.example.hand "$T/another/checkout/crates/p-ledge/mac"
 go --undo; rc=$?
 check "$NAME: an undo from another checkout than the run's is refused and ends nothing" \
   'test "$rc" -eq 1 && grep -q "this run was made in $T/another/checkout" "$T/out" && holder_alive "$OWN_HOLDER" && test -e "$F/agent.de.example.hand.holder.asking" && test -e "$WHOLE_STATE"'
-holder_stop() { /usr/bin/pkill -f "^$1" > /dev/null 2>&1; }
 holder_stop "$OWN_HOLDER"
 rm -f "$WHOLE_STATE"
-
-# A holder runs when a run is begun: it may be the package's, and the message says so.
-fresh; holder_at "$RELEASE_HOLDER"
-with STUB_NO_BUILD=1 go; rc=$?
-check "a run is refused while any holder runs, and the message says that it may be the package's and how to see that" \
-  'test "$rc" -eq 1 && grep -q "may be the installed package" "$T/out" && grep -q "launchctl print gui/.*de.c-it-work.procession.pledge.holder.asking" "$T/out" && holder_alive "$RELEASE_HOLDER"'
-holder_stop "$RELEASE_HOLDER"
 
 # CALLER_ID of the release: refused at the argument, in the environment and at the prompt, before anything is made.
 fresh

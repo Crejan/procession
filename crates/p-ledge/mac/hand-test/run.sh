@@ -6,12 +6,19 @@
 # crates/p-ledge/mac:
 #   sh hand-test/run.sh
 #   sh hand-test/run.sh --installed       steps 24, 28, 29 and 30a of the first approval alone, against the installed package
+#   sh hand-test/run.sh --steps 20,21,22  the first signed run limited to the steps a change owes (below)
 #   sh hand-test/run.sh --undo
 #   sh hand-test/run.sh --check-pages     (on any machine; runs nothing of the test)
 # None takes a value: the commit is the checkout's own, and what else the whole run needs it finds or asks. With the
 # package of the release installed, --installed needs no identity, signs nothing, builds only ask-pledge, installs
 # nothing, and uses pledge, its key holder and its dialog as the package put them. The keys it makes there lie in the
 # person's own group of the keychain: it retires those and no other.
+# --steps LIST without --installed is the first signed run limited to the named steps: the setup they need (steps 1, 1a, 5, B
+# and 10 to 12: build, sign, load, keys), the named steps, and the undo (steps 40, 41, 44 to 46), and nothing of the first
+# approval. Only steps that holder-steps.table names can be named: the table says which files of the key holder each shows. Its
+# record is named holder-steps-*.log and has the line `steps: LIST`, and no heading of a whole run: ci/hand-test/session.sh
+# counts it for the key holder only on top of a whole record, for the files that changed since.
+# Like the whole run it goes beside the installed package: it looks for the holder of its own build only, and ends only that.
 # Exit code: 0 every step as expected or to see, or the undo or the check is done; 1 a step differed, the run stopped,
 # something is left, or the pages and this script differ; 2 it could not start.
 set -u
@@ -28,6 +35,13 @@ PAGE_P=$MAC/../doc/first-approval-on-a-mac.md
 
 PLAN_H="0 0a 1 1a 2 3 4 5 6 7 8 A B C D E F G H I J K 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 44 45 46"
 PLAN_P="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 30a 31 32 33 34 35 36 37"
+# The limited run: what its steps need before them (the build, the holder's signature, its agent, the tool as pledge, the two
+# keys of step 12) and the undo after them. Nothing else of the first signed run is needed by a step the table names.
+LIMITED_SETUP="1 1a 5 B 10 11 12"
+LIMITED_UNDO="40 41 44 45 46"
+HOLDER_TABLE=$HERE/holder-steps.table
+# What runs: the whole plan, or what a limited run takes.
+RUN_H=$PLAN_H RUN_P=$PLAN_P LIMITED=0
 # The steps of the first approval that --installed runs, and the headings of its two blocks.
 PLAN_INSTALLED="24 28 29 30a"
 HEADING_VALUES='### The values against the installed package'
@@ -323,6 +337,15 @@ P37.run rm -r $R; rm $P $A; make -C $M clean
 WORDS
 }
 
+# table_lines: the lines of the table of the limited run: a file and its steps.
+table_lines() { grep -E '^[^# ]' "$HOLDER_TABLE" 2> /dev/null; }
+# The steps a limited run takes, in the order of the plan: those the table names.
+limited_steps() {
+  for id in $PLAN_H; do
+    table_lines | awk '{ print $2 }' | tr ',' '\n' | grep -qx "$id" && echo "$id"
+  done
+}
+
 # w NAME: the words of NAME. A name this script uses and does not list is its fault.
 w() {
   words | awk -v id="$1" '$1 == id { sub(/^[^ ]+ /, ""); print; found = 1 } END { exit !found }' && return
@@ -361,6 +384,26 @@ check_pages() {
       grep -q "^s_$page$step()" "$HERE/run.sh" || echo "the script has no step s_$page$step" >> "$tmp/bad"
     done
   done
+  # The limited run's setup and undo are steps of the first signed run, and the table names steps that are neither of them,
+  # each file under the key holder's paths, its steps in the order of the page.
+  for step in $LIMITED_SETUP $LIMITED_UNDO; do
+    case " $PLAN_H " in *" $step "*) ;; *) echo "the limited run has the step $step, which the first signed run has not" >> "$tmp/bad" ;; esac
+  done
+  [ -n "$(table_lines)" ] || echo "holder-steps.table names no file" >> "$tmp/bad"
+  table_lines | while read -r file steps; do
+    case "$file" in
+      crates/p-ledge/mac/src/*|crates/p-ledge/mac/service/*) ;;
+      *) echo "holder-steps.table: $file is no file of the key holder" >> "$tmp/bad" ;;
+    esac
+    in_order=''
+    for step in $PLAN_H; do
+      case ",$steps," in *",$step,"*) in_order="${in_order:+$in_order,}$step" ;; esac
+    done
+    [ "$in_order" = "$steps" ] || echo "holder-steps.table: the steps of $file are $steps, and those of the page in its order $in_order" >> "$tmp/bad"
+    for step in $(printf '%s' "$steps" | tr ',' ' '); do
+      case " $LIMITED_SETUP $LIMITED_UNDO " in *" $step "*) echo "holder-steps.table: step $step of $file is in the limited run's setup or undo" >> "$tmp/bad" ;; esac
+    done
+  done
   words | awk '{ name = $1; sub(/^[^ ]+ /, ""); print name "\t" $0 }' > "$tmp/words"
   cut -f 1 "$tmp/words" | sort | uniq -d | sed 's/^/listed twice: /' >> "$tmp/bad"
   tab=$(printf '\t')
@@ -395,13 +438,18 @@ check_pages() {
 
 # -- arguments -------------------------------------------------------------------------------------------------------------
 usage() {
-  cat <<'USAGE'
+  LIMITED_STEPS_SAID=$(limited_steps | tr '\n' ',' | sed 's/,$//')
+  cat <<USAGE
 usage, from crates/p-ledge/mac:
   sh hand-test/run.sh
       the first signed run, then the first approval on a Mac
   sh hand-test/run.sh --installed [--steps LIST]
       steps 24, 28, 29 and 30a of the first approval alone, against the installed package's pledge, key holder and
       dialog; with --steps those of them named, with commas between
+  sh hand-test/run.sh --steps LIST
+      the first signed run limited to the steps of the table hand-test/holder-steps.table that are named, with commas
+      between: the setup they need, those steps, the undo, and nothing of the first approval. Its record has the line
+      steps: LIST. The steps that can be named: ${LIMITED_STEPS_SAID}
   sh hand-test/run.sh --undo
       removes what an earlier run left, and says what is still there
   sh hand-test/run.sh --check-pages
@@ -447,14 +495,20 @@ is_the_release() { [ "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" = "$RELEASE_CALLER_I
 [ -z "$CALLER_ID" ] || ! is_the_release "$CALLER_ID" \
   || refuse "CALLER_ID $CALLER_ID is the release's: its key holder and its services are the person's own, not a hand check's. Take the identifier of the App ID for hand checks"
 if [ -n "$STEPS" ]; then
-  [ "$MODE" = installed ] || refuse "--steps goes with --installed"
+  [ "$MODE" != undo ] || refuse "--steps goes with the run or with --installed"
+  if [ "$MODE" = installed ]; then offered=$PLAN_INSTALLED; else offered=$(limited_steps | tr '\n' ' '); fi
   chosen=''
-  for id in $PLAN_INSTALLED; do
+  for id in $offered; do
     case ",$STEPS," in *",$id,"*) chosen="${chosen:+$chosen }$id" ;; esac
   done
   [ "$(printf '%s' "$chosen" | tr ' ' ',')" = "$STEPS" ] \
-    || refuse "--steps takes steps of $(printf '%s' "$PLAN_INSTALLED" | tr ' ' ','), in that order: $STEPS"
-  PLAN_INSTALLED=$chosen
+    || refuse "--steps takes steps of $(printf '%s' "$offered" | sed 's/ *$//' | tr ' ' ','), in that order: $STEPS"
+  if [ "$MODE" = installed ]; then
+    PLAN_INSTALLED=$chosen
+  else
+    # The first signed run, limited: the setup, the named steps, the undo, and nothing of the first approval.
+    RUN_H="$LIMITED_SETUP $chosen $LIMITED_UNDO" RUN_P='' LIMITED=1
+  fi
 fi
 if [ -n "$COMMIT" ]; then
   case "$COMMIT" in *[!0-9a-f]*) refuse "--commit takes a commit's hash: $COMMIT" ;; esac
@@ -483,6 +537,7 @@ mkdir -p "$RECORDS" || refuse "cannot make $RECORDS"
 KIND=full
 if [ "$MODE" = installed ] || { [ "$MODE" = undo ] && [ -e "$STATE_I" ]; }; then KIND=installed; fi
 if [ "$KIND" = installed ]; then RECORD=$RECORDS/installed-approval-$(date -u +%Y%m%dT%H%M%SZ).log
+elif [ "$LIMITED" = 1 ]; then RECORD=$RECORDS/holder-steps-$(date -u +%Y%m%dT%H%M%SZ).log
 else RECORD=$RECORDS/first-approval-$(date -u +%Y%m%dT%H%M%SZ).log
 fi
 [ ! -e "$RECORD" ] || refuse "$RECORD is there already: start again"
@@ -1769,7 +1824,7 @@ abandon() {
   STARTED=0
   rest=''
   if [ "$KIND" = installed ]; then plan=$(for s in $PLAN_INSTALLED; do echo "P$s"; done)
-  else plan="$(for s in $PLAN_H; do echo "H$s"; done) $(for s in $PLAN_P; do echo "P$s"; done)"
+  else plan="$(for s in $RUN_H; do echo "H$s"; done) $(for s in $RUN_P; do echo "P$s"; done)"
   fi
   for step in $plan; do
     case "$RAN" in *" $step "*) ;; *) rest="$rest $step" ;; esac
@@ -1867,10 +1922,14 @@ nothing_left() {
   for role in asking automatic; do
     ! loaded "$role" || stop "the agent $HOLDER_ID.$role is loaded: launchctl bootout gui/$(id -u)/$HOLDER_ID.$role"
   done
-  # Any holder spoils the steps that expect none. It may be the installed package's: its program lies under
-  # /usr/local/libexec/pledge, and launchctl print gui/$(id -u)/de.c-it-work.procession.pledge.holder.asking shows that
-  # service. This run ends the holder of its own build only, never that one.
-  ! holder_runs || stop "a process named pledge-key-holder runs: pgrep -fl pledge-key-holder. It may be the installed package's (its program is /usr/local/libexec/pledge/pledge-key-holder.app/Contents/MacOS/pledge-key-holder; launchctl print gui/$(id -u)/de.c-it-work.procession.pledge.holder.asking shows its service): in that case use the package's own uninstall or stop it yourself, this script ends only a holder of its own build"
+  # A holder of this run's own program spoils the steps that expect none: they look for it by its path. A holder of another
+  # program does not: the installed package's, which pledge serve keeps running, lies under /usr/local/libexec/pledge, and
+  # the run goes beside it without taking it away. It ends the holder of its own build only, never that one.
+  ! own_holder_runs || stop "a process of this run's holder runs ($HOLDER_PROGRAM): pgrep -fl pledge-key-holder shows it; sh hand-test/run.sh --undo ends it"
+  if holder_runs; then
+    say "a holder of another program runs: the installed package's, where pledge serve is running. The run leaves it as it is."
+    say "Leave the person's own requests alone while the run lasts: a touch at a prompt of the package's approves that request."
+  fi
   [ ! -e "$LIB" ] || stop "$LIB is there: sudo rm -r $LIB"
   for service in key handle ended secret; do
     if security find-generic-password -s "pledge-key-holder.$service" > "$WORK/find" 2>&1; then
@@ -1905,8 +1964,11 @@ trap interrupted HUP INT TERM
 trap at_exit EXIT
 
 if [ "$KIND" = installed ]; then say "pledge on a Mac: steps of the first approval against the installed package ($MODE)"
+elif [ "$LIMITED" = 1 ]; then say "pledge on a Mac: the first signed run of the key holder, limited to steps $STEPS ($MODE)"
 else say "pledge on a Mac: the first signed run of the key holder and the first approval ($MODE)"
 fi
+# A limited record names itself, and carries no heading of a whole run.
+[ "$LIMITED" = 0 ] || say "steps: $STEPS"
 say "date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 tools git
 HEAD_NOW=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null) || stop "$ROOT is no git checkout"
@@ -1975,42 +2037,50 @@ say "provisioning profile: $PROFILE (sha256 $(shasum -a 256 < "$PROFILE" | cut -
 cp "$PROFILE" "$WORK/profile.provisionprofile" || stop "the profile cannot be copied"
 PROFILE=$WORK/profile.provisionprofile
 
-say ""
-say "building pledge before any step that asks for you: what does not build ends the run here"
 cd "$ROOT" || stop "cannot enter $ROOT"
-run "$(w P1.run)"
-[ "$RC" = 0 ] || stop "pledge does not build"
+# A limited run has no step that asks pledge: it builds the tool and the holder, which the page's values block makes.
+if [ "$LIMITED" = 0 ]; then
+  say ""
+  say "building pledge before any step that asks for you: what does not build ends the run here"
+  run "$(w P1.run)"
+  [ "$RC" = 0 ] || stop "pledge does not build"
+fi
 
 STARTED=1
 PART="the first signed run"
+[ "$LIMITED" = 0 ] || PART="the limited first signed run"
 save
 say ""
 say "== $PART: the values, the tool and the agents' property lists"
 # From the root of the checkout, as the block's first line has it.
 cd "$ROOT" || stop "cannot enter $ROOT"
 page_block H "### The values, the tool and the agent's property list"
+# Step 26 makes the directory of the whole run; a limited run, which has no such step, makes it here, for the undo's step 46.
+[ "$LIMITED" = 0 ] || { T=$(run_dir) || stop "cannot make the run's directory"; say "T=$T"; }
 save
-for id in $PLAN_H; do
+for id in $RUN_H; do
   begin "H$id"
   "s_H$id"
   finish
 done
 
-PART="the first approval"
-cd "$ROOT" || stop "cannot enter $ROOT"
-say ""
-say "== $PART: the values"
-page_block P "## The values, the builds and the signatures"
-say "R=$R"
-save
-for id in $PLAN_P; do
-  case "$id" in
-    23) say ""; page_block P "## Approvals" ;;
-  esac
-  begin "P$id"
-  "s_P$id"
-  finish
-done
+if [ "$LIMITED" = 0 ]; then
+  PART="the first approval"
+  cd "$ROOT" || stop "cannot enter $ROOT"
+  say ""
+  say "== $PART: the values"
+  page_block P "## The values, the builds and the signatures"
+  say "R=$R"
+  save
+  for id in $RUN_P; do
+    case "$id" in
+      23) say ""; page_block P "## Approvals" ;;
+    esac
+    begin "P$id"
+    "s_P$id"
+    finish
+  done
+fi
 STARTED=0
 trap '' HUP INT TERM
 undo

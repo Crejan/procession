@@ -1,0 +1,11 @@
+# The steps of the first signed run (doc/holder-for-a-mac.md) that show the code of each file of the key holder's paths
+# (ci/hand-test/session.sh, the property holder). One line a file: its path from the root of the checkout, then its steps,
+# with commas between, in the order of the page. A limited run (sh hand-test/run.sh --steps LIST) counts for the holder only
+# where its steps include those of every file that changed since the newest whole run. A file of those paths that is not
+# named here asks for the whole run: Holder, Messages, KeyStore, Service, Signer, Endings (its key-ended ending is seen at no
+# step that is not optional), Wire, Log, PeerRequirement, BuildSignature,
+# real/, fake/ and the files of service/ reach every step, and none of them is mapped.
+# The steps named here are the only ones a limited run takes: each needs the run's setup and no other step of the run.
+crates/p-ledge/mac/src/Call.swift 20,21,22
+crates/p-ledge/mac/src/Desk.swift 20,21,22
+crates/p-ledge/mac/src/Words.swift 16,25

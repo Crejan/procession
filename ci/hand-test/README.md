@@ -53,6 +53,19 @@ work directory of a hand script is left on the Mac, a line for each follows it,
 parts' own records stay beside it, since the next session measures against them.
 The VPN profiles are not part of it: they are shown at a site's first dial.
 
+### The key holder: a whole run, or a limited one on top of it
+
+The property `holder` is shown by the first signed run of the key holder, which has a run of its own and is not part of the
+session (`sh hand-test/run.sh` in `crates/p-ledge/mac`, about 70 minutes of a person: its two whole runs took 67 and 75). Where
+only some of the holder's files changed since the newest clean whole record, the list says `owed above for steps ...` and
+the command `sh hand-test/run.sh --steps 20,21,22`, with the minutes of a person (an estimate: six for the signatures and the
+keys, one for each step). The table `crates/p-ledge/mac/hand-test/holder-steps.table` gives the steps for each file; a file
+it does not name asks for the whole run. A limited record (`holder-steps-<time>.log`, with the line `steps: LIST`) counts only
+on top of the newest clean whole record W, at B: its commit descends from B, the holder's paths do not change from its commit
+to HEAD, its steps include those of every file changed since B, and none of its setup, named or undo steps differed or
+stopped. Changes add up against W, never against another limited record. The run goes beside the installed package: it
+looks for the holder of its own build only.
+
 ### A withdrawal while a request waits
 
 The property `nothing_is_approved_after_a_withdrawal_a_block_or_the_delegations_end`

@@ -140,10 +140,14 @@ sh crates/p-ledge/mac/hand-test/run.sh
   for each key that asks), deletes what the steps planted, boots the agents out
   and removes the copy under `/usr/local/libexec` (`sudo` again), the run's
   directories, the signed pledge and `build/`.
-- **It ends only what it made.** Of the key holders and services of the account it ends the holder that runs the program of
-  its own `build/` and boots out a service only where `launchctl print` says that it runs that program; a holder or a service
-  of the installed package, or of another checkout, is left as it is. It refuses `de.c-it-work.procession.pledge`, the
-  release's identifier, as CALLER_ID, and `--undo` refuses to run from another checkout than the run's.
+- **It ends only what it made, and goes beside the installed package.** Of the key holders and services of the account it
+  ends the holder that runs the program of its own `build/` and boots out a service only where `launchctl print` says that
+  it runs that program; a holder or a service of the installed package, or of another checkout, is left as it is, and a
+  holder of the package that runs (its `pledge serve` keeps it) does not stop the run: the check before a run and the steps
+  that expect no holder look for the program of the run's own build. Nothing of the person's approvals is paused. While it
+  lasts, the person's own requests are left alone: a touch at a prompt of the package's approves that request. It refuses
+  `de.c-it-work.procession.pledge`, the release's identifier, as CALLER_ID, and `--undo` refuses to run from another
+  checkout than the run's.
 - **Where it cannot remove a key**, it keeps what is needed to retire it and
   says `STILL THERE`. Then, from the root of the checkout,
   `sh crates/p-ledge/mac/hand-test/run.sh --undo`, until it says that nothing is
@@ -158,6 +162,24 @@ sh crates/p-ledge/mac/hand-test/run.sh
   start.
 
 The steps below are also the way by hand, in zsh.
+
+### The first signed run limited to the steps a change owes
+
+```
+sh crates/p-ledge/mac/hand-test/run.sh --steps 20,21,22
+```
+
+Where the key holder's code changed since a whole run, only the steps that show the changed files are owed again. The table
+[`holder-steps.table`](../mac/hand-test/holder-steps.table) says which steps show each file of the holder's paths; a file it
+does not name is shown by the whole run alone. `--steps` takes the steps of that table, with commas between and in the order
+of the first signed run, and runs: the setup they need (1, 1a, 5, B and 10 to 12: build, sign, load the agent, the two
+keys), the named steps, and the undo (40, 41, 44 to 46), and nothing of this page. The values, the checks before a run, the
+exit codes and the way it ends only what it made are those of the whole run. The record is
+`$HOME/procession-archives/hand-checks/holder-steps-<UTC time>.log`; its line `steps: 20,21,22` names it, and it has no
+heading of a whole run. `ci/hand-test/session.sh` counts it for the key holder only on top of a whole record, for the files that
+changed since, and says in its list which steps are owed, the command, and the minutes of a person (an estimate: six for the
+signatures, the keys and their removal, one for each step). `--check-pages` holds the table's steps to the rows of the first
+signed run.
 
 ## Steps 24, 28, 29 and 30a alone, against the installed package
 
