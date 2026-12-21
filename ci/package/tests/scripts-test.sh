@@ -144,6 +144,9 @@ cp "$HERE/../package.sh" "$PK/ci/package/package.sh" || exit 2
 : > "$PK/Cargo.lock"
 ( cd "$PK" && git init -q . && git add . && git -c user.name=t -c user.email=t@example.org commit -q -m start && : > stray ) || exit 2
 printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) echo Darwin ;; esac\n' > "$PKB/uname"
+# On a Mac /usr/bin/git is an xcrun shim that fails where DEVELOPER_DIR names a directory that is no Developer directory, as
+# the stand-in for Xcode's does here: the real git runs with DEVELOPER_DIR unset.
+printf '#!/bin/sh\nunset DEVELOPER_DIR\nexec %s "$@"\n' "$(command -v git)" > "$PKB/git"
 printf '#!/bin/sh\necho 27.2.1\n' > "$PKB/sw_vers"
 printf '#!/bin/sh\necho "Xcode 27.3"; echo "Build version 26C57"\n' > "$PKB/xcodebuild"
 printf '#!/bin/sh\necho MACOSX_DEPLOYMENT_TARGET=11.0\n' > "$PKB/rustc"
