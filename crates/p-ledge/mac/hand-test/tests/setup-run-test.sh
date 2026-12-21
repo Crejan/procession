@@ -421,6 +421,24 @@ check "every step ran" 'said "== step 36" && said "every step as expected, or to
 check "nothing is left" 'nothing_left'
 show_on_failure "$before"
 
+echo "== vpn: a_part_that_needs_the_administrator_can_be_left_owed (no file today at step 11)"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/eva-lab.pledge" "$T/home/Downloads/eva-lab.pledge"
+rm -f "$T/stubs/signer"
+{
+  printf 'y\ny\ny\n'   # step 9
+  printf '\n'          # 11: the signer's file would be there
+  printf '\n'          # the file asked for: none today
+  printf '\n\n\n\n'   # whatever the undo asks
+} > "$T/answers"
+go vpn-run.sh "$T/answers" < /dev/null
+check "a_part_that_needs_the_administrator_can_be_left_owed: no file at step 11 ends the run as a stop" \
+  '[ "$RC" = 1 ] && said "STOP: step 11: the administrator has no file to hand over today" && said "NOT DONE (steps): 12" && ! said "== step 12"'
+check "a_part_that_needs_the_administrator_can_be_left_owed: nothing was sent and nothing is left" \
+  'said "No enrolment file was handed to the administrator: nothing is left at the site." && nothing_left'
+show_on_failure "$before"
+
 if [ "$FAILS" = 0 ]; then echo "all as expected"; exit 0; fi
 echo "$FAILS failed"
 exit 1

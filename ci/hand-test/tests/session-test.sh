@@ -203,7 +203,9 @@ fresh() {
   echo profile > "$HOME_DIR/Downloads/holder.provisionprofile"
   cp "$ROOT/crates/p-ledge/contrib/noa-lab.pledge" "$HOME_DIR/Downloads/"
 }
-printf 'y\n\n\n\n\n' > "$T/yes"
+# The first answer is the question whether the administrator can enrol the person, the second the Go on?.
+printf 'y\ny\n\n\n\n\n' > "$T/yes"
+printf 'n\ny\n\n\n\n\n' > "$T/novpn"
 printf 'n\n' > "$T/no"
 
 # session ANSWERS ARGUMENTS...: one run of the driver, under limits of the kernel; RC, its output in $T/out.
@@ -229,6 +231,17 @@ order() {
   done
 }
 record() { tail -n 1 "$T/out"; }
+
+# -- a part that needs the administrator can be left owed -------------------------------------------------------------------------------
+fresh
+session "$T/novpn"
+NAME=a_part_that_needs_the_administrator_can_be_left_owed
+check "$NAME: no at the question leaves the part not run, with the rest run as before and the session ending as for any not-run part" \
+  '[ "$RC" = 1 ] && ! ran vpn && ran setup window && order "setup --tag release-test --bundle" "window --steps" "package --phase remove" \
+    && grep -q "^NOT run by this session: pledge.s app and the VPN" "$T/out" && ! grep -q "the VPN, with the administrator" "$T/out" \
+    && grep -q "NOT RUN: pledge.s app and the VPN: the site.s administrator cannot enrol" "$(record)" || { cat "$T/out" "$CALLS"; false; }'
+session "$T/yes" --list
+check "$NAME: the property stays owed" 'grep -q "owed  *pledge.s app shows the VPN" "$T/out" || { cat "$T/out"; false; }'
 
 # -- a first session: everything is owed --------------------------------------------------------------------------------------------
 fresh

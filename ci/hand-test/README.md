@@ -41,7 +41,9 @@ its code is as it was at the commit of its newest clean record in
 `~/procession-archives/hand-checks/`; a change of a hand script or page asks for
 no new run by a person (the full sweep, below, tests the scripts and needs
 nobody). It says for how many minutes a person is needed (estimates), asks
-once whether to go on, runs what needs nobody, rings, runs the one block that
+once whether to go on (where pledge's app and the VPN are owed, one question before that: whether the
+site's administrator can enrol you during the session; if not, that part is NOT RUN, stays owed, and
+its minutes are not counted), runs what needs nobody, rings, runs the one block that
 needs the person, then again what needs nobody, and last the full sweep. The record,
 `session-` with the commit and the time, has each property, each step's result
 and what was not shown; its path is the last line: send that file back. Where a

@@ -468,14 +468,34 @@ tell() {
   see "$* $ANSWER"
 }
 # vpn_file REQUEST: the signer's file for REQUEST, once the person has put it into Downloads: PICKED is the one there that is
-# newer than the request, else the one the person names. Fails where the person named no file.
+# newer than the request, else the one the person names. Fails where the administrator has no file today: an empty answer,
+# the word none, no answer at all, or a second answer that is no file. A first answer that is no file is asked again once.
 vpn_file() {
+  say "Where the administrator cannot enrol you today: press return at the next prompt and answer none at the one after it. The run then ends and takes away what it made."
   ready "Save the file $PERSON-$SITE.vpn that the administrator gives you into Downloads."
   find "$HOME/Downloads" -maxdepth 1 -type f -name "$PERSON-$SITE*.vpn" -newer "$1" > "$WORK/vpnfiles" 2> /dev/null
   drop_typed
-  if [ -s "$WORK/vpnfiles" ]; then pick "$WORK/vpnfiles" "new files $PERSON-$SITE.vpn in Downloads" <&3
-  else typed_path "No new file $PERSON-$SITE*.vpn is in Downloads." <&3
-  fi
+  if [ -s "$WORK/vpnfiles" ] && pick "$WORK/vpnfiles" "new files $PERSON-$SITE.vpn in Downloads" <&3; then return 0; fi
+  say "No new file $PERSON-$SITE*.vpn is in Downloads."
+  tries=0
+  while [ "$tries" -lt 2 ]; do
+    printf 'Type its full path, or drag the file here, then return. Where the administrator has no file today, type none, or just press return: ' >&2
+    typed=''
+    read -r typed <&3 || typed=''
+    printf 'answer: %s\n' "$typed" >> "$RECORD"
+    # Terminal puts a backslash before a blank of a dragged file's path, and a blank behind it.
+    PICKED=$(printf '%s' "$typed" | sed -e 's/\\\(.\)/\1/g' -e 's/ *$//')
+    case "$PICKED" in ''|none) PICKED=''; return 1 ;; esac
+    [ ! -f "$PICKED" ] || return 0
+    tries=$((tries + 1))
+    [ "$tries" -ge 2 ] || say "$typed is no file."
+  done
+  PICKED=''
+  return 1
+}
+# no_file_today STEP: the run ends here, through stop: its undo runs, and nothing is left at the site where nothing was sent.
+no_file_today() {
+  stop "step $1: the administrator has no file to hand over today, so the run cannot go on; run it again where the administrator can enrol you"
 }
 
 # ids: the number of identities in the login keychain, from what `security find-identity` printed in $WORK/out.
@@ -649,7 +669,7 @@ s_11() {
   say "The file $R/$PERSON-$SITE.enrolment is the person's request. This run SENDS it: the administrator enrols the person"
   say "for two segments, as the site's documentation says (fundament: doc/network.md, \"A person's VPN"
   say "certificate at enrolment\"), and gives you the file $PERSON-$SITE.vpn the signer made. It holds no secret."
-  until vpn_file "$R/$PERSON-$SITE.enrolment"; do say "again."; done
+  vpn_file "$R/$PERSON-$SITE.enrolment" || no_file_today 11
   say "the signer's file: $PICKED"
   FILE=$WORK/given.vpn
   cp "$PICKED" "$FILE" || stop "cannot copy $PICKED"
@@ -860,7 +880,7 @@ s_24() {
   else
     say "Now the site's part of M5: remove $PERSON from the members of the segment $SEGB, then the administrator enrols the file"
     say "$R/second/$PERSON-$SITE.enrolment and gives you the file $PERSON-$SITE.vpn the signer made: it names $SEGA alone."
-    until vpn_file "$R/second/$PERSON-$SITE.enrolment"; do say "again."; done
+    vpn_file "$R/second/$PERSON-$SITE.enrolment" || no_file_today 24
     say "the signer's second file: $PICKED"
     FILE2=$WORK/given2.vpn
     cp "$PICKED" "$FILE2" || stop "cannot copy $PICKED"

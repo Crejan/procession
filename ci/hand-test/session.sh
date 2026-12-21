@@ -509,6 +509,8 @@ fi
 # -- preflight: nothing is changed before all of it holds ------------------------------------------------------------------------
 TTY=${SESSION_TTY:-/dev/tty}
 ( : < "$TTY" ) 2> /dev/null || refuse "there is no terminal to answer at: run it in Terminal"
+# One opening of the terminal for what the driver itself asks.
+exec 3< "$TTY" || refuse "cannot read $TTY"
 [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ] || refuse "this is a session over ssh: run it in Terminal on the Mac itself"
 git -C "$ROOT" status --porcelain > "$WORK/status" 2>&1 || refuse "git status failed"
 if [ -s "$WORK/status" ]; then
@@ -520,7 +522,7 @@ if [ -n "$(left)" ]; then
   refuse "an earlier run left what is listed above: sh ci/hand-test/session.sh --undo"
 fi
 
-TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0 NO_TARGET=0 PASSWORD_BEFORE=0 FIRST_RECORD=''
+TAG='' PKG='' IDENTITY='' TEAM='' PROFILE='' BUNDLE='' NO_BACKUP=0 NO_TARGET=0 PASSWORD_BEFORE=0 FIRST_RECORD='' VPN_LEFT=0
 # preserve's first backup runs against the person's own pledge: where that keeps no backup target, none of it can be shown.
 if [ ! -f "$HOME/Library/Application Support/pledge/backup/site.json" ]; then
   kept=''
@@ -550,6 +552,20 @@ if owed setup || owed backup || owed agentsock; then
   if { owed backup || owed agentsock; } && ! grep -q '^backup_login ' "$WORK/facts"; then
     NO_BACKUP=1
     OWED=$(printf '%s' "$OWED" | sed -e 's/ backup//' -e 's/ agentsock//')
+  fi
+fi
+# The VPN part needs the site's administrator during the run, so it is asked first, not after a setup with a touch. Where the
+# administrator cannot enrol the person today, the part is not run and stays owed; nothing else changes.
+if owed pledgeappvpn; then
+  echo "The part \"pledge's app and the VPN\" needs the site's administrator at hand for about 15 minutes: the run sends your enrolment file,"
+  echo "and the administrator enrols you and gives you back the file of the site's signer. Where a second bundle for the same person and"
+  echo "the same site is in Downloads, the run asks for a second such file later."
+  printf "Can the administrator do that during this session? Type y and return; anything else leaves this part for another day: "
+  answer=''
+  read -r answer <&3 || answer=''
+  if [ "$answer" != y ]; then
+    VPN_LEFT=1
+    OWED=$(printf '%s' "$OWED" | sed -e 's/ pledgeappvpn//')
   fi
 fi
 plan
@@ -612,11 +628,10 @@ if [ "$NEED_PKG" = 1 ]; then
   fi
 fi
 
-# One opening of the terminal for what the driver itself asks.
-exec 3< "$TTY" || refuse "cannot read $TTY"
 echo
 print_list
 [ "$NO_BACKUP" = 0 ] || echo "The bundle states no backup: preserve's key is not shown by this session."
+[ "$VPN_LEFT" = 0 ] || echo "NOT run by this session: pledge's app and the VPN. The site's administrator cannot enrol you during it; the property stays owed."
 [ "$PASSWORD_BEFORE" = 0 ] || echo "NOT run by this session: preserve's app at setup. This Mac's repository password was made before, and it is shown once."
 if [ "$NO_TARGET" = 1 ]; then
   cat <<'WORDS'
@@ -886,6 +901,7 @@ if command -v sw_vers > /dev/null 2>&1; then note "macOS: $(sw_vers -productVers
 note "uname: $(uname -srm)"
 [ "$ANY_OS" = 0 ] || note "NOT A MAC: --any-os was given; this record shows nothing of a Mac"
 print_list >> "$RECORD"
+[ "$VPN_LEFT" = 0 ] || not_run "pledge's app and the VPN" "the site's administrator cannot enrol the person during this session (answered at the question before the list)"
 
 if [ -z "$OWED" ] || [ "$OWED" = " holder" ]; then
   finish_record
