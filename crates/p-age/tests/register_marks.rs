@@ -56,6 +56,12 @@ async fn a_block_records_the_uid_first_and_the_account_name_is_added_afterwards(
     assert_eq!(reply, Reply::Done(Ok(())));
     let eva = disk(&w)["blocked"].as_array().unwrap().iter().find(|b| b["name"] == "eva").cloned().unwrap();
     assert_eq!(eva["by"]["uid"].as_u64(), Some(0));
+    // the lookup of uid 0 runs on a thread of its own and writes the register: end the test after it, or it writes into a
+    // directory that is being removed and leaves it behind
+    until("the account of uid 0 to be added", async || {
+        disk(&w)["blocked"].as_array().unwrap().iter().any(|b| b["name"] == "eva" && b["by"]["account"].is_string())
+    })
+    .await;
 }
 
 /// `SUDO_USER` is not read: nothing in p-age mentions it.
