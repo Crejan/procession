@@ -249,9 +249,10 @@ impl Drop for Running {
 }
 
 /// What a process of the same uid can do to `player web` while it holds the delegated key: the real program, started
-/// as `ssh` starts it, with the bundle on standard input. It is not dumpable (a same-uid process may not open its
-/// memory) and its core files have size 0. Shown only for a user other than root: root opens any process's memory, so
-/// as root this checks the core limit alone.
+/// as `ssh` starts it, with the bundle on standard input. Its core files have size 0 (on Linux read from the process's
+/// limits, elsewhere from the program not reporting that it could not set the limit) and, on Linux only, it is not
+/// dumpable (a same-uid process may not open its memory; shown only for a user other than root, who opens any
+/// process's memory).
 #[test]
 fn player_web_cannot_be_dumped() {
     use std::io::BufRead as _;
@@ -261,7 +262,8 @@ fn player_web_cannot_be_dumped() {
     let socket = dir.path().join("web.sock");
     let mut command = Command::new(env!("CARGO_BIN_EXE_player"));
     command.args(["web", "--port", "8080", "--socket"]).arg(&socket);
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let log = dir.path().join("web.err");
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(std::fs::File::create(&log).unwrap());
     // The program under test runs under kernel limits: 120 s of CPU and 1 MiB of any file it writes.
     // SAFETY: the closure runs in the forked child before `exec` and calls only `setrlimit`, which is async-signal-safe.
     unsafe {
@@ -282,6 +284,16 @@ fn player_web_cannot_be_dumped() {
     std::io::BufReader::new(web.0.stdout.as_mut().unwrap()).read_line(&mut address).unwrap();
     assert!(address.starts_with("http://127.0.0.1:8080/#"), "player web did not start: {address:?}");
 
+    // The program hardens itself before it reads the bundle and reports what it could not do, so by now its log says.
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        !said.contains("could not disable core files") && !said.contains("could not make the process not dumpable"),
+        "player web could not harden itself: {said}"
+    );
+    if !cfg!(target_os = "linux") {
+        // No /proc: a successful `setrlimit(RLIMIT_CORE, 0)`, which the program would have reported, is what is seen.
+        return;
+    }
     let pid = web.0.id();
     let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
     let core = limits.lines().find(|l| l.starts_with("Max core file size")).expect("the limits name core files");

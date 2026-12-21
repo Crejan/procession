@@ -122,9 +122,9 @@ use_dumps preserve-look-as-high-as-window.txt preserve-look-as-high-as-window.tx
 answers '' y y y
 go
 check "all y: one build with the flag of the dump, the app started twice, the second time against an empty socket directory, the RESULT names the three windows and their layout, no sample" \
-  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/builds")" = 1 ] && [ "$(wc -l < "$T/stubs/started")" = 2 ] && [ -z "$(sed -n 1p "$T/stubs/started")" ] && sed -n 2p "$T/stubs/started" | grep -q -- "^--socket-dir .*/none$" && [ "$(result)" = "RESULT: fixed=y frozen=y layout-fixed=preserve=ok notice-only=y layout-notice-only=preserve=ok" ] && ! ls "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files/*/sample.txt > /dev/null 2>&1'
+  '[ "$RC" = 0 ] && [ "$(wc -l < "$T/stubs/builds" | tr -d " ")" = 1 ] && [ "$(wc -l < "$T/stubs/started" | tr -d " ")" = 2 ] && [ -z "$(sed -n 1p "$T/stubs/started")" ] && sed -n 2p "$T/stubs/started" | grep -q -- "^--socket-dir .*/none$" && [ "$(result)" = "RESULT: fixed=y frozen=y layout-fixed=preserve=ok notice-only=y layout-notice-only=preserve=ok" ] && ! ls "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*-files/*/sample.txt > /dev/null 2>&1'
 check "each start names a dump directory of its own inside the run's files, and the tar holds them" \
-  'h=$HOME_DIR/procession-archives/hand-checks; f=$(ls -d "$h"/preserve-look-2*-files | tail -n 1); [ "$(sort -u "$T/stubs/dumpdirs" | wc -l)" = 2 ] && [ -z "$(grep -v "^$f/" "$T/stubs/dumpdirs")" ] && tar -tf "$f.tar" | grep -q "fixed/1-window-up.txt" && tar -tf "$f.tar" | grep -q "notice-only/3-two-seconds-later.txt"'
+  'h=$HOME_DIR/procession-archives/hand-checks; f=$(ls -d "$h"/preserve-look-2*-files | tail -n 1); [ "$(sort -u "$T/stubs/dumpdirs" | wc -l | tr -d " ")" = 2 ] && [ -z "$(grep -v "^$f/" "$T/stubs/dumpdirs")" ] && tar -tf "$f.tar" | grep -q "fixed/1-window-up.txt" && tar -tf "$f.tar" | grep -q "notice-only/3-two-seconds-later.txt"'
 check "the last lines name the tar and the record, and the record is the last line" \
   '[ "$(record)" = "$(ls -d "$HOME_DIR"/procession-archives/hand-checks/preserve-look-2*.log | tail -n 1)" ] && tail -n 2 "$T/out" | sed -n 1p | grep -q "files.tar$"'
 check "it leaves nothing" nothing_left

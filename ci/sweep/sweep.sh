@@ -183,8 +183,8 @@
 # mac-apps and the flow tests each work in a directory under /tmp (sw.*). It is removed, and every process that names a
 # file in it is ended, when the step ends and when the run is ended by HUP, INT or TERM: `pledge serve` is in a process
 # group of its own, which a signal to the run does not reach, and it does not end with the checks that started it.
-# SIGKILL cannot be caught: after one, both stay. With SWEEP_SWIFT, what SwiftPM writes under TMPDIR goes into that
-# directory too, and its configuration under cargo's target directory. ci/sweep/tests/mac-apps-test.sh holds this for
+# SIGKILL cannot be caught: after one, both stay. What SwiftPM writes under TMPDIR goes into that
+# directory too, on a Mac as well, and with SWEEP_SWIFT its configuration goes under cargo's target directory. ci/sweep/tests/mac-apps-test.sh holds this for
 # mac-apps against a stand-in compiler: in the full set, and with --since where ci/sweep changed.
 #
 # The step needs a Swift compiler, 5.9 or later. On a Mac it is the `swift` on the PATH. Elsewhere the run is given the
@@ -509,15 +509,18 @@ apps_run() {
   [ "$1" != pledge ] || cargo build -p p-ledge --bin pledge --offline || return
   [ "$(uname -s)" = Darwin ] || cargo build -p p-reserve --features engine-rustic --bin preserve --offline || return
   (
+    # What SwiftPM makes in TMPDIR (TemporaryDirectory.*, the locks of its caches and manifests) goes into the step's own
+    # directory, on a Mac as elsewhere, so that the run's temporary directory holds only what a test or a script of ours made.
+    export TMPDIR="$short"
     # An unpacked copy has libraries of its own, and writes nothing into the person's home or beside the step's directory
     # under /tmp. SwiftPM takes its configuration directory from the account, not from HOME: XDG_CONFIG_HOME names it.
     if [ -n "$SWEEP_SWIFT" ]; then
       export LD_LIBRARY_PATH="$SWEEP_SWIFT/usr/lib/$(uname -m)-linux-gnu" HOME="$target_dir/swift/home"
-      export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" TMPDIR="$short"
+      export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
       mkdir -p "$HOME" || exit
     fi
     "$swift" build --package-path mac/apps --scratch-path "$target_dir/swift" --product front-checks &&
-      TMPDIR="$short" "$target_dir/swift/debug/front-checks" --pledge "$target_dir/debug/pledge" \
+      "$target_dir/swift/debug/front-checks" --pledge "$target_dir/debug/pledge" \
         --preserve "$target_dir/debug/preserve"
   )
 }

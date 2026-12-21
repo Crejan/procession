@@ -244,8 +244,8 @@ by one path for a person's agent and for a person's browser.
   no secret.
   Built (`player web`, feature `web`): it reads the bundle from standard
   input as `pact` does (the key and certificate stay in its memory, and, as
-  `pact` does before it reads, the process is made not dumpable and without
-  core files), serves
+  `pact` does before it reads, the process is made without core files and,
+  on Linux only, not dumpable), serves
   on a socket of the person's own (mode 0600, only that uid may connect;
   default `player-web.sock` in `/run/user/<uid>`), and prints
   `http://127.0.0.1:<port>/#<secret>`, the secret being 32 bytes from the
