@@ -1092,8 +1092,10 @@ A release on GitHub holds one archive of one commit,
 `procession-<commit, 12 characters>-x86_64-linux.tar.gz` for the guests, the
 wheel of the Python package `p_ermit` of that commit ("The wheel", below), a
 `SHA256SUMS` of those two lines, and an attestation of both. The
-release workflow (`.github/workflows/release.yml`) makes them when the
-operator pushes a tag `release-*` ("From a release", below). The archive for
+release workflow (`.github/workflows/release.yml`) builds them once, in a dry run
+by hand on `main`, and attests them there; the run of the tag `release-*` that
+the operator pushes ("From a release", below) builds nothing and publishes
+those very files after it has verified their attestation. The archive for
 the person's Mac, `procession-<commit12>-arm64-darwin.tar.gz`, is no part of
 that release and is not built on GitHub: the operator builds it from the same
 tag on their own Mac with `ci/package/build-mac.sh` (section 2). It has no
@@ -1200,9 +1202,12 @@ Expect, in this order, each step ending in a line `step N: ... (<time>)`:
    `release.sh` needs `jq`). How long it takes is not measured; the line
    `step 3: green (...)` says it (`done, with red tests reported` where some were).
 4. `main moves forward to the candidate and is pushed`.
-5. `the dry run`: the workflow `release` by hand on `main`, which publishes
-   nothing; the script finds the run itself and says its address and its
-   state. A red or cancelled run stops here, the `STOP:` line with the failed
+5. `the dry run`: the workflow `release` by hand on `main`, the release's one
+   build (it builds, tests and attests the archive and the wheel and keeps them
+   for 7 days); it publishes nothing. The script finds the run itself and says
+   its address and its state. A green dry run of the commit from earlier is taken
+   only while its artifact is still there; a dry run whose artifact has
+   expired is not taken and a new one is started. A red or cancelled run stops here, the `STOP:` line with the failed
    job and step and the address: no tag. Above it the end of the failing job's
    log and the path of the file that holds the whole of it, beside the run's
    log: send that file. Where the log cannot be had within 60 s, one line says
@@ -1211,11 +1216,12 @@ Expect, in this order, each step ending in a line `step N: ... (<time>)`:
 6. `your word for the tag`: what happens next and that it cannot be undone.
    Type the tag's name, as shown, and press return. Anything else stops
    without a tag.
-7. `the tag, its run and its release`: the tag is pushed, its run waited for,
-   the release's three assets checked. Then, under
+7. `the tag, its run and its release`: the tag is pushed, its run waited for
+   (it builds nothing; it publishes the archive of the dry run), the release's
+   three assets checked. Then, under
    `send these to the mayor (a site pins them; they are no secret):`, the
-   archive's line of the release's `SHA256SUMS` and the archive's address:
-   send those two lines.
+   archive's line of the release's `SHA256SUMS`, the archive's address and the
+   dry run the release came from: send those lines.
 8. `the checkout, ready for build-mac.sh`: `main` is checked out, at the
    release.
 
@@ -1230,7 +1236,11 @@ there already (the compile of that commit, its green tests on this Mac, `main`
 on GitHub, a green dry run, the tag, the release) is looked at first and said as `already`. After the tag
 is on GitHub a failed run of the tag is not started again by the script: it
 prints the commands that do (`gh run rerun`, and for a draft left behind
-`gh release delete`, which asks). A new commit on `agent/main` is a new
+`gh release delete`, which asks). Where the tag's run refused because no green
+dry run of the commit with its artifact was there, it also prints the command
+that starts a dry run (`gh workflow run release.yml --ref main`, which builds
+`main`, so only while `main` is still at the release's commit); the run is then
+run again. A new commit on `agent/main` is a new
 candidate.
 
 The compile leaves its build tree in `~/procession-archives/<tag>/target`,
@@ -1247,11 +1257,15 @@ for the unsigned archive, or step 8 of `sign-mac.sh` for the signed package
 
 The push of the tag starts the workflow `release` (the Actions tab of the
 repository on GitHub), as it is at that commit: a commit without
-`.github/workflows/release.yml` starts nothing. It builds and tests the
-commit on x86_64 Linux; a red test is reported in the run's summary and does not
-stop it (no test of this build is on the release gate's list). It
-attests the archive and the wheel and publishes a release named like the
-tag, with three assets:
+`.github/workflows/release.yml` starts nothing. That run builds nothing: the
+dry run built and tested the commit on x86_64 Linux and attested the archive
+and the wheel (a red test is reported in the dry run's summary and does not
+stop it; no test of this build is on the release gate's list). The tag's run
+takes the artifact of the newest green dry run of the tag's commit on `main` (one
+run of this workflow by hand), verifies the attestation of both files and publishes
+a release named like the tag, with three assets. It publishes nothing where there
+is no such run, its artifact (kept 7 days) is gone or is of another commit, or an
+attestation does not verify; the run's first lines say which:
 
 ```
 https://github.com/<owner>/procession/releases/download/<tag>/procession-<commit12>-x86_64-linux.tar.gz
@@ -1295,7 +1309,10 @@ gh attestation verify "$D"/procession-*-x86_64-linux.tar.gz --repo "$(gh repo vi
 ```
 
 Expect a verified attestation that names the workflow
-`.github/workflows/release.yml` and the tag's commit.
+`.github/workflows/release.yml` on `refs/heads/main` (the dry run's, which built
+the archive, not the tag's run, which only published it) and the tag's commit.
+`--repo` alone is enough for this check: the attestation is signed for the
+repository whichever run made it. The release's notes name the dry run.
 
 **One name, two digests.** The archive built by hand of a commit and the
 release's archive of the same commit have the same name and different
@@ -2501,9 +2518,12 @@ built from (section 4).
   which GitHub's hosted macOS runner gave no runner: on 2026-11-30 twice on
   `xcode-27`, the macOS 27 image, a preview, and on 2026-12-01 once on
   `macos-26` ("The job was not acquired by Runner of type hosted"). That job
-  is gone, and the workflow as it is now, the Linux job alone, has not run.
-  Not seen: the time and the disk a run takes, the artifact handed to the
-  publishing job, the attestation, the draft and its publishing, a fetch by
+  is gone, and the workflow as it is now, a dry run that builds and attests and a
+  tag run that only verifies and publishes the dry run's artifact (2026-12-21),
+  has not run. Not seen: the time and the disk a run takes, the artifact handed
+  from the dry run to the tag's run, the attestation made in the dry run and its
+  verification in the tag's run (`gh attestation verify` with `--signer-workflow`,
+  `--source-ref`, `--source-digest`), the draft and its publishing, a fetch by
   url without a credential. The four actions it uses were pinned from their
   release tags without a run.
 - `ci/package/release.sh` (section 4, "From a release") ran once on a Mac, on

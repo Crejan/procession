@@ -26,12 +26,15 @@
 #      last lines of the run, and the run goes on. A step or a test that says SKIPPED did not run: it is listed here and
 #      again before the question
 #   4. main moves forward to the candidate and is pushed
-#   5. the dry run: .github/workflows/release.yml by hand on main, found and waited for. Red or cancelled: a STOP with the
-#      run's address and the failed job and step; before it the end of that log, kept whole beside this run's log, or,
-#      where the log cannot be had, the commands that fetch it
+#   5. the dry run: .github/workflows/release.yml by hand on main, found and waited for. It is the release's only build: it
+#      builds, tests and attests the Linux archive and the wheel and keeps them as an artifact (7 days). Red or cancelled: a
+#      STOP with the run's address and the failed job and step; before it the end of that log, kept whole beside this run's
+#      log, or, where the log cannot be had, the commands that fetch it. A green dry run of the commit counts only while its
+#      artifact is there and is of the commit; otherwise a new one is started
 #   6. one question, answered by typing the tag's name. Only then:
-#   7. the tag is made and pushed, its run waited for, the release's three assets checked; the digest and the address of
-#      the Linux archive are printed for the mayor
+#   7. the tag is made and pushed, its run waited for (it builds nothing: it takes the artifact of the green dry run of that
+#      commit, verifies its attestation and publishes it), the release's three assets checked; the digest and the address of
+#      the Linux archive and the dry run they come from are printed for the mayor
 #   8. the checkout is left on main at the release, so that sh ci/package/build-mac.sh runs as it stands
 # No test runs on the Mac for the first time after the tag: build-mac.sh builds the archive there and does not run step 3's
 # tests again, which it knows by step 3's record (it names the red tests that were reported). Only the hand session (ci/hand-test/session.sh) runs what needs a person,
@@ -45,7 +48,9 @@
 # fails or ends at its limit while a run or its release is waited for is asked again, with a line that says so.
 #
 # A tag that is pushed publishes a release and is not taken back. So the tag is pushed only after a green dry run of the
-# same commit and the typed name, and the compile and the tests of steps 2 and 3 come before anything is pushed.
+# same commit and the typed name, and the compile and the tests of steps 2 and 3 come before anything is pushed. What the
+# tag publishes is what that dry run built, bit for bit (a release is built once and promoted, the operator's direction of
+# 2026-12-21): the tag's run has no build.
 #
 # It writes: one log in ~/procession-archives/release-logs, whose path is the last line; beside it the failed log of a red
 # run, where it can be had; ~/procession-archives/before-tag/
@@ -104,8 +109,9 @@ usage() {
 usage, on the Mac, in the root of the checkout of procession, after gastown/sync --apply:
   git switch --detach agent/main && sh ci/package/release.sh
 It takes no value. It compiles on this Mac what only a Mac compiles, runs the tests this Mac can run with nobody, moves
-main to agent/main and pushes it, runs the release workflow as a dry run, asks once for the tag's name, pushes the tag,
-waits for the release and prints what the mayor needs. A red test stops it only where ci/package/release-gate.list names
+main to agent/main and pushes it, runs the release workflow as a dry run (the one build), asks once for the tag's name,
+pushes the tag, waits for the tag's run, which only publishes the dry run's archive, and prints what the mayor needs, with
+the dry run it came from. A red test stops it only where ci/package/release-gate.list names
 its step; every other red test is reported and the run goes on. A second run goes on where the first stopped.
 USAGE
 }
@@ -261,6 +267,15 @@ runs() {
     > "$WORK/runs" 2> "$WORK/runs.err" < /dev/null
 }
 list_runs() { runs "$1" || stop_with "$WORK/runs.err" "cannot read the runs of $WORKFLOW in $REPO"; }
+
+# dry_artifact ID: whether the dry run ID still has its artifact x86_64-linux of COMMIT (kept 7 days): what the tag's run
+# publishes. A dry run without it is no dry run for the tag.
+dry_artifact() {
+  limited "$READ_LIMIT" "$GH" api "repos/$REPO/actions/runs/$1/artifacts?per_page=100" \
+    --jq "[.artifacts[] | select(.name == \"x86_64-linux\" and .expired == false and .workflow_run.head_sha == \"$COMMIT\")] | length" \
+    > "$WORK/artifact" 2> "$WORK/artifact.err" < /dev/null || stop_with "$WORK/artifact.err" "cannot read the artifacts of the dry run $1"
+  [ "$(cat "$WORK/artifact")" = 1 ]
+}
 
 # wait_run ID: until the run has ended; sets RUN_CONCLUSION and RUN_URL.
 wait_run() {
@@ -611,16 +626,23 @@ release() {
   [ "$TAG_THERE" = 1 ] || LEFT="main is on GitHub at the candidate; no tag was pushed"
 
   # -- 5. the dry run ----------------------------------------------------------------------------------------------------------
-  step 5 "the dry run of $WORKFLOW on main, which publishes nothing"
+  step 5 "the dry run of $WORKFLOW on main: it builds, tests and attests what the tag then publishes"
+  DRY_URL=''
   if [ "$TAG_THERE" = 1 ]; then
     done_step "already past it: the tag is pushed"
   else
     list_runs workflow_dispatch
-    green=$(awk -F '\t' '$2 == "completed" && $3 == "success" { print $5; exit }' "$WORK/runs")
+    # Only a run on main: the tag's run takes no other.
+    green=''
+    for id in $(awk -F '\t' '$2 == "completed" && $3 == "success" && $4 == "main" { print $1 }' "$WORK/runs"); do
+      if dry_artifact "$id"; then green=$id; break; fi
+      echo "   the green dry run $(awk -F '\t' -v i="$id" '$1 == i { print $5 }' "$WORK/runs") has no artifact of this commit any more (kept 7 days): not taken"
+    done
     if [ -n "$green" ]; then
-      done_step "already green for this commit: $green"
+      DRY_URL=$(awk -F '\t' -v i="$green" '$1 == i { print $5 }' "$WORK/runs")
+      done_step "already green for this commit, with its artifact: $DRY_URL"
     else
-      id=$(awk -F '\t' '$2 != "completed" { print $1; exit }' "$WORK/runs")
+      id=$(awk -F '\t' '$2 != "completed" && $4 == "main" { print $1; exit }' "$WORK/runs")
       if [ -n "$id" ]; then
         echo "   a dry run of this commit is there already"
       else
@@ -637,7 +659,9 @@ release() {
         red "$id"
         stop "the dry run ended with $RUN_CONCLUSION$FAILED_AT: $RUN_URL. No tag"
       fi
-      done_step "green: $RUN_URL"
+      dry_artifact "$id" || stop "the dry run is green and holds no artifact x86_64-linux of $COMMIT, which the tag's run publishes: $RUN_URL. No tag"
+      DRY_URL=$RUN_URL
+      done_step "green, with its artifact: $RUN_URL"
     fi
   fi
 
@@ -646,8 +670,9 @@ release() {
   if [ "$TAG_THERE" = 1 ]; then
     done_step "already past it: the tag is pushed"
   else
-    echo "   Next, the tag $TAG on the commit $SHORT is pushed to $REPO on GitHub. That starts $WORKFLOW,"
-    echo "   which publishes the release $TAG with the Linux archive, the wheel and SHA256SUMS."
+    echo "   Next, the tag $TAG on the commit $SHORT is pushed to $REPO on GitHub. That starts $WORKFLOW, whose run"
+    echo "   builds nothing: it takes the Linux archive and the wheel of the dry run $DRY_URL,"
+    echo "   verifies their attestation and publishes them with SHA256SUMS as the release $TAG."
     echo "   THIS CANNOT BE UNDONE: a pushed tag and its release are not taken back."
     not_run
     reported_red "RED, REPORTED in step 3, and they do not stop this release:"
@@ -692,7 +717,11 @@ release() {
     wait_run "$RUN_ID"
     if [ "$RUN_CONCLUSION" != success ]; then
       red "$RUN_ID"
-      echo "   The tag is pushed and stays. To run it again, once the cause is gone:"
+      echo "   The tag is pushed and stays. Its run builds nothing and publishes only the archive of a green dry run of $SHORT on"
+      echo "   main: where it refused, its first lines say which dry run it took or why none. Without a dry run with its artifact"
+      echo "   (kept 7 days), while main is still at $SHORT, start one and wait until it is green:"
+      echo "       gh workflow run release.yml --repo $REPO --ref main"
+      echo "   Then, once the cause is gone:"
       echo "       gh release view $TAG --repo $REPO          (a draft left behind: gh release delete $TAG --repo $REPO, which asks)"
       echo "       gh run rerun $RUN_ID --repo $REPO --failed"
       echo "   then start this script again. A fault of the commit needs a new commit and a new tag: tell the mayor."
@@ -716,11 +745,15 @@ release() {
     || stop_with "$WORK/download" "cannot fetch SHA256SUMS of the release $TAG"
   sum=$(awk -v want="$linux" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " want { print }' "$WORK/fetched/SHA256SUMS")
   [ -n "$sum" ] || stop_with "$WORK/fetched/SHA256SUMS" "SHA256SUMS of the release $TAG has no line of $linux"
+  if [ -z "$DRY_URL" ] && runs workflow_dispatch; then
+    DRY_URL=$(awk -F '\t' '$2 == "completed" && $3 == "success" && $4 == "main" { print $5; exit }' "$WORK/runs")
+  fi
   done_step "the release $TAG is published with its three assets"
   echo
   echo "send these to the mayor (a site pins them; they are no secret):"
   echo "$sum"
   echo "https://github.com/$REPO/releases/download/$TAG/$linux"
+  echo "built, tested and attested by the dry run ${DRY_URL:-(not found: look at the Actions tab of $REPO)}; the tag's run only published it"
   reported_red "tests that were red and reported in step 3, not stopping this release (send these too):"
   echo
 

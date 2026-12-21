@@ -20,6 +20,7 @@ release-script-test a_fault_a_macs_compiler_shows_stops_the_run_before_any_tag a
 release-script-test a_red_test_of_the_gates_list_stops_before_anything_is_pushed a step the list names, red, stops the release before main or a tag is pushed
 release-script-test a_red_test_outside_the_gates_list_is_reported_and_the_release_goes_on any other red test is reported and does not hold the release
 release-script-test no_call_to_github_waits_without_a_limit no call of gh or of git to GitHub waits without a limit
+release-script-test a_release_publishes_the_archive_its_dry_run_built_tested_and_attested the tag's run builds nothing and publishes only the attested archive of the green dry run of its commit on main (the operator's direction of 2026-12-21)
 package-mac-tests nothing_is_published_after_a_stop_of_build_mac_or_sign_mac build-mac.sh and sign-mac.sh publish nothing after a STOP, take the values they need and call what they call in order
 package-mac-tests mac_package_signs_pledges_app_under_its_fixed_identifier_with_nothing_that_lets_code_in the signed package holds pledge's app under its fixed identifier
 package-scripts-tests a_package_script_never_fails_the_installation_and_touches_only_what_it_names the scripts the package runs as root load and end the services in their order, end with status 0 and remove only pledge's and preserve's own

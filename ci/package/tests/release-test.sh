@@ -7,10 +7,14 @@
 #   a_red_test_of_the_gates_list_stops_before_anything_is_pushed
 #   a_red_test_outside_the_gates_list_is_reported_and_the_release_goes_on
 #   no_call_to_github_waits_without_a_limit
+#   a_release_publishes_the_archive_its_dry_run_built_tested_and_attested
 # (the gate's list is ci/package/release-gate.list, the real one: the stand-in sweep names two steps, `test` and
 # `release-script-test`) and that a red run names its failed job and step and keeps its log or gives the commands for it, that a second run goes
 # on where the first stopped, that build-mac.sh does not run the tests a second time, and that the checkout is left ready
-# for it.
+# for it. The last property has two halves: the script takes only a green dry run on main whose artifact is there and names it,
+# and the workflow's shape (read as text, `workflow_shape`): the one build and the attestation are in the dry run's job, and
+# the job that runs for a tag has no build, takes the newest green dry run of the tag's commit on main by workflow_dispatch,
+# and verifies the attestation before it publishes.
 # GitHub is a bare repository that git reaches through a stand-in for ssh, so pushes are git's own; gh is a stand-in that
 # answers from files and puts the script's own --jq through jq. cargo, rustc, package.sh, wheel.sh, xcodebuild, swift, uname,
 # id, date, sleep and mktemp are stand-ins, and the candidate's ci/sweep/sweep.sh is one with two steps: that the real
@@ -163,6 +167,11 @@ case "$1 $2" in
     sha=${2#*head_sha=}; sha=${sha%%&*}
     event=${2#*event=}; event=${event%%&*}
     awk -v s="$sha" -v e="$event" '$2 == e && $3 == s' "$STATE/runs" | as_json | jq '{workflow_runs: .}' | jq -r "$(jq_of "$@")" ;;
+  "api repos/example/things/actions/runs/"*"/artifacts?"*)
+    id=${2#repos/example/things/actions/runs/}; id=${id%%/*}
+    sha=$(awk -v i="$id" '$1 == i { print $3 }' "$STATE/runs")
+    expired=false; ! grep -qx "$id" "$STATE/artifact-gone" 2> /dev/null || expired=true
+    jq -n --arg s "$sha" --argjson e "$expired" '{artifacts: [{name: "x86_64-linux", expired: $e, workflow_run: {head_sha: $s}}]}' | jq -r "$(jq_of "$@")" ;;
   "api repos/example/things/actions/runs/"*)
     "$FAKE_BIN/trouble" state || exit 1
     id=${2##*/}
@@ -366,6 +375,10 @@ same "the tag on GitHub is the candidate" "$(there "refs/tags/$TODAY")" "$NEW"
 has "the line for the mayor" "send these to the mayor (a site pins them; they are no secret):"
 has "the archive's line of SHA256SUMS" "0000000000000000000000000000000000000000000000000000000000000007  procession-$(echo "$NEW" | cut -c 1-12)-x86_64-linux.tar.gz"
 has "the asset's address" "https://github.com/example/things/releases/download/$TODAY/procession-"
+has "a_release_publishes_the_archive_its_dry_run_built_tested_and_attested: the question names the dry run whose archive the tag's run publishes" \
+  "builds nothing: it takes the Linux archive and the wheel of the dry run https://github.com/example/things/actions/runs/101,"
+has "a_release_publishes_the_archive_its_dry_run_built_tested_and_attested: the last lines name the dry run the release came from" \
+  "built, tested and attested by the dry run https://github.com/example/things/actions/runs/101; the tag's run only published it"
 has "every step with its time" "step 7: the release $TODAY is published with its three assets ("
 has "the Mac's tests with their time" "step 3: green ("
 same "ready for build-mac.sh: main is checked out" "$(git -C "$CO" symbolic-ref --short HEAD)" main
@@ -434,6 +447,58 @@ echo newer > "$CO/newer" && git -C "$CO" add newer && git -C "$CO" commit -qm ne
 run "" FAIL_TEST=release-script-test
 same "$P: another commit is not already: its tests run, and a red one stops before the push" \
   "$(tested) $RC $(there refs/heads/main)" "2 1 $NEW"
+
+# -- a release publishes what its dry run built --------------------------------------------------------------------------------
+P=a_release_publishes_the_archive_its_dry_run_built_tested_and_attested
+# The workflow's shape, as text. job NAME: the lines of one job of the workflow.
+job_of() { awk -v n="$2" '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [A-Za-z0-9_-]+:/ { cur = $1 } in_jobs && cur == n ":" { print }' "$1"; }
+# workflow_shape FILE: prints what is wrong with the shape of the workflow FILE, one line each; nothing where it is right.
+workflow_shape() {
+  jobs=$(awk '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [A-Za-z0-9_-]+:/ { sub(/:$/, "", $1); print $1 }' "$1")
+  tag_job='' dry_job='' tag_n=0 dry_n=0
+  for j in $jobs; do
+    iff=$(job_of "$1" "$j" | sed -n 's/^    if: //p')
+    case $iff in
+      *"'push'"*) tag_job=$j tag_n=$((tag_n + 1)) ;;
+      *"'workflow_dispatch'"*) dry_job=$j dry_n=$((dry_n + 1)) ;;
+    esac
+  done
+  [ "$tag_n $dry_n" = "1 1" ] || { echo "not one job for the tag and one for the dry run, each by its own event ($tag_n, $dry_n)"; return; }
+  job_of "$1" "$tag_job" > "$T/tag-job"
+  job_of "$1" "$dry_job" > "$T/dry-job"
+  for word in docker cargo build-in-container package.sh wheel.sh actions/checkout attest-build-provenance upload-artifact 'needs:' 'id-token' 'attestations: write'; do
+    ! grep -qF -- "$word" "$T/tag-job" || echo "the tag's job has '$word'"
+  done
+  for word in 'gh run download' 'gh attestation verify' 'workflow_dispatch' 'head_branch == "main"' 'conclusion == "success"' \
+    '.head_sha == $sha' '--source-ref refs/heads/main' '--source-digest "$GITHUB_SHA"' '--signer-workflow' 'attestations: read' 'contents: write'; do
+    grep -qF -- "$word" "$T/tag-job" || echo "the tag's job has no '$word'"
+  done
+  for word in 'docker run' 'actions/attest-build-provenance' 'actions/upload-artifact' 'id-token: write' 'attestations: write'; do
+    grep -qF -- "$word" "$T/dry-job" || echo "the dry run's job has no '$word'"
+  done
+  ! grep -qF -- 'contents: write' "$T/dry-job" || echo "the dry run's job may write contents"
+  ! grep -qF -- 'gh release' "$T/dry-job" || echo "the dry run's job makes a release"
+}
+shape=$(workflow_shape "$ROOT/.github/workflows/release.yml")
+same "$P: the workflow's dry run builds and attests, and its tag run only verifies and publishes" "$shape" ""
+
+# Only a green dry run on main with its artifact of the commit is taken; any other is not.
+world
+echo "7 workflow_dispatch $NEW main completed success" > "$STATE/runs"
+echo 7 > "$STATE/artifact-gone"
+run "$TODAY"
+same "$P: a green dry run whose artifact is gone is not taken: a new one is started and the release goes through" \
+  "$RC $(grep -c '^dispatch' "$STATE/events") $(grep -c '^ended workflow_dispatch' "$STATE/events")" "0 1 1"
+has "$P: and it says why" "has no artifact of this commit any more (kept 7 days): not taken"
+world
+echo "7 workflow_dispatch $NEW feature completed success" > "$STATE/runs"
+run "$TODAY"
+same "$P: a green dry run on another branch is not taken" "$RC $(grep -c '^dispatch' "$STATE/events")" "0 1"
+world
+echo "7 workflow_dispatch $NEW main completed success" > "$STATE/runs"
+run "$TODAY"
+same "$P: a green dry run with its artifact is taken as it is" "$RC $(grep -c '^dispatch' "$STATE/events")" "0 0"
+has "$P: and is named" "already green for this commit, with its artifact: https://github.com/example/things/actions/runs/7"
 
 # -- no call without a limit ------------------------------------------------------------------------------------------------------
 P=no_call_to_github_waits_without_a_limit

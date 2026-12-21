@@ -16,8 +16,8 @@ What is here:
 - `release.sh` is the operator's way from the candidate to the published
   release, on their Mac: it has this Mac compile what only a Mac compiles and
   run the tests it can run with nobody, then
-  pushes `main`, runs the workflow as a dry run, asks for the tag's name and
-  pushes the tag ("From the candidate to the release").
+  pushes `main`, runs the workflow as a dry run (the release's one build), asks for the tag's name and
+  pushes the tag, whose run only publishes the dry run's archive ("From the candidate to the release").
 - `build-mac.sh` makes the Mac archive and wheel of a release from its tag; the
   operator runs it on their Mac ("Building the Mac archive").
 - `sign-mac.sh` signs the Mac programs of that archive (and the key holder, the
@@ -59,11 +59,20 @@ Xcode selected as well (`xcodebuild -version` must answer; with only the
 Command Line Tools selected the script stops), because `BUILD-INFO` names
 it.
 
-A release has two builds. The workflow `.github/workflows/release.yml`, on
-a pushed tag `release-*`, makes the x86_64 Linux archive in the image of
+A release has two builds, and the Linux one is built once. The workflow
+`.github/workflows/release.yml`, in the dry run (`workflow_dispatch`, on `main`),
+makes the x86_64 Linux archive in the image of
 `ci/linux/Containerfile` with docker, through `build-in-container.sh`
-(below), and the wheel of the Python package `p_ermit` with it, attests both
-and publishes them as the release named like the tag. The
+(below), and the wheel of the Python package `p_ermit` with it, tests, attests
+both and keeps them as an artifact for 7 days; it publishes nothing. The run of a
+pushed tag `release-*` builds nothing: it takes the artifact of the newest green
+dry run of the tag's commit (a run of this workflow file by `workflow_dispatch` on
+`main`, successful, of that commit, whose artifact is there), verifies the
+attestation of both files for this repository, this workflow, `main` and that
+commit, and publishes them as the release named like the tag. Where there is no
+such dry run, or its artifact has expired, or a file does not verify, it publishes
+nothing and says so; a new dry run is the remedy. The published bytes are the
+tested and attested ones. The
 arm64 macOS archive is not built on GitHub, whose hosted macOS runner gave
 the job no runner: the operator builds it from the same tag on their own Mac
 with `build-mac.sh` (below), and it has no attestation. Each of the two runs
@@ -71,7 +80,7 @@ the workspace tests (`cargo test --workspace --locked --offline`) before it
 packages (`build-mac.sh` not a second time where `release.sh` ran them on
 that Mac for the same commit), and the Linux build runs the repository engine's tests after them,
 because its `preserve` has the engine. A red test is reported and the build goes on, on the Linux build
-(the end of its log and the summary of the run, in the dry run and in the run of a tag) as on the Mac
+(the end of its log and the summary of the dry run) as on the Mac
 (`build-mac.sh`, below); no test of the Linux build is on the gate's list. The release, its assets and how
 a site takes them: `doc/mvp-install.md`, section 4; the Mac archive and the
 package: section 2 there.
@@ -429,11 +438,14 @@ git switch --detach agent/main && sh ci/package/release.sh
 
 The operator's steps, what it prints and how a second run goes on:
 `doc/mvp-install.md`, section 4, "From a release"; what it does in which order:
-the head of the script. Four properties hold it: a release tag is pushed only
+the head of the script. Five properties hold it: a release tag is pushed only
 after a green dry run of the same commit and the typed tag name, a fault
 that a Mac's compiler shows stops the run before any tag, a red test of the
 gate's list stops the run before anything is pushed while every other red test
-is reported and the run goes on, and no call to GitHub waits without a limit.
+is reported and the run goes on, no call to GitHub waits without a limit, and a release
+publishes the archive its dry run built, tested and attested (the script takes only
+a green dry run on `main` whose artifact is there and names it; the workflow's tag
+job has no build and verifies the attestation before it publishes).
 
 **The Mac's tests before the tag.** After the compile and before `main` is
 pushed, `release.sh` clones the candidate into
