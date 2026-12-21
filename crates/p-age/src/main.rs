@@ -201,6 +201,9 @@ fn check(args: &[&str]) -> ExitCode {
     }
 }
 
+/// The most of a certificate chain or a key that is read.
+const TLS_FILE_MAX_BYTES: u64 = 256 * 1024;
+
 type Prepared = (p_age::config::Config, tokio_rustls::TlsAcceptor, std::sync::Arc<p_age::net::Broker>);
 
 /// The configuration, the TLS acceptor and the broker, not yet listening; `effects` false for `page check`.
@@ -209,8 +212,12 @@ fn prepare(path: &std::path::Path, effects: bool) -> Result<Prepared, String> {
     use p_age::tls::server_config;
 
     let config = Config::read(path).map_err(|e| e.to_string())?;
-    let read = |p: &std::path::Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
-    let tls = server_config(&read(&config.tls_cert)?, &read(&config.tls_key)?).map_err(|e| e.to_string())?;
+    // The certificate under the settings rule, the key under the secret-file rule, as p-act's listener has them.
+    let cert =
+        p_ermit::settings::read_checked(&config.tls_cert, TLS_FILE_MAX_BYTES).map_err(|e| format!("tls_cert: {e}"))?;
+    let key = p_ermit::settings::read_secret_checked(&config.tls_key, TLS_FILE_MAX_BYTES)
+        .map_err(|e| format!("tls_key: {e}"))?;
+    let tls = server_config(&cert, &key).map_err(|e| e.to_string())?;
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let broker = if effects { config.build() } else { config.check() }.map_err(|e| e.to_string())?;
     Ok((config, acceptor, broker))

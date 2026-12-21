@@ -561,3 +561,21 @@ fn status_of(view: &p_age::site::Site) -> p_age::core::Status {
         tls_crl: None,
     }
 }
+
+#[test]
+fn the_brokers_log_is_closed_to_other_accounts() {
+    use p_age::log::FileLog;
+    let dir = private_dir();
+    let log = dir.path().join("log.jsonl");
+    // made here, it is the broker's alone, whatever umask the unit has
+    FileLog::open(&log).unwrap();
+    assert_eq!(std::fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
+    // one that others can read is refused, by `serve` and by `page check`, and the refusal names the file
+    mode(&log, 0o644);
+    for refused in [FileLog::open(&log).map(|_| ()), FileLog::check(&log)] {
+        let message = refused.unwrap_err().to_string();
+        assert!(message.contains(&log.display().to_string()) && message.contains("chmod 600"), "{message}");
+    }
+    mode(&log, 0o640);
+    assert!(FileLog::open(&log).is_err(), "readable by the group");
+}

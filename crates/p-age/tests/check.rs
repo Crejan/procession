@@ -195,3 +195,18 @@ fn page_check_reads_the_list_of_services_and_writes_nothing_of_it() {
     write(&list, r#"{"v":1}"#, 0o600);
     refused_alike(root.path(), &config, "is not the broker's list of services");
 }
+
+#[test]
+fn the_brokers_tls_key_is_read_under_the_secret_rule() {
+    // A key its group can read is refused, and the refusal names `tls_key`; `serve` says the same as `check`.
+    let root = root();
+    let config = files(root.path(), "state", "");
+    let key = root.path().join("etc/tls.key");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
+    refused_alike(root.path(), &config, "tls_key: ");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // A certificate its group can write is refused and the refusal names `tls_cert`.
+    let cert = root.path().join("etc/tls.pem");
+    std::fs::set_permissions(&cert, std::fs::Permissions::from_mode(0o664)).unwrap();
+    refused_alike(root.path(), &config, "tls_cert: ");
+}

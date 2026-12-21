@@ -4,6 +4,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -39,22 +40,34 @@ pub trait LogSink: Send {
 pub struct FileLog(File);
 
 impl FileLog {
+    /// Open the log for appending, making it mode 0600 where it is not there. A file that is there must be a regular
+    /// file of root or the running user that its group and others have no permission on: the log says who asks for
+    /// what, and the broker makes no `umask` call, so it does not rely on the unit's. The refusal names the file and
+    /// the remedy.
     pub fn open(path: &Path) -> std::io::Result<FileLog> {
-        OpenOptions::new().create(true).append(true).open(path).map(FileLog)
+        let file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+        closed_to_others(&file, path)?;
+        Ok(FileLog(file))
     }
 
     /// What [`FileLog::open`] would refuse, with nothing made or written: a file that is there is opened for
-    /// appending and closed; for one that is not, its directory must be there. Whether it can be made there is not
-    /// looked at.
+    /// appending, checked and closed; for one that is not, its directory must be there. Whether it can be made there
+    /// is not looked at.
     pub fn check(path: &Path) -> std::io::Result<()> {
         match OpenOptions::new().append(true).open(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
                 if std::fs::metadata(dir)?.is_dir() { Ok(()) } else { Err(std::io::ErrorKind::NotADirectory.into()) }
             }
-            other => other.map(|_| ()),
+            other => other.and_then(|file| closed_to_others(&file, path)),
         }
     }
+}
+
+/// The open file is a regular file of root or the running user, with no permission for its group or for others.
+fn closed_to_others(file: &File, path: &Path) -> std::io::Result<()> {
+    p_ermit::settings::check_open_secret(file, &path.display().to_string(), false)
+        .map_err(|why| std::io::Error::new(std::io::ErrorKind::PermissionDenied, why.to_string()))
 }
 
 /// The entry as it is written: one JSON object and a newline.

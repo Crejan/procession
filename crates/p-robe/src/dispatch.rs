@@ -21,7 +21,7 @@ use crate::audit::{self, Audit, CLIP};
 use crate::json::Record;
 use crate::lock::{self, Fault, Taken, Time};
 use crate::rate::{self, Mode};
-use crate::rules::{ARG_MAX, IDENTITY_LEN_MAX, check_argument, is_token};
+use crate::rules::{ARG_MAX, check_argument, is_token};
 use crate::table::{self, Availability, Env, Verb};
 
 pub const RC_UNAVAILABLE: u8 = 3;
@@ -103,8 +103,8 @@ fn identify(caller: &Caller) -> Result<String, Refusal> {
     if caller.euid != 0 {
         return Err(refuse("no entrance: not running as root", None));
     }
-    if !is_token(user) || user.len() > IDENTITY_LEN_MAX {
-        return Err(refuse("bad identity name", None));
+    if !p_ermit::text::is_login(user) {
+        return Err(refuse(format!("bad identity name: {}", p_ermit::text::LOGIN_RULE), None));
     }
     Ok(user.to_string())
 }
@@ -245,9 +245,11 @@ enum Stop {
     /// The deadline passed before the verb could start.
     Expired(String),
     Unavailable(String),
-    /// A line could not be written; the call does not run (or, after the
-    /// run, its answer is already out and the exit code says so).
+    /// A line could not be written before the verb ran; the call does not run.
     NoAudit(String),
+    /// The done line could not be written after the verb ran: the answer is out, and the call is `failed` (never
+    /// `unavailable`, which says that nothing was started).
+    DoneLost(String),
 }
 
 impl<'a> Dispatcher<'a> {
@@ -306,6 +308,10 @@ impl<'a> Dispatcher<'a> {
             Stop::NoAudit(why) => {
                 let _ = writeln!(err, "probe: unavailable: cannot write the audit line ({})", audit::clip(&why, CLIP));
                 return RC_UNAVAILABLE;
+            }
+            Stop::DoneLost(why) => {
+                let _ = writeln!(err, "probe: failed: the done audit line was lost ({})", audit::clip(&why, CLIP));
+                return RC_FAILED;
             }
             Stop::Refused(refusal) => (RC_REFUSED, "refused", refusal.reason, refusal.identity.unwrap_or(who)),
             Stop::Busy(reason) => (RC_BUSY, "busy", reason, who),
@@ -454,8 +460,10 @@ impl<'a> Dispatcher<'a> {
             done.push(("truncated", "true"));
             done.push(("dropped_lines", dropped.as_str()));
         }
-        self.log("done", &done)?;
-        Ok(rc)
+        match self.log("done", &done) {
+            Err(Stop::NoAudit(why)) => Err(Stop::DoneLost(why)),
+            other => other.map(|()| rc),
+        }
     }
 }
 
@@ -541,15 +549,21 @@ mod tests {
     // -- the entrance --------------------------------------------------
 
     #[test]
-    fn only_a_login_that_came_through_sudo_as_root_is_let_in() {
+    fn probe_takes_every_login_the_decided_grammar_admits() {
         let none = Caller { euid: 0, sudo_user: None, from: None };
         assert_eq!(call(&none, &["sys", "kit"]).rc, RC_REFUSED);
         let not_root = Caller { euid: 1000, sudo_user: Some("jan".into()), from: None };
         assert_eq!(call(&not_root, &["sys", "kit"]).rc, RC_REFUSED);
-        for bad in ["", "Jan", "1jan", "j an", "jan\nevent=done", &"a".repeat(IDENTITY_LEN_MAX + 1)] {
+        for bad in ["", "Jan", "1jan", "j an", "first.last", "jan\nevent=done", &"a".repeat(33)] {
             assert_eq!(call(&sudo(bad), &["sys", "kit"]).rc, RC_REFUSED, "{bad:?}");
         }
-        assert_eq!(call(&sudo("jan"), &["sys", "kit"]).rc, 0);
+        // What the grammar admits runs, and the lock file is the login's name.
+        let dir = crate::testdir::new("locks");
+        for login in ["jan", "jan_k", "_svc", &"a".repeat(32)] {
+            let outcome = call_with(&Memory::default(), &dir, &sudo(login), &["sys", "kit"]);
+            assert_eq!(outcome.rc, 0, "{login}: {}", outcome.err);
+            assert!(dir.join(format!("{login}.lock")).exists(), "{login}");
+        }
     }
 
     #[test]
@@ -685,11 +699,11 @@ mod tests {
     }
 
     #[test]
-    fn a_done_line_that_cannot_be_written_is_reported_by_the_exit_code() {
+    fn a_lost_audit_line_after_the_verb_ran_is_failed_not_unavailable() {
         let dir = crate::testdir::new("locks");
         let sink = Memory { fail_after: Some(1), ..Memory::default() };
         let outcome = call_with(&sink, &dir, &sudo("jan"), &["sys", "kit"]);
-        assert_eq!(outcome.rc, RC_UNAVAILABLE);
+        assert_eq!(outcome.rc, RC_FAILED);
         assert!(outcome.out.contains("\"type\":\"summary\""), "the answer was already given");
     }
 

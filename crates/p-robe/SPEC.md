@@ -110,7 +110,8 @@ rating them is its responsibility.
   this host and cannot reach the dispatcher.
 - **A person**, through the dispatcher under their own login, by a sudo rule
   the site writes for that one path, as today. No approval: the person is
-  there and acts themselves. That grant has nothing to do with agents: which
+  there and acts themselves. The login (`SUDO_USER`) is a person's name in the grammar of `doc/approval-formats.md`,
+  section 2 (`p_ermit::text::is_login`); a call under any other name is refused. That grant has nothing to do with agents: which
   groups' agents may use this service is the `groups` parameter of the
   service's binding in the site project (`doc/approvals.md`, R10), and the
   broker checks it.
@@ -215,8 +216,9 @@ for `procs` and 150 KB for `irq`, are far below.)
 
 **Exit codes.** The dispatcher's own exit code says only what the dispatcher did: 0 it
 ran, 64 refused, 75 busy, 76 expired, 70 a verb was started and gave no usable result (below), 3 the verb cannot run here
-(`rt jitter` is not built: an `error` record goes to standard output) or no audit line could be written (a message on
-standard error). **The tool's
+(`rt jitter` is not built: an `error` record goes to standard output) or the first audit line could not be written, so
+that nothing was started (a message on standard error). A `done` line that cannot be written after the verb ran is 70:
+the answer is out, and the call is `failed`, never `unavailable`. **The tool's
 code never becomes the dispatcher's**; it travels in the output, as `rc`:
 
 | Tool exit | The call | In the output |

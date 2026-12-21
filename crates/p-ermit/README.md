@@ -58,7 +58,10 @@ What may be trusted on a Unix system, checked the same way by every program that
   connection and the requirement's text are on every system, so that what uses them is tested against a model.
 
 - **a program that is started** (`p_ermit::spawn::StdioOnly`): `command.stdio_only()` gives it descriptors 0 to 2 and no
-  other of this process, by marking every one above 2 close-on-exec in the child. On Apple targets `std` sets
+  other of this process, by marking every descriptor from 3 up to the open-file limit, as read when `stdio_only()` is
+  called (at least 256, at most 65536), close-on-exec in the child. Raise the limit, if at all, before building the
+  command. A descriptor above that bound is not marked, so a program that holds more than 65536 descriptors, or makes
+  one without close-on-exec above the limit, is outside this promise. On Apple targets `std` sets
   close-on-exec on a new socket or pipe in a second call, so a spawn on another thread can pass it on otherwise.
 
 Also in the crate: `text::is_login` and `LOGIN_RULE` (a person's name is the login of their Unix account,

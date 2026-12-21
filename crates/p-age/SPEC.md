@@ -468,6 +468,8 @@ is one JSON object, an unknown member refused, a file that anyone but its owner 
 `listen` (a list), `tls_cert`, `tls_key`, `broker_key`, `state_dir`, `log` and `site_ca`; optional: `certificates`, `tls_crl`, `administrators_group`,
 `client_release`, `waiting_per_agent`, `directory_max_age_seconds`, `max_connections` and `max_connections_per_address`. The administrator's verbs read this file too, so every member
 of `administrators_group` needs read access to it, and a `directory_max_age_seconds` out of its range makes every verb exit 2.
+`tls_cert` is read under the same rule as a settings file, and `tls_key` under the secret-file rule (the running
+user's or root's, no permission for group or others); a refusal names the member.
 
 ## What it keeps
 
@@ -537,7 +539,8 @@ of `administrators_group` needs read access to it, and a `directory_max_age_seco
   which person, what became of it. Not the parameters of the action; those are
   in the person's record and the service's. The setting `log` names a file the lines are
   appended to, or is `stderr`: the same JSON lines on standard error, and no
-  file made (a file of that name is written `./stderr`). There an entry is a
+  file made (a file of that name is written `./stderr`). A file it makes is mode
+  0600; it refuses to start on one that group or others can read. There an entry is a
   line that starts with `{`; what the broker says to the operator starts
   with `page`. The `result` of a line is one of: `approval-returned` (the broker never writes `approved`: that is the service's to say),
   `declined`, `expired`, `cancelled`, `refused:<code>` (also `refused:person` and `refused:bad-request`), `approval-lost:<code>`,

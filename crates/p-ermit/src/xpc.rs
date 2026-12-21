@@ -198,8 +198,10 @@ fn open<C: ClientCalls>(
         calls.release_queue(queue);
         return Err("libxpc makes no connection".to_owned());
     };
-    calls.set_handler(connection, handler);
+    // The requirement first, as the listener has it: where libxpc refuses it the caller's handler is never installed
+    // (the connection is given up, so nothing may reach the caller), and one that does nothing stands in.
     let set = calls.require(connection, &requirement);
+    calls.set_handler(connection, if set == 0 { handler } else { Box::new(|_| false) });
     // A connection with a handler is resumed once; also one that is given up must be, to be released.
     calls.resume(connection);
     let client = Client { calls, connection, queue };
@@ -254,6 +256,9 @@ mod tests {
         none: bool,
         /// What the requirement is answered with.
         status: c_int,
+        /// The handler it was given: at `resume` it is handed one event, as libxpc delivers the end of a cancelled
+        /// connection.
+        handler: Arc<Mutex<Option<Handler>>>,
     }
 
     impl Library {
@@ -279,8 +284,9 @@ mod tests {
                 2
             })
         }
-        fn set_handler(&self, _: u8, _: Handler) {
+        fn set_handler(&self, _: u8, handler: Handler) {
             self.note("handler");
+            *self.handler.lock().expect("lock") = Some(handler);
         }
         fn require(&self, _: u8, _: &CStr) -> c_int {
             self.note("require");
@@ -288,6 +294,9 @@ mod tests {
         }
         fn resume(&self, _: u8) {
             self.note("resume");
+            if let Some(handler) = &*self.handler.lock().expect("lock") {
+                handler(Event::End(End::Invalid));
+            }
         }
         fn send(&self, _: u8, _: &[u8]) {
             self.note("send");
@@ -312,7 +321,7 @@ mod tests {
         connection.send(b"x");
         assert_eq!(
             *library.calls.lock().expect("lock"),
-            ["queue", "connection", "handler", "require", "resume", "send"]
+            ["queue", "connection", "require", "handler", "resume", "send"]
         );
         drop(connection);
         assert_eq!(library.calls.lock().expect("lock")[6..], ["cancel", "release", "release queue"]);
@@ -324,6 +333,28 @@ mod tests {
         let refused = Library { status: 22, ..Library::default() };
         assert!(connect_on(&refused).is_err());
         assert_eq!(refused.calls.lock().expect("lock")[4..], ["resume", "cancel", "release", "release queue"]);
+    }
+
+    #[test]
+    fn a_refused_requirement_never_reaches_the_callers_handler() {
+        let reached = Arc::new(Mutex::new(0_u32));
+        let counted = Arc::clone(&reached);
+        let handler: Handler = Box::new(move |_| {
+            *counted.lock().expect("lock") += 1;
+            false
+        });
+        let refused = Library { status: 22, ..Library::default() };
+        assert!(open(refused, "org.example.service", "identifier \"a\"", handler).is_err());
+        assert_eq!(*reached.lock().expect("lock"), 0, "the caller's handler was given an event");
+
+        // Where the requirement is taken, the handler is the caller's: the model does deliver.
+        let counted = Arc::clone(&reached);
+        let handler: Handler = Box::new(move |_| {
+            *counted.lock().expect("lock") += 1;
+            false
+        });
+        let _kept = open(Library::default(), "org.example.service", "identifier \"a\"", handler).expect("a connection");
+        assert_eq!(*reached.lock().expect("lock"), 1);
     }
 
     #[test]
