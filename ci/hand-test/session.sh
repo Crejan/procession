@@ -320,18 +320,23 @@ newest_clean() {
 # from the table. Changes add up against W, never against a limited record. A step of its setup, its named steps or its undo
 # that differs or stops makes it unclean.
 HOLDER_TABLE=$PLEDGE_HAND/holder-steps.table
-# holder_steps FILE: the steps the table names for the file, with commas; nothing where it names none.
-holder_steps() { awk -v f="$1" '$1 == f { print $2 }' "$HOLDER_TABLE" 2> /dev/null; }
-# holder_union FILES...: the steps of all those files, one a line, in order; fails where one of them is in no line.
+# holder_steps FILE: the steps the table names for the file (a line for it, else for its directory), with commas; a dash where
+# no step shows it (it is built into no program a person runs); nothing where the table names none.
+holder_steps() {
+  awk -v f="$1" '$1 == f { print $2; exit } END { }' "$HOLDER_TABLE" 2> /dev/null | grep . && return
+  awk -v f="$1" 'substr($1, length($1)) == "/" && index(f, $1) == 1 { print $2; exit }' "$HOLDER_TABLE" 2> /dev/null
+}
+# holder_union FILES...: the steps of all those files, one a line, in order (none where only files without a step changed);
+# fails where one of them is in no line of the table.
 holder_union() {
   all=''
   for f in "$@"; do
     steps=$(holder_steps "$f")
     [ -n "$steps" ] || return 1
-    all="$all$steps,"
+    [ "$steps" = - ] || all="$all$steps,"
   done
-  [ -n "$all" ] || return 1
   printf '%s\n' "$all" | tr ',' '\n' | grep . | sort -un
+  return 0
 }
 # limited_clean RECORD: a limited record whose every step is as expected, to the end of the run.
 limited_clean() {
@@ -369,9 +374,12 @@ measure_holder() {
   STATE=owed WHY="its code changed since the whole record ${whole##*/} ($b)"
   # What changed since it, and whether the table can say which steps show it.
   (set -f; git -C "$ROOT" diff --name-only "$b" HEAD -- $paths) > "$WORK/holder-files" 2> /dev/null
-  need=$(holder_union $(cat "$WORK/holder-files")) || need=''
-  if [ -z "$need" ]; then
+  if ! need=$(holder_union $(cat "$WORK/holder-files")); then
     WHY="$WHY; a changed file is in no line of the table, so only the whole run shows it"
+    return
+  fi
+  if [ -z "$need" ]; then
+    STATE=covered WHY="${whole##*/} ($b); what changed since is built into no program a person runs ($(tr '\n' ' ' < "$WORK/holder-files" | sed 's/ $//'))"
     return
   fi
   HOLDER_NEED=$(printf '%s' "$need" | tr '\n' ',' | sed 's/,$//')

@@ -390,6 +390,10 @@ check_pages() {
     case " $PLAN_H " in *" $step "*) ;; *) echo "the limited run has the step $step, which the first signed run has not" >> "$tmp/bad" ;; esac
   done
   [ -n "$(table_lines)" ] || echo "holder-steps.table names no file" >> "$tmp/bad"
+  # A file the table gives no step is one no shipped holder is built from: the program's rule of the Makefile does not name the fake.
+  if [ -f "$MAC/Makefile" ] && table_lines | grep -q ' -$'; then
+    ! grep -E '^\$\(PROGRAM\):' "$MAC/Makefile" | grep -q 'FAKE' || echo "holder-steps.table gives the fake no step, and the Makefile builds the program from it" >> "$tmp/bad"
+  fi
   table_lines | while read -r file steps; do
     case "$file" in
       crates/p-ledge/mac/src/*|crates/p-ledge/mac/service/*) ;;
@@ -399,7 +403,7 @@ check_pages() {
     for step in $PLAN_H; do
       case ",$steps," in *",$step,"*) in_order="${in_order:+$in_order,}$step" ;; esac
     done
-    [ "$in_order" = "$steps" ] || echo "holder-steps.table: the steps of $file are $steps, and those of the page in its order $in_order" >> "$tmp/bad"
+    [ "$steps" = - ] || [ "$in_order" = "$steps" ] || echo "holder-steps.table: the steps of $file are $steps, and those of the page in its order $in_order" >> "$tmp/bad"
     for step in $(printf '%s' "$steps" | tr ',' ' '); do
       case " $LIMITED_SETUP $LIMITED_UNDO " in *" $step "*) echo "holder-steps.table: step $step of $file is in the limited run's setup or undo" >> "$tmp/bad" ;; esac
     done

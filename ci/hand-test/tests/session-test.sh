@@ -43,6 +43,7 @@ cp "$ROOT/crates/p-ledge/mac/hand-test/found.sh" "$ROOT/crates/p-ledge/mac/hand-
 echo one > "$REPO/crates/p-ledge/mac/dialog/window/Window.swift"
 echo one > "$REPO/crates/p-ledge/mac/src/Holder.swift"
 for name in Call Desk Words; do echo one > "$REPO/crates/p-ledge/mac/src/$name.swift"; done
+mkdir -p "$REPO/crates/p-ledge/mac/src/fake" && echo one > "$REPO/crates/p-ledge/mac/src/fake/Server.swift"
 cp "$ROOT/crates/p-ledge/mac/hand-test/holder-steps.table" "$PH/"
 echo one > "$REPO/crates/p-ledge/mac/Makefile"
 echo one > "$REPO/crates/p-ledge/src/backup.rs"
@@ -560,10 +561,10 @@ holder_is() { hold | grep -q "^ *$1  *the key holder itself"; }
 fresh
 echo "# the commit the whole run saw" >> "$REPO/ci/neutral" && commit h0
 B=$(g rev-parse HEAD)
-echo two > "$REPO/crates/p-ledge/mac/src/Call.swift" && commit h1
+echo two > "$REPO/crates/p-ledge/mac/src/Call.swift" && echo two > "$REPO/crates/p-ledge/mac/src/fake/Server.swift" && commit h1
 C1=$(g rev-parse HEAD)
 rec_whole "$B" 20260102T000100Z
-check "$NAME: with a whole record and a change the table names, it says which steps are owed, the command and the minutes" \
+check "$NAME: with a whole record and a change the table names (the fake beside it, built into no program), it says which steps are owed, the command and the minutes" \
   'holder_is owed && grep -q "owed above for steps 20,21,22 of its run alone, has a run of its own, about 9 minutes of a person.*sh hand-test/run.sh --steps 20,21,22\$" "$T/out" || { cat "$T/out"; false; }'
 rec_limited "$C1" 20260102T000200Z 20,21,22
 check "$NAME: a limited record of those steps at the changed commit counts, on top of the whole one" \
@@ -585,6 +586,17 @@ check "$NAME: a run that stopped before its named steps were run is unclean" 'ho
 check "$NAME: a record with the heading of a whole run is no limited one" 'holder_is owed || { cat "$T/out"; false; }'
 rm -f "$RECORDS"/holder-steps-*.log
 
+# A whole record on another line of commits: the limited record's commit does not descend from it.
+g checkout -q -b elsewhere "$B" && echo side > "$REPO/crates/p-ledge/mac/src/Desk.swift" && commit side
+SIDE=$(g rev-parse HEAD)
+g checkout -q - && git -C "$REPO" branch -q -D elsewhere
+rm -f "$RECORDS"/first-approval-*.log
+rec_whole "$SIDE" 20260102T000100Z
+rec_limited "$C1" 20260102T000200Z 20,21,22
+check "$NAME: a record whose commit does not descend from the whole record's is not counted" 'holder_is owed || { cat "$T/out"; false; }'
+rm -f "$RECORDS"/first-approval-*.log "$RECORDS"/holder-steps-*.log
+rec_whole "$B" 20260102T000100Z
+
 # A change after the limited run, and a limited run on top of another one.
 rec_limited "$C1" 20260102T000200Z 20,21,22
 echo two > "$REPO/crates/p-ledge/mac/src/Words.swift" && commit h2
@@ -603,14 +615,12 @@ rec_limited "$C3" 20260102T000400Z 16,20,21,22,25
 check "$NAME: a changed file in no line of the table is shown by the whole run alone" \
   'holder_is owed && grep -q "no line of the table" "$T/out" && grep -q "has a run of its own, about 70 minutes of a person.*sh hand-test/run.sh\$" "$T/out" || { cat "$T/out"; false; }'
 
-# A record whose commit does not lead on from the whole one.
-rm -f "$RECORDS"/holder-steps-*.log
-echo three > "$REPO/crates/p-ledge/mac/src/Holder.swift" && commit h4
-g checkout -q "$B" && echo side > "$REPO/crates/p-ledge/mac/src/Desk.swift" && commit side
-SIDE=$(g rev-parse HEAD)
-g checkout -q - 
-rec_limited "$SIDE" 20260102T000500Z 16,20,21,22,25
-check "$NAME: a record whose commit does not descend from the whole record's is not counted" 'holder_is owed || { cat "$T/out"; false; }'
+# What changed since the whole record is built into no program a person runs: nothing is owed.
+rm -f "$RECORDS"/holder-steps-*.log "$RECORDS"/first-approval-*.log
+rec_whole "$(g rev-parse HEAD)" 20260102T000600Z
+echo three > "$REPO/crates/p-ledge/mac/src/fake/Server.swift" && commit h5
+check "$NAME: a change of the fake alone owes nothing" 'holder_is covered && grep -q "built into no program a person runs" "$T/out" || { cat "$T/out"; false; }'
+
 
 # writes SCRIPT WORDS: the script has the words the driver reads in its records.
 writes() { grep -qF -- "$2" "$ROOT/$1" || bad "$1 does not write: $2"; }
