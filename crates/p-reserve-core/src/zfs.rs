@@ -30,7 +30,7 @@ pub const MAX_FILE_BYTES: u64 = 64 << 20;
 pub const MAX_SCAN_ENTRIES: usize = 20_000;
 /// How long a `zfs`, `mount` or `umount` command may take.
 const COMMAND_DEADLINE: Duration = Duration::from_secs(60);
-/// The most of a command's output that is read.
+/// The most of a command's output that is read; more is a failure, never a shorter list.
 const COMMAND_OUTPUT: u64 = 4 * 1024 * 1024;
 
 /// What a source on ZFS asks of the host. Each answer is the words of a failure, for a log line; a command that did
@@ -100,7 +100,7 @@ impl System {
         if status {
             Ok(out.lines().map(str::to_owned).collect())
         } else {
-            Err(format!("zfs {} failed: {}", args.first().copied().unwrap_or(""), out.trim()))
+            Err(format!("zfs {} failed: {}", args.first().copied().unwrap_or(""), crate::text::for_log(out.trim())))
         }
     }
 }
@@ -126,13 +126,21 @@ impl Zfs for System {
     fn mount(&self, snapshot: &str, at: &Path) -> Result<(), String> {
         let at = at.to_str().ok_or("the mount point is not UTF-8")?;
         let (ok, out) = run(&self.mount, &["-t", "zfs", "-o", "ro", snapshot, at])?;
-        if ok { Ok(()) } else { Err(format!("mount of {snapshot} failed: {}", out.trim())) }
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("mount of {} failed: {}", crate::text::shown(snapshot), crate::text::for_log(out.trim())))
+        }
     }
 
     fn unmount(&self, at: &Path) -> Result<(), String> {
         let at = at.to_str().ok_or("the mount point is not UTF-8")?;
         let (ok, out) = run(&self.umount, &[at])?;
-        if ok { Ok(()) } else { Err(format!("umount of {at} failed: {}", out.trim())) }
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("umount of {} failed: {}", crate::text::shown(at), crate::text::for_log(out.trim())))
+        }
     }
 
     fn mounts_below(&self, root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -168,7 +176,10 @@ fn unescape_mount_point(field: &[u8]) -> PathBuf {
     PathBuf::from(std::ffi::OsStr::from_bytes(&bytes))
 }
 
-/// Run `program` with `args`, a clean environment and a deadline; whether it exited 0 and its output (both streams).
+/// Run `program` with `args`, a clean environment and a deadline; whether it exited 0 and the stream that matters, as
+/// printed: standard output where it did, standard error where it did not. A reader parses it, so it is never escaped
+/// or clipped here (the words of a failure are escaped where they go into a message), and output that is longer than
+/// [`COMMAND_OUTPUT`] or not UTF-8 is an error, not a shorter or a changed list.
 fn run(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
     let shown = program.display();
     let mut child = Command::new(program)
@@ -186,7 +197,7 @@ fn run(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(stream) = stream {
-                let _ = stream.take(COMMAND_OUTPUT).read_to_end(&mut bytes);
+                let _ = stream.take(COMMAND_OUTPUT + 1).read_to_end(&mut bytes);
             }
             bytes
         })
@@ -208,11 +219,16 @@ fn run(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     let status = status?;
-    let mut text = String::from_utf8_lossy(&out).into_owned();
-    if !status.success() {
-        text = String::from_utf8_lossy(&err).into_owned();
+    let bytes = if status.success() { out } else { err };
+    if bytes.len() as u64 > COMMAND_OUTPUT {
+        return Err(format!("{shown} printed more than {COMMAND_OUTPUT} bytes"));
     }
-    Ok((status.success(), crate::text::for_log(&text)))
+    let text = if status.success() {
+        String::from_utf8(bytes).map_err(|_| format!("{shown} printed text that is not UTF-8"))?
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    Ok((status.success(), text))
 }
 
 /// Whether `name` can name a dataset in a configuration: components of letters, digits and `_ . : -` joined by `/`,
@@ -416,5 +432,36 @@ mod tests {
         let system = System::with("/nonexistent", "/nonexistent", "/nonexistent", &table);
         let points = system.mounts_below(Path::new(MOUNT_ROOT)).expect("table");
         assert_eq!(points, [PathBuf::from("/mnt/restic-snap/dpool/home"), PathBuf::from("/mnt/restic-snap/dpool/a b")]);
+    }
+
+    /// A `zfs` and a `mount` that print what the real ones print: one name to a line, every line ended by a newline.
+    /// 120 snapshots are more than the clip of a log line held.
+    #[test]
+    fn a_zfs_source_is_read_from_the_newest_snapshot_of_a_real_listing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (zfs, mount, mounted) = (dir.path().join("zfs"), dir.path().join("mount"), dir.path().join("mounted"));
+        p_ermit::spawn::stand_in::write(
+            &zfs,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *snapshot*) i=1; while [ $i -le 120 ]; do printf 'tank/homes@auto-%03d\\n' $i; i=$((i+1)); done ;;\n\
+             list*) printf 'tank/homes\\ntank/homes/alice\\ntank/homes/bob\\n' ;;\n\
+             get*) printf '/tank/homes\\n' ;;\n\
+             esac\n",
+            0o700,
+        );
+        p_ermit::spawn::stand_in::write(
+            &mount,
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$5\" > {}\n", mounted.display()),
+            0o700,
+        );
+        let system = System::with(&zfs, &mount, "/nonexistent", dir.path().join("mounts"));
+
+        let newest = system.newest_snapshot("tank/homes").expect("list").expect("a snapshot");
+        assert_eq!(newest, "tank/homes@auto-120");
+        assert_eq!(system.children("tank/homes").expect("list"), ["tank/homes/alice", "tank/homes/bob"]);
+        assert_eq!(system.mountpoint("tank/homes").expect("get"), Some(PathBuf::from("/tank/homes")));
+        system.mount(&newest, dir.path()).expect("mount");
+        assert_eq!(fs::read_to_string(&mounted).expect("what mount was given"), "tank/homes@auto-120\n");
     }
 }
