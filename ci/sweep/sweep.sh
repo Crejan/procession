@@ -155,6 +155,8 @@
 #                        that directory's tests/ that reach the file (ci/sweep/flows.py: a test that names the file, or a
 #                        script that names it, and so on; every test of the directory where none does, which is the case
 #                        for a file nothing names); flow-ci-session also where a hand script of any of them changed.
+#                        A change of ci/runner/account-trial.sh or its reading library runs flow-ci-account-trial-parse only
+#                        (what the script reads from text, against sample text; the rest of that script is the operator's, on a Mac).
 #                        The full set runs every flow test.
 #                        They run side by side, three at a time, the three longest first, each under a TMPDIR of its
 #                        own with a short name, which control-run's socket needs; their lines come once all have ended,
@@ -779,6 +781,7 @@ else
       *.md) ;;
       ci/linux/*|ci/package/*) linux_ci=1 ;;
       ci/sweep/*) sweep_ci=1 ;;
+      ci/runner/account-trial*.sh) hand_files="$hand_files ci/hand-test/tests/account-trial-parse-test.sh" ;;
       ci/hand-test/*|crates/*/mac/hand-test/*)
         hand_files="$hand_files $f"
         case "$f" in */hand-test/tests/*) ;; *) hand_script=1 ;; esac ;;

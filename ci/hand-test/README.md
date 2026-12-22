@@ -634,15 +634,38 @@ There are two forms of entering the account, and the trial's first question is w
 them keeps the account's processes out of the operator's GUI session. Form (i),
 `sudo -u procession-ci`, changes the uid and nothing else: the processes keep the
 bootstrap namespace and the audit session of the person's login, and `launchctl managername`
-says `Aqua` (seen on macOS 27.3). Form (ii), `sudo launchctl asuser UID sudo -u procession-ci`,
-starts them in the account's own domain, where `managername` should say `Background`.
+says `Aqua`. Form (ii), `sudo launchctl asuser UID sudo -u procession-ci`, starts them in the
+account's own domain, where `managername` says `Background`.
+
+What a Mac showed (macOS 27.3, 2026-12-22): in form (i) `managername` is `Aqua`, the audit
+session of the account's process is the person's own (flags `has_graphic_access`, `has_tty`,
+`has_console_access`, `has_authenticated`) and the account reads the person's pasteboard. In
+form (ii) `managername` is `Background`, the audit session is one of its own (flags empty), the
+pasteboard is not reachable, and the responsible process is still the person's terminal program.
+Form (ii) also brings up the account's launchd domain `user/UID`, and with it macOS's per-user
+agents running as the account (`distnoted`, `mdbulkimport`, `cfprefsd`, `pkd`, `lsd`, `trustd`,
+`secd`, `containermanagerd`). They are the system's: `pkill` ends them and launchd starts them
+again, and `sudo launchctl bootout user/UID` exited 0 while a `sudo launchctl print user/UID`
+right after it still succeeded. What brings the domain back is not known; `account` and
+`cleanup` record readings that show it.
+
+The scripts treat those agents as follows. A process of the account is an agent of its launchd
+domain where its parent is pid 1, its executable's name is on the short list in
+`ci/runner/account-trial-read.sh` (the eight above), and, where `ps` gives an absolute path,
+the path lies under `/usr/sbin/`, `/usr/libexec/` or `/System/`. Such processes are listed in the
+record under one heading, do not stop `trial`, are no difference in `cleanup` and are never ended
+in a loop. Every other process of the account stops `trial` and is ended by `cleanup`. A process
+named like an agent that fails the parent or path test is said not to be one and is treated as any
+other. It is a list and not a rule because the account can load a job of its own into its domain
+under any label, with parent 1 as well; the list grows by what a Mac shows.
 `account` enters the account once in each form and records four lines for each:
 `launchctl managername`; the audit session of a process of the account, from
 `sudo launchctl procinfo`, against that of the operator's shell; the responsible path
 `procinfo` names; and whether `pbpaste` as the account gives the digest of the operator's own
-pasteboard (only that comparison is recorded, never the contents or a digest). A line the
-Mac does not print is `not shown`, never `ok`, and the whole `procinfo` output of the account's
-process is in the record. These are readings, not checks, and they decide how the runner is
+pasteboard (only that comparison is recorded, never the contents or a digest). Where a number
+cannot be extracted from `procinfo`, the lines of its output that name audit, session, asid or
+responsible are printed in its place (those lines only, also for the operator's own shell), and
+the whole `procinfo` output of the account's process is in the record. These are readings, not checks, and they decide how the runner is
 started; only one line is compared: form (ii) with `Aqua` or `LoginWindow` is a `DIFFERS`.
 Put some text in the pasteboard before `account`, or the pasteboard line says `not shown`.
 
@@ -650,7 +673,11 @@ Put some text in the pasteboard before `account`, or the pasteboard line says `n
   then for the new account's password (sysadminctl asks it on the terminal; it is the
   person's to choose and is not needed again), and checks one line each: not in `admin`,
   UniqueID 501 or above, home mode `drwx------`, and what `sudo -u` into it gives;
-  then the readings of the two forms above (about 40 seconds). On an account that is
+  then the readings of the two forms above (about 40 seconds), and after form (ii) the
+  readings of its launchd domain: a look at the account's processes, one
+  `sudo launchctl bootout user/UID`, four looks over nine seconds, one
+  `sudo launchctl print user/UID`, one more look. They are findings, never differences, and
+  answer whether `bootout` empties the domain and what brings it back. On an account that is
   there it only checks and reads.
 - `probe` (about 5 minutes, reads only): what other accounts read of the person's files
   outside the home (a file is listed only where another account can reach it along its
@@ -669,15 +696,18 @@ Put some text in the pasteboard before `account`, or the pasteboard line says `n
   `cargo fetch --locked` and every step of `sh ci/sweep/sweep.sh --test-steps` (in form (ii)
   where a reading at its start gives `Background`, else in form (i); the line `FORM` at its
   start and the `RESULT` say which and why; `--form sudo` or `--form asuser` forces one), each as
-  `release.sh` step 3 runs it, under `time -l` and `taskpolicy -b`. One line for each
+  `release.sh` step 3 runs it, under `time -l` and `taskpolicy -b`. The agents of the account's
+  launchd domain are listed and do not stop it. One line for each
   step: exit code, seconds, peak resident bytes, and where the same step stands in the
   newest `~/procession-archives/before-tag/*-tests`. A red step does not stop it. Ctrl-C
   ends the account's processes, takes away the crontab line it made and writes what was
   measured.
-- `cleanup` (1 minute): takes away the trial directory, `.cargo`, `.rustup` and the
-  processes of the account, and the account's launchd domain `user/UID` where form (ii)
-  left it loaded; `--remove-account` (asked once more, by name) deletes the account and
-  its home.
+- `cleanup` (1 minute): boots out the account's launchd domain `user/UID` first, looks four
+  times over nine seconds (with `ps`, no `launchctl` call in between), ends the account's
+  processes that are no agents of that domain, reads the domain once with
+  `sudo launchctl print user/UID` and looks once more (readings, no difference), then takes
+  away the trial directory, `.cargo` and `.rustup`; `--remove-account` (asked once more, by
+  name) deletes the account and its home.
 
 Two facts hold for every subcommand that starts anything in the account. The account's
 processes have no terminal: each command runs in a session of its own (a small `perl`,
@@ -706,6 +736,11 @@ back. Exit code: 0 as expected (the trial: it ran through), 1 a difference or a 
   end by themselves and leave nothing behind. What a run left it tells by a mark
   of its own in the names of the test directories (`PL_TEST_RUN`); it lists and
   removes no directory of another run.
+- `ci/hand-test/tests/account-trial-parse-test.sh`: what `ci/runner/account-trial.sh` reads
+  from text (which processes of the account are agents of its launchd domain, the audit
+  session, uid, flags and responsible pid of `procinfo`), against sample text of what a Mac
+  printed; it runs on any system and shows nothing of macOS or `launchctl`. The landing check
+  runs it where `account-trial.sh` or `account-trial-read.sh` changed.
 - `ci/hand-test/tests/pty-check-test.sh`: the tests of the script's own flow, against a
   stand-in for `cargo`; they run on any system. They show nothing of `cargo`, a
   pty or macOS.

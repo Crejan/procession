@@ -32,8 +32,12 @@
 #            process of the account (from sudo launchctl procinfo, read while it lives) against that of this shell; the
 #            responsible path procinfo names; and whether the account's pbpaste digest equals the person's own. They are
 #            readings for the runner's design, not compared, except one: form (ii) with managername Aqua or LoginWindow is a
-#            DIFFERS (it does not leave the person's session). A line procinfo does not print is "not shown", never "ok", and
-#            the whole procinfo output of the account's process goes into the record. sysadminctl asks for the new account's password on the terminal: the person chooses
+#            DIFFERS (it does not leave the person's session). Where a number cannot be extracted from procinfo, the lines of
+#            it that name audit, session, asid or responsible are printed in its place (those lines only, never "ok"); the whole
+#            procinfo output of the account's process goes into the record. After form (ii) the account's launchd domain is
+#            read, as findings: a look at its processes, one sudo launchctl bootout user/UID, four looks over nine seconds, one
+#            sudo launchctl print user/UID, one look; they answer whether bootout empties the domain and what brings it back.
+#            sysadminctl asks for the new account's password on the terminal: the person chooses
 #            it and needs it never again (sudo -u takes the person's own password). This script never reads, stores, prints
 #            or generates it. On an account that is there, it changes nothing and checks only.
 #   probe    reads only. What other accounts read today of the person's files outside the home: a file is listed only where
@@ -59,11 +63,14 @@
 #            Mac is kept awake; Ctrl-C ends it. The record copies the set-up record, the summary and the last 60 lines of
 #            the log of each red step into this script's own record, and names where the same step stands in the person's own
 #            account (the newest ~/procession-archives/before-tag/*-tests). Before any step it checks that the account's
-#            processes have no terminal (a line `no terminal: ok`). It runs in form (ii) where a reading at its start (one
+#            processes have no terminal (a line `no terminal: ok`). The agents of the account's launchd domain (below) are listed
+#            and do not stop it. It runs in form (ii) where a reading at its start (one
 #            launchctl managername in that form) gives Background, else in form (i); the line FORM near its start and the
 #            RESULT say which and why. --form sudo or --form asuser forces one (asuser stops where that form does not run).
-#   cleanup  takes away the account's trial directory, .cargo and .rustup and its processes, and checks that nothing of it is
-#            left. With --remove-account (asked once more, by name) it deletes the account and its home as well. Where
+#   cleanup  boots out the account's launchd domain first (sudo launchctl bootout user/UID), looks four times over nine seconds
+#            (ps only, no launchctl call between), ends the account's processes that are no agents of that domain, reads the
+#            domain once (sudo launchctl print user/UID) and looks once more (readings, no DIFFERS), then takes away the
+#            account's trial directory, .cargo and .rustup, and checks that nothing of it is left. With --remove-account (asked once more, by name) it deletes the account and its home as well. Where
 #            nothing is there it says so and ends with 0.
 #   home     makes the person's own home mode 0700. It reads and prints first the modes of the home, $HOME/dev and
 #            $HOME/.config, the ACL line and whether the account can list the home, says what it is about to change, asks
@@ -78,9 +85,19 @@
 # (user/UID, the account's own), which should say Background and carry another audit session. Both go through the no-terminal
 # helper (as_acct above), and sudo -k still ends every run. Whether a session is the person's matters for what a step can reach
 # that POSIX modes do not guard: the person's windows, pasteboard and what Terminal holds through TCC. The readings of account
-# decide how the runner is started; they are a recorded fact, not a check. Form (ii) leaves, besides processes and files that
-# cleanup removes as before, possibly the account's launchd domain user/UID: cleanup looks for it and, where it is loaded after
-# the processes are gone, boots it out (sudo launchctl bootout user/UID) and says so.
+# decide how the runner is started; they are a recorded fact, not a check. Form (ii) brings up the account's launchd domain,
+# user/UID, and with it macOS's per-user agents that run as the account.
+#
+# THE AGENTS OF THE DOMAIN. A process of the account is "an agent of its launchd domain" where all hold: its parent is pid 1;
+# its executable's name is on the list AGENT_NAMES of account-trial-read.sh (distnoted, mdbulkimport, cfprefsd, pkd, lsd, trustd,
+# secd, containermanagerd); and, where ps gives an absolute path for it, the path lies under /usr/sbin/, /usr/libexec/ or /System/.
+# Such processes are listed in the record under one heading, do not stop `trial`, are no DIFFERS in cleanup and are never ended
+# in a loop: ending them only makes launchd start them again. Every other process of the account stops `trial`, is ended by
+# cleanup, and is a DIFFERS if it stays. A process named like an agent that fails the parent or the path test is said to be
+# "not an agent" and is treated as any other. WHY A LIST AND NOT A RULE: the account can load a job of its own into its domain
+# under any label, and such a job has parent 1 as well, so no rule on parent, label or owner lets the system's programs through
+# and keeps the account's own out; only named system programs from a system directory pass, and the list grows by what a Mac
+# shows. The looks are `ps` (the list pgrep reads, with the parent and the path), never a launchctl call.
 #
 # WHAT IT CHANGES: the account procession-ci (and nothing of any other account), the one mode of the person's home (home),
 # and its records. Every sudo of it is for the account's own files and processes or for creating or deleting the account,
@@ -88,10 +105,16 @@
 # No password, token or key is read, generated, written or printed; the output of gh is held back from the record where it
 # looks like a token. No runner is registered here.
 #
-# SEEN ON A MAC: account and probe ran on macOS 27.3 on 2026-12-22. `launchctl managername` in the account, started by
-# sudo -u (form (i)) from the person's terminal without a controlling terminal, says Aqua: the account's processes are in the
-# person's GUI session. What form (ii) gives, and the audit session, responsible path and pasteboard readings of both, are not
-# seen yet: the next run of account records them.
+# SEEN ON A MAC (macOS 27.3, 2026-12-22): form (i), sudo -u: launchctl managername says Aqua, the audit session of the account's
+# process is the person's own (the flags has_graphic_access, has_tty, has_console_access, has_authenticated), and the account
+# reads the person's pasteboard. Form (ii), sudo launchctl asuser: managername Background, an audit session of its own (flags
+# empty), the pasteboard is not reachable; the responsible process is still the person's terminal program. Form (ii) brought up
+# the domain user/UID and with it agents running as the account (distnoted, mdbulkimport, cfprefsd, pkd, lsd, trustd, secd,
+# containermanagerd), which stopped `trial` at its first check; pkill ended them and launchd started distnoted again; `sudo
+# launchctl bootout user/UID` exited 0, and a `sudo launchctl print user/UID` right after it still succeeded and an agent was
+# there with another pid (whether the print brought the domain back is not known: the readings of account and cleanup are made
+# to show it). The first version of the parser for the audit session looked for a line with "audit" and "session" together and
+# missed procinfo's group "audit info" with its line "session id", so both forms printed "not shown".
 #
 # WHAT IT DOES NOT SHOW: the trial runs the steps as a standard account by sudo; it does not show a runner started by the
 # runner's own service, a job from GitHub, or a login of the account through the window server. A step that waits for a
@@ -182,6 +205,10 @@ case "$SUB" in probe|trial) [ -n "$GH" ] || refuse "gh (the GitHub CLI) is not o
 HERE=$(cd "$(dirname "$0")" && pwd -P) || refuse "cannot find this script"
 TOP=$(cd "$HERE/../.." && pwd -P) || refuse "cannot find the checkout of this script"
 [ "$(git -C "$TOP" rev-parse --show-toplevel 2> /dev/null)" = "$TOP" ] || refuse "$TOP is not the top of a git checkout"
+# What is read from text (the agents of the account's launchd domain, procinfo's audit and responsible lines) lives beside this
+# script, where a test runs it against sample text.
+[ -r "$HERE/account-trial-read.sh" ] || refuse "$HERE/account-trial-read.sh is not there: it belongs to this script"
+. "$HERE/account-trial-read.sh"
 
 ARCHIVES=$HOME/procession-archives
 RECORDS=$ARCHIVES/hand-checks
@@ -380,22 +407,78 @@ drop_sudo() {
   fi
 }
 
-# kill_acct: every process of the account is ended; then looks that none is left.
+# acct_scan FILE: the account's processes, classified (proc_class: agent, lookalike, other), into FILE. ps reads the same list
+# pgrep does and gives the parent and the path as well. No launchctl call: a look must not disturb what it looks at.
+acct_scan() { ps -ww -U "$ACCT" -o pid= -o ppid= -o comm= 2> /dev/null | proc_class > "$1"; }
+
+# agents_report FILE WHEN: the agents of the account's launchd domain in FILE, under one heading in the record.
+agents_report() {
+  class_lines "$1" agent > "$WORK/agents.lines"
+  [ -s "$WORK/agents.lines" ] || return 0
+  say "agents of the launchd domain of $ACCT $2 (parent 1, a system program of the list in account-trial-read.sh; launchd starts them again when they end, so they are not ended, do not stop the trial and are no difference):"
+  quote "$WORK/agents.lines"
+}
+
+# kill_acct: every process of the account that is no agent of its launchd domain is ended (TERM, then KILL after ten seconds);
+# then looks that none is left. The agents are listed and left alone: ending them only makes launchd start them again.
 kill_acct() {
   acct_exists || return 0
-  if pgrep -U "$ACCT" > /dev/null 2>&1; then
-    sudo pkill -U "$ACCT" > /dev/null 2>&1
+  acct_scan "$WORK/ka.cls"
+  if [ -n "$(class_pids "$WORK/ka.cls")" ]; then
+    sudo kill $(class_pids "$WORK/ka.cls") > /dev/null 2>&1
     n=0
-    while pgrep -U "$ACCT" > /dev/null 2>&1 && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
-    if pgrep -U "$ACCT" > /dev/null 2>&1; then sudo pkill -KILL -U "$ACCT" > /dev/null 2>&1; sleep 1; fi
+    while [ -n "$(class_pids "$WORK/ka.cls")" ] && [ "$n" -lt 10 ]; do sleep 1; acct_scan "$WORK/ka.cls"; n=$((n + 1)); done
+    if [ -n "$(class_pids "$WORK/ka.cls")" ]; then sudo kill -KILL $(class_pids "$WORK/ka.cls") > /dev/null 2>&1; sleep 1; acct_scan "$WORK/ka.cls"; fi
   fi
-  if pgrep -U "$ACCT" > /dev/null 2>&1; then
+  if [ -n "$(class_pids "$WORK/ka.cls")" ]; then
     say "still running as $ACCT:"
-    pgrep -lU "$ACCT" | sed 's/^/  | /' | tee -a "$LOG"
+    class_lines "$WORK/ka.cls" rest > "$WORK/ka.lines"
+    quote "$WORK/ka.lines"
+    agents_report "$WORK/ka.cls" "(not ended)"
     return 1
   fi
-  say "no process of $ACCT is left"
+  say "no process of $ACCT is left, apart from the agents of its launchd domain"
+  agents_report "$WORK/ka.cls" "(not ended)"
   return 0
+}
+
+# -- the account's launchd domain: readings ----------------------------------------------------------------------------------
+# Form (ii) brings up user/UID. What ends it and what brings it back is not known (a bootout that exits 0 was followed by a
+# domain that was loaded again and an agent with a new pid): so each step is one call and a look, in this order, and the lines
+# are recorded readings (findings), never a DIFFERS. A look is acct_scan and nothing else: no launchctl call between a bootout
+# and the looks that follow it.
+domain_uid_ok() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$1" -ge 501 ] && [ "$1" != "$(id -u)" ]
+}
+# take_look WHEN: one look at the account's processes, recorded.
+take_look() {
+  acct_scan "$WORK/look.cls"
+  note "reading: look $1: $(class_summary "$WORK/look.cls")"
+}
+# domain_bootout UID: `sudo launchctl bootout user/UID` (the first call, before any process is ended), then four looks over about
+# nine seconds with nothing else in between.
+domain_bootout() {
+  if ! domain_uid_ok "$1"; then note "reading: the launchd domain of $ACCT is not read (its uid is \"$1\")"; return 0; fi
+  sudo launchctl bootout "user/$1" > "$WORK/bo.out" 2>&1
+  _brc=$?
+  _bw=$(why "$WORK/bo.out")
+  note "reading: sudo launchctl bootout user/$1 ended with $_brc (${_bw:-no output})"
+  take_look "at once after the bootout"
+  for t in 3 6 9; do sleep 3; take_look "$t s after the bootout"; done
+}
+# domain_print UID: ONE `sudo launchctl print user/UID`, recorded as loaded or not, then one look: whether the domain is back after
+# the print shows in that look.
+domain_print() {
+  domain_uid_ok "$1" || return 0
+  sudo launchctl print "user/$1" > /dev/null 2>&1
+  _dprc=$?
+  if [ "$_dprc" = 0 ]; then
+    note "reading: sudo launchctl print user/$1 (once): the domain is loaded"
+  else
+    note "reading: sudo launchctl print user/$1 (once): the domain is not loaded (exit $_dprc)"
+  fi
+  take_look "right after that print"
 }
 
 # cron_gone: the one crontab line the trial makes is not there.
@@ -495,9 +578,38 @@ sleep 15
 '
 EMPTY_SHA=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 
-# The line of a launchctl procinfo output that names the audit session, and the number in it.
-audit_line() { grep -iE 'audit.*session|session.*audit|asid' "$1" 2> /dev/null | head -n 1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
-audit_val() { printf '%s\n' "$1" | sed -n 's/.*[=:][[:space:]]*\(0x[0-9a-fA-F][0-9a-fA-F]*\|[0-9][0-9]*\)[^0-9a-fA-Fx]*$/\1/p' | head -n 1; }
+# audit_note WHAT ACCT_PROCINFO SHELL_PROCINFO EXIT: the audit session of the account's process against this shell's, and the
+# responsible process, as findings. A number that cannot be extracted gives the raw lines of procinfo with audit, session, asid or
+# responsible (those lines only, never the whole output of this shell's) instead of "not shown".
+audit_note() {
+  _ac=$(audit_read "$2")
+  _me=$(audit_read "$3")
+  _asid=${_ac%%|*} _r=${_ac#*|}
+  _auid=${_r%%|*} _afl=${_r#*|}
+  _msid=${_me%%|*} _r=${_me#*|}
+  _muid=${_r%%|*} _mfl=${_r#*|}
+  if [ -n "$_asid" ] && [ -n "$_msid" ]; then
+    if [ "$_asid" = "$_msid" ]; then _cmp="the same session as this shell"; else _cmp="a different session from this shell"; fi
+    note "$1: audit session of the account's process: id $_asid, uid ${_auid:-not shown}, flags ${_afl:-none}; of this shell: id $_msid, uid ${_muid:-not shown}, flags ${_mfl:-none}: $_cmp (procinfo exit $4)"
+  else
+    note "$1: audit session: the number is not extracted (account's process: \"${_asid:-not shown}\", this shell: \"${_msid:-not shown}\"; procinfo exit $4); the lines of procinfo that name audit, session, asid or responsible follow"
+    raw_report "the account's process" "$2"
+    raw_report "this shell" "$3"
+  fi
+  _rr=$(resp_read "$2")
+  _rp=${_rr%%|*} _rl=${_rr#*|}
+  note "$1: responsible process of the account's process: pid ${_rp:-not shown}; ${_rl:-no line names it}"
+}
+# raw_report WHOSE FILE: the lines of procinfo's output in FILE with audit, session, asid or responsible, in the record.
+raw_report() {
+  audit_raw "$2" > "$WORK/raw.lines"
+  if [ -s "$WORK/raw.lines" ]; then
+    say "  $1:"
+    quote "$WORK/raw.lines"
+  else
+    say "  $1: no such line"
+  fi
+}
 
 # read_form FORM LABEL: one line each for managername, the audit session (against this shell's), the responsible path and the
 # pasteboard, for the account entered in FORM (sudo or asuser).
@@ -539,18 +651,7 @@ read_form() {
     asuser:Aqua|asuser:LoginWindow) differ "form $_lab does not leave your session: launchctl managername is $_mn" ;;
     *) note "form $_lab: launchctl managername: $_mn" ;;
   esac
-  _aa=$(audit_line "$_p")
-  _am=$(audit_line "$_p.me")
-  _av=$(audit_val "$_aa")
-  _mv=$(audit_val "$_am")
-  if [ -n "$_av" ] && [ -n "$_mv" ]; then
-    if [ "$_av" = "$_mv" ]; then _cmp="the same session as this shell"; else _cmp="a different session from this shell"; fi
-  else
-    _cmp="not shown (not compared)"
-  fi
-  note "form $_lab: audit session of the account's process \"${_aa:-not shown}\", of this shell \"${_am:-not shown}\": $_cmp (procinfo exit $_prc)"
-  _rr=$(grep -i 'responsible' "$_p" 2> /dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | head -n 3 | tr '\n' ';' | sed 's/;$//')
-  note "form $_lab: responsible process of the account's process: ${_rr:-not shown}"
+  audit_note "form $_lab" "$_p" "$_p.me" "$_prc"
   _hm=$(sed -n 's/^pbhash: //p' "$_o" | head -n 1)
   _hme=$(perl -e 'alarm 10; exec @ARGV' -- pbpaste 2> /dev/null | /usr/bin/shasum -a 256 2> /dev/null | awk '{ print $1 }')
   if [ -z "$_hme" ] || [ "$_hme" = "$EMPTY_SHA" ]; then
@@ -645,7 +746,13 @@ cmd_account() {
     *)
       ACCT_UID=$uid
       read_form sudo "(i) sudo -u $ACCT"
-      read_form asuser "(ii) sudo launchctl asuser $uid sudo -u $ACCT" ;;
+      read_form asuser "(ii) sudo launchctl asuser $uid sudo -u $ACCT"
+      say ""
+      say "== the launchd domain user/$uid after form (ii) (readings: does bootout empty it, and what brings it back)"
+      acct_scan "$WORK/after-ii.cls"
+      note "reading: look before the bootout: $(class_summary "$WORK/after-ii.cls")"
+      domain_bootout "$uid"
+      domain_print "$uid" ;;
   esac
   conclude "account"
 }
@@ -916,9 +1023,12 @@ cmd_trial() {
     caffeinate -i -w "$$" > /dev/null 2>&1 &
     CAFF=$!
   fi
-  if pgrep -U "$ACCT" > /dev/null 2>&1; then
-    say "processes of $ACCT are running before the trial starts:"
-    pgrep -lU "$ACCT" | sed 's/^/  | /' | tee -a "$LOG"
+  acct_scan "$WORK/start.cls"
+  agents_report "$WORK/start.cls" "before the trial starts"
+  if [ -n "$(class_pids "$WORK/start.cls")" ]; then
+    say "processes of $ACCT are running before the trial starts (the agents of its launchd domain are not among them):"
+    class_lines "$WORK/start.cls" rest > "$WORK/start.lines"
+    quote "$WORK/start.lines"
     stop "$ACCT has running processes: sh ci/runner/account-trial.sh cleanup first"
   fi
 
@@ -1108,7 +1218,12 @@ cmd_cleanup() {
   fi
   [ "$REMOVE" = 0 ] || tty_open
   sudo_start
+  # The order is the one the readings need: the account's launchd domain is booted out first, the looks follow with nothing
+  # else in between, then the processes that are no agents of it are ended, then ONE launchctl print and one more look.
+  U=$(id -u "$ACCT")
+  domain_bootout "$U"
   kill_acct || differ "processes of $ACCT could not be ended"
+  domain_print "$U"
   as_acct "$HOME_GUARD"'; rm -rf "${HOME:?}/trial" "${HOME:?}/.cargo" "${HOME:?}/.rustup"' < /dev/null > "$WORK/rm.out" 2>&1 || differ "the trial directory, .cargo or .rustup of $ACCT could not be removed"
   # What the trial's steps made under /tmp as the account (rt.XXXXXX), by its full path each; nothing of anyone else's.
   find /private/tmp -maxdepth 1 -user "$ACCT" -name 'rt.??????' 2> /dev/null > "$WORK/tmps"
@@ -1116,38 +1231,27 @@ cmd_cleanup() {
     case "$d" in /private/tmp/rt.??????) as_acct 'rm -rf "$D"' D="$d" < /dev/null > /dev/null 2>&1 ;; esac
   done < "$WORK/tmps"
   cron_gone || differ "the crontab line of the trial is still there"
-  # What form (ii) can leave besides processes and files: the account's launchd domain user/UID (read only, then booted out).
-  U=$(id -u "$ACCT")
-  case "$U" in
-    ''|*[!0-9]*) ;;
-    *)
-      if [ "$U" -ge 501 ] && [ "$U" != "$(id -u)" ] && sudo launchctl print "user/$U" > /dev/null 2>&1; then
-        sudo launchctl bootout "user/$U" > "$WORK/bo.out" 2>&1
-        brc=$?
-        if sudo launchctl print "user/$U" > /dev/null 2>&1; then
-          note "the launchd domain user/$U of $ACCT is still loaded after launchctl bootout (exit $brc; $(why "$WORK/bo.out"))"
-        else
-          note "the launchd domain user/$U of $ACCT was loaded (form (ii) can leave it) and is booted out"
-        fi
-      fi ;;
-  esac
   if as_acct '[ ! -e "$HOME/trial" ] && [ ! -e "$HOME/.cargo" ] && [ ! -e "$HOME/.rustup" ]' < /dev/null > /dev/null 2>&1; then
     ok "the trial directory, .cargo and .rustup of $ACCT are gone"
   else
     differ "something of the trial directory, .cargo or .rustup is still in $AH"
   fi
-  if pgrep -lU "$ACCT" > "$WORK/pg" 2>&1 && [ -s "$WORK/pg" ]; then
-    differ "pgrep -lU $ACCT prints:"
-    quote "$WORK/pg"
+  acct_scan "$WORK/end.cls"
+  if [ -n "$(class_pids "$WORK/end.cls")" ]; then
+    differ "processes of $ACCT are left that are no agents of its launchd domain:"
+    class_lines "$WORK/end.cls" rest > "$WORK/end.lines"
+    quote "$WORK/end.lines"
   else
-    ok "pgrep -lU $ACCT prints nothing"
+    ok "no process of $ACCT is left that is no agent of its launchd domain"
   fi
+  agents_report "$WORK/end.cls" "at the end (not a difference)"
 
   if [ "$REMOVE" = 1 ]; then
     say "--remove-account: this deletes the account $ACCT and its home $AH, and cannot be undone."
     ask "Type the account's name, $ACCT, to delete it; anything else leaves it:"
     if [ "$ANSWER" = "$ACCT" ]; then
       command -v sysadminctl > /dev/null 2>&1 || stop "sysadminctl is not installed"
+      ! domain_uid_ok "$U" || sudo launchctl bootout "user/$U" > /dev/null 2>&1
       kill_acct || true
       sudo sysadminctl -deleteUser "$ACCT" || differ "sysadminctl -deleteUser ended with $?"
       if [ -d "$AH" ] && [ ! -L "$AH" ] && ! acct_exists; then
