@@ -6,7 +6,7 @@
 # in Terminal of their own account (not over ssh), from the root of a checkout of procession:
 #   sh ci/runner/account-trial.sh account
 #   sh ci/runner/account-trial.sh probe
-#   sh ci/runner/account-trial.sh trial
+#   sh ci/runner/account-trial.sh trial [--form sudo|asuser]
 #   sh ci/runner/account-trial.sh cleanup [--remove-account]
 #   sh ci/runner/account-trial.sh home [--undo]
 # The order is account, probe, trial, cleanup; home stands apart (below). A subcommand that needs an earlier one says which.
@@ -27,8 +27,13 @@
 # WHAT EACH ONE DOES
 #   account  makes the account where there is none (sudo sysadminctl -addUser, then hides it from the login window), and
 #            checks it, one line each: not a member of admin; UniqueID 501 or above; the home /Users/procession-ci there
-#            with mode drwx------; and sudo -u into it gives its uid, its home and one word of launchctl managername (a
-#            finding, not compared). sysadminctl asks for the new account's password on the terminal: the person chooses
+#            with mode drwx------; and sudo -u into it gives its uid and its home. Then the account is entered once in each
+#            of the two forms (below), and four lines are recorded for each: launchctl managername; the audit session of a
+#            process of the account (from sudo launchctl procinfo, read while it lives) against that of this shell; the
+#            responsible path procinfo names; and whether the account's pbpaste digest equals the person's own. They are
+#            readings for the runner's design, not compared, except one: form (ii) with managername Aqua or LoginWindow is a
+#            DIFFERS (it does not leave the person's session). A line procinfo does not print is "not shown", never "ok", and
+#            the whole procinfo output of the account's process goes into the record. sysadminctl asks for the new account's password on the terminal: the person chooses
 #            it and needs it never again (sudo -u takes the person's own password). This script never reads, stores, prints
 #            or generates it. On an account that is there, it changes nothing and checks only.
 #   probe    reads only. What other accounts read today of the person's files outside the home: a file is listed only where
@@ -54,7 +59,9 @@
 #            Mac is kept awake; Ctrl-C ends it. The record copies the set-up record, the summary and the last 60 lines of
 #            the log of each red step into this script's own record, and names where the same step stands in the person's own
 #            account (the newest ~/procession-archives/before-tag/*-tests). Before any step it checks that the account's
-#            processes have no terminal (a line `no terminal: ok`).
+#            processes have no terminal (a line `no terminal: ok`). It runs in form (ii) where a reading at its start (one
+#            launchctl managername in that form) gives Background, else in form (i); the line FORM near its start and the
+#            RESULT say which and why. --form sudo or --form asuser forces one (asuser stops where that form does not run).
 #   cleanup  takes away the account's trial directory, .cargo and .rustup and its processes, and checks that nothing of it is
 #            left. With --remove-account (asked once more, by name) it deletes the account and its home as well. Where
 #            nothing is there it says so and ends with 0.
@@ -65,6 +72,16 @@
 #            back and refuses where there is no such record. A home that is 0700 already: checked only. Another account on
 #            this Mac may still read a checkout by its path; that is not this script's to say.
 #
+# THE TWO FORMS OF ENTERING THE ACCOUNT. (i) `sudo -u procession-ci`: the uid changes and nothing else, so the account's
+# processes keep the Mach bootstrap namespace and the audit session of the person's GUI login; launchctl managername says Aqua.
+# (ii) `sudo launchctl asuser UID sudo -u procession-ci`: launchctl, as root, starts the inner sudo in the domain of that uid
+# (user/UID, the account's own), which should say Background and carry another audit session. Both go through the no-terminal
+# helper (as_acct above), and sudo -k still ends every run. Whether a session is the person's matters for what a step can reach
+# that POSIX modes do not guard: the person's windows, pasteboard and what Terminal holds through TCC. The readings of account
+# decide how the runner is started; they are a recorded fact, not a check. Form (ii) leaves, besides processes and files that
+# cleanup removes as before, possibly the account's launchd domain user/UID: cleanup looks for it and, where it is loaded after
+# the processes are gone, boots it out (sudo launchctl bootout user/UID) and says so.
+#
 # WHAT IT CHANGES: the account procession-ci (and nothing of any other account), the one mode of the person's home (home),
 # and its records. Every sudo of it is for the account's own files and processes or for creating or deleting the account,
 # and at every end of it (good end, stop, Ctrl-C) the person's sudo credentials of this terminal are dropped (sudo -k).
@@ -72,7 +89,9 @@
 # looks like a token. No runner is registered here.
 #
 # SEEN ON A MAC: account and probe ran on macOS 27.3 on 2026-12-22. `launchctl managername` in the account, started by
-# sudo -u from the person's terminal without a controlling terminal, says Aqua (a finding for the runner design, not compared).
+# sudo -u (form (i)) from the person's terminal without a controlling terminal, says Aqua: the account's processes are in the
+# person's GUI session. What form (ii) gives, and the audit session, responsible path and pasteboard readings of both, are not
+# seen yet: the next run of account records them.
 #
 # WHAT IT DOES NOT SHOW: the trial runs the steps as a standard account by sudo; it does not show a runner started by the
 # runner's own service, a job from GitHub, or a login of the account through the window server. A step that waits for a
@@ -110,10 +129,11 @@ usage() {
 usage, on the Mac, in the root of a checkout of procession (read the head of this script first):
   sh ci/runner/account-trial.sh account                    make the account procession-ci; check it
   sh ci/runner/account-trial.sh probe                      read what another account could see, and GitHub's settings
-  sh ci/runner/account-trial.sh trial                      run the Mac's test steps in the account, measured (hours)
+  sh ci/runner/account-trial.sh trial [--form sudo|asuser] run the Mac's test steps in the account, measured (hours)
   sh ci/runner/account-trial.sh cleanup [--remove-account] take the trial away; with the option, the account too
   sh ci/runner/account-trial.sh home [--undo]              your home to 0700; --undo puts the mode back
 Each ends with one RESULT line; the record is in ~/procession-archives/hand-checks/. Order: account, probe, trial, cleanup.
+trial runs in form (ii), sudo launchctl asuser, where account shows that it leaves your session; --form forces form (i) (sudo) or (ii) (asuser).
 USAGE
 }
 
@@ -124,10 +144,17 @@ refuse() {
 }
 
 SUB=${1:-}
-REMOVE=0 UNDO=0
+REMOVE=0 UNDO=0 FORCE=''
 case "$SUB" in
-  account|probe|trial)
+  account|probe)
     [ "$#" = 1 ] || refuse "$SUB takes no argument" ;;
+  trial)
+    case "$#:${2:-}:${3:-}" in
+      1::) ;;
+      3:--form:sudo) FORCE=sudo ;;
+      3:--form:asuser) FORCE=asuser ;;
+      *) refuse "trial takes only --form sudo or --form asuser" ;;
+    esac ;;
   cleanup)
     case "${2:-}" in '') ;; --remove-account) REMOVE=1 ;; *) refuse "cleanup takes only --remove-account" ;; esac
     [ "$#" -le 2 ] || refuse "cleanup takes only --remove-account" ;;
@@ -168,6 +195,8 @@ LOG=$RECORDS/runner-$KIND-$(date -u +%Y%m%dT%H%M%SZ).log
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/runner-trial.XXXXXX") || refuse "cannot make a temporary directory"
 
 OKS=0 DIFFS=0 NOTES=0 HOOK=: KEEP='' CAFF='' ANSWER='' SUDO_USED=0
+# The form in which the account's processes are entered (as_acct): sudo (i), or asuser (ii), where ACCT_UID is the account's.
+FORM=sudo ACCT_UID=''
 
 # -- the record -------------------------------------------------------------------------------------------------------------
 # scrub: what looks like a token never reaches the screen or the record.
@@ -295,7 +324,23 @@ exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
 as_acct() {
   _script=$1
   shift
-  ( cd / && sudo -u "$ACCT" -H env "$@" PATH="$ACCT_PATH" AH="$AH" /usr/bin/perl -e "$DETACH_PL" -- /bin/sh -c "$_script" )
+  as_acct_in "$FORM" "$_script" "$@"
+}
+# as_acct_in FORM SCRIPT [NAME=value ...]: the same in one of the two forms of entering the account. sudo (i): sudo -u. asuser (ii):
+# sudo launchctl asuser UID sudo -u: launchctl, as root, runs the inner sudo with the Mach bootstrap and the audit session of that
+# uid's own domain (user/UID), which is the account's, instead of those of the person's login; the inner sudo is root's and asks for
+# nothing. In both the helper runs inside, so that no terminal and no descriptor above 2 reaches the command.
+as_acct_in() {
+  _form=$1
+  _script=$2
+  shift 2
+  case "$_form" in
+    asuser)
+      case "$ACCT_UID" in ''|*[!0-9]*) echo "the account's uid is not known" >&2; return 125 ;; esac
+      ( cd / && sudo launchctl asuser "$ACCT_UID" sudo -u "$ACCT" -H env "$@" PATH="$ACCT_PATH" AH="$AH" /usr/bin/perl -e "$DETACH_PL" -- /bin/sh -c "$_script" ) ;;
+    *)
+      ( cd / && sudo -u "$ACCT" -H env "$@" PATH="$ACCT_PATH" AH="$AH" /usr/bin/perl -e "$DETACH_PL" -- /bin/sh -c "$_script" ) ;;
+  esac
 }
 
 # What the account's scripts begin with: its HOME is the one that dscl names, never something else.
@@ -427,6 +472,100 @@ why() { grep . "$1" 2> /dev/null | tail -n 1; }
 # unread WHAT NAME: the reading failed; says why.
 unread() { differ "$1 could not be read ($(why "$WORK/$2.err")): not as expected, because not seen"; }
 
+# -- the two forms of entering the account ------------------------------------------------------------------------------------
+# What the account's processes run in. Form (i), sudo -u from this terminal, keeps the Mach bootstrap namespace and the audit
+# session of the person's login (sudo changes the uid and nothing else), so launchctl managername says Aqua there. Form (ii),
+# sudo launchctl asuser UID sudo -u, runs the same command in the account's own domain (user/UID): launchctl managername should
+# say Background there. read_form reads each form, for the runner's design; the only line it compares is that form (ii) must not
+# leave the person's session (managername Aqua or LoginWindow is a DIFFERS). Every other line is a reading: where launchctl prints
+# something this script does not expect, the line says "not shown" and the whole output of the account's process is in the
+# record; a form that cannot be entered is a finding and the run goes on. Nothing the person's pasteboard holds is printed or
+# recorded, and not its digest either: only whether the account's digest equals the person's own.
+
+# What the account runs in a form: the user id, the word of launchctl managername, its own pid (the person's side reads
+# `launchctl procinfo` of it, as root, while it lives), the SHA-256 of what pbpaste gives there (never its contents), then it waits.
+READ_SH='
+echo "uid: $(id -u)"
+echo "managername: $(launchctl managername 2>&1 | head -n 1)"
+echo "pid: $$"
+pb=$(perl -e "alarm 10; exec @ARGV" -- pbpaste 2> /dev/null | /usr/bin/shasum -a 256 2> /dev/null | awk "{ print \$1 }")
+echo "pbhash: ${pb:-none}"
+echo ready
+sleep 15
+'
+EMPTY_SHA=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+# The line of a launchctl procinfo output that names the audit session, and the number in it.
+audit_line() { grep -iE 'audit.*session|session.*audit|asid' "$1" 2> /dev/null | head -n 1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+audit_val() { printf '%s\n' "$1" | sed -n 's/.*[=:][[:space:]]*\(0x[0-9a-fA-F][0-9a-fA-F]*\|[0-9][0-9]*\)[^0-9a-fA-Fx]*$/\1/p' | head -n 1; }
+
+# read_form FORM LABEL: one line each for managername, the audit session (against this shell's), the responsible path and the
+# pasteboard, for the account entered in FORM (sudo or asuser).
+read_form() {
+  _f=$1
+  _lab=$2
+  _o=$WORK/rf-$_f.out
+  _e=$WORK/rf-$_f.err
+  _p=$WORK/rf-$_f.proc
+  : > "$_o"
+  : > "$_e"
+  : > "$_p"
+  say "-- form $_lab"
+  _hook=$HOOK
+  HOOK=kill_acct
+  as_acct_in "$_f" "$READ_SH" < /dev/null > "$_o" 2> "$_e" &
+  _bg=$!
+  _n=0
+  while [ "$_n" -lt 40 ] && ! grep -qx ready "$_o" 2> /dev/null && kill -0 "$_bg" 2> /dev/null; do sleep 1; _n=$((_n + 1)); done
+  _pid=$(sed -n 's/^pid: //p' "$_o" | head -n 1)
+  case "$_pid" in ''|*[!0-9]*) _pid='' ;; esac
+  _prc=none
+  if [ -n "$_pid" ] && grep -qx ready "$_o"; then
+    sudo launchctl procinfo "$_pid" > "$_p" 2>&1
+    _prc=$?
+  fi
+  sudo launchctl procinfo "$$" > "$_p.me" 2>&1
+  wait "$_bg"
+  _rc=$?
+  HOOK=$_hook
+  if [ -z "$_pid" ] || ! grep -qx ready "$_o"; then
+    note "form $_lab could not be entered or did not finish its reading (exit $_rc; $(why "$_e")); its whole output is in the record only"
+    { echo "  | form $_lab, standard output:"; sed 's/^/  | /' "$_o"; echo "  | form $_lab, standard error:"; sed 's/^/  | /' "$_e"; } | scrub >> "$LOG"
+    return 0
+  fi
+  _mn=$(sed -n 's/^managername: //p' "$_o" | head -n 1)
+  _mn=${_mn:-nothing printed}
+  case "$_f:$_mn" in
+    asuser:Aqua|asuser:LoginWindow) differ "form $_lab does not leave your session: launchctl managername is $_mn" ;;
+    *) note "form $_lab: launchctl managername: $_mn" ;;
+  esac
+  _aa=$(audit_line "$_p")
+  _am=$(audit_line "$_p.me")
+  _av=$(audit_val "$_aa")
+  _mv=$(audit_val "$_am")
+  if [ -n "$_av" ] && [ -n "$_mv" ]; then
+    if [ "$_av" = "$_mv" ]; then _cmp="the same session as this shell"; else _cmp="a different session from this shell"; fi
+  else
+    _cmp="not shown (not compared)"
+  fi
+  note "form $_lab: audit session of the account's process \"${_aa:-not shown}\", of this shell \"${_am:-not shown}\": $_cmp (procinfo exit $_prc)"
+  _rr=$(grep -i 'responsible' "$_p" 2> /dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | head -n 3 | tr '\n' ';' | sed 's/;$//')
+  note "form $_lab: responsible process of the account's process: ${_rr:-not shown}"
+  _hm=$(sed -n 's/^pbhash: //p' "$_o" | head -n 1)
+  _hme=$(perl -e 'alarm 10; exec @ARGV' -- pbpaste 2> /dev/null | /usr/bin/shasum -a 256 2> /dev/null | awk '{ print $1 }')
+  if [ -z "$_hme" ] || [ "$_hme" = "$EMPTY_SHA" ]; then
+    _pb="not shown (your own pasteboard is empty or pbpaste gave nothing here: put some text in it and run again)"
+  elif [ -z "$_hm" ] || [ "$_hm" = none ] || [ "$_hm" = "$EMPTY_SHA" ]; then
+    _pb="different: pbpaste as the account gave nothing"
+  elif [ "$_hm" = "$_hme" ]; then
+    _pb="SAME: the account reads your pasteboard"
+  else
+    _pb="different: the account's pasteboard is not yours"
+  fi
+  note "form $_lab: pasteboard digest of the account against yours: $_pb"
+  { echo "  | form $_lab, whole output of launchctl procinfo $_pid (the account's process, exit $_prc):"; sed 's/^/  | /' "$_p"; } | scrub >> "$LOG"
+}
+
 # -- account -----------------------------------------------------------------------------------------------------------------
 cmd_account() {
   [ -t 0 ] || stop "this needs the terminal (sysadminctl asks for the new password there): run it in Terminal"
@@ -485,11 +624,10 @@ cmd_account() {
     differ "$AH does not exist (createhomedir did not make it)"
   fi
 
-  as_acct 'id; echo "$HOME"; launchctl managername' > "$WORK/enter.out" 2> "$WORK/enter.err" < /dev/null
+  as_acct_in sudo 'id; echo "$HOME"' > "$WORK/enter.out" 2> "$WORK/enter.err" < /dev/null
   erc=$?
   l1=$(sed -n 1p "$WORK/enter.out")
   l2=$(sed -n 2p "$WORK/enter.out")
-  l3=$(sed -n 3p "$WORK/enter.out")
   if [ "$erc" != 0 ]; then
     differ "sudo -u $ACCT -H (id; ...) ended with $erc ($(why "$WORK/enter.err"))"
   else
@@ -498,8 +636,17 @@ cmd_account() {
       *) differ "sudo -u into $ACCT gives \"$l1\"" ;;
     esac
     if [ "$l2" = "$AH" ]; then ok "its HOME there is $AH"; else differ "its HOME there is \"$l2\""; fi
-    note "launchctl managername as $ACCT, read in a session without a controlling terminal: ${l3:-nothing printed} ($(why "$WORK/enter.err"))"
   fi
+
+  say ""
+  say "== the two forms of entering $ACCT (readings for the runner's design; compared: form (ii) must leave your session)"
+  case "$uid" in
+    ''|*[!0-9]*) note "the uid of $ACCT is not known: the two forms are not read" ;;
+    *)
+      ACCT_UID=$uid
+      read_form sudo "(i) sudo -u $ACCT"
+      read_form asuser "(ii) sudo launchctl asuser $uid sudo -u $ACCT" ;;
+  esac
   conclude "account"
 }
 
@@ -753,6 +900,9 @@ cmd_trial() {
   say "THE TRIAL of the Mac's test steps in the account $ACCT"
   say "  commit      $C (your agent/main, which GitHub has), cloned anonymously from $URL"
   say "  toolchain   rustup's installer from https://sh.rustup.rs is run in that account (download not measured: some hundred MB)"
+  say "  form        the account is entered in form (ii), sudo launchctl asuser UID sudo -u, where a reading at the start shows that it"
+  say "              leaves your session (managername Background); else in form (i), sudo -u, as before. It is said below, after sudo's"
+  say "              password, and in RESULT.${FORCE:+ Forced by --form $FORCE.}"
   say "  steps       every step of sweep.sh --test-steps, one at a time, each ended after $TEST_LIMIT s, CARGO_BUILD_JOBS=$E"
   say "  you         are asked sudo's password now, and nothing after it. It may run for hours: the Mac is kept awake."
   say "  terminal    use this terminal window for nothing else while the trial runs. The processes of $ACCT have no terminal"
@@ -771,6 +921,35 @@ cmd_trial() {
     pgrep -lU "$ACCT" | sed 's/^/  | /' | tee -a "$LOG"
     stop "$ACCT has running processes: sh ci/runner/account-trial.sh cleanup first"
   fi
+
+  ACCT_UID=$(id -u "$ACCT" 2> /dev/null)
+  FORM=sudo
+  FORM_TEXT="(i) sudo -u $ACCT"
+  FORM_WHY="as before"
+  case "$FORCE" in
+    sudo) FORM_WHY="forced by --form sudo" ;;
+    *)
+      case "$ACCT_UID" in
+        ''|*[!0-9]*) [ "$FORCE" != asuser ] || stop "--form asuser: the uid of $ACCT is not known"
+                     FORM_WHY="the uid of $ACCT is not known, so form (ii) was not tried" ;;
+        *)
+          as_acct_in asuser 'launchctl managername' < /dev/null > "$WORK/form.out" 2> "$WORK/form.err"
+          frc=$?
+          fmn=$(head -n 1 "$WORK/form.out")
+          if [ "$FORCE" = asuser ]; then
+            [ "$frc" = 0 ] || stop "--form asuser: form (ii) does not work on this Mac (exit $frc; $(why "$WORK/form.err"))"
+            FORM=asuser
+            FORM_WHY="forced by --form asuser; managername there: ${fmn:-nothing printed}"
+          elif [ "$frc" = 0 ] && [ "$fmn" = Background ]; then
+            FORM=asuser
+            FORM_WHY="a reading at the start gives managername Background"
+          else
+            FORM_WHY="form (ii) was tried and does not give Background (exit $frc; managername: ${fmn:-nothing printed}; $(why "$WORK/form.err"))"
+          fi ;;
+      esac ;;
+  esac
+  if [ "$FORM" = asuser ]; then FORM_TEXT="(ii) sudo launchctl asuser $ACCT_UID sudo -u $ACCT"; fi
+  say "FORM: the account is entered in form $FORM_TEXT ($FORM_WHY)"
 
   say "== 4.1 the set-up"
   as_acct 'perl -e "$PL"' PL="$NOTERM_PL" < /dev/null > "$WORK/noterm.out" 2>&1
@@ -850,7 +1029,11 @@ if ls "$PH" > /dev/null 2>&1; then echo "lists-home: yes"; else echo "lists-home
     p=$(fact "$tool")
     if [ "$p" = missing ]; then note "$tool is not found by $ACCT: its steps will not run, as in release.sh"; else note "$tool is at $p"; fi
   done
-  note "launchctl managername as $ACCT, read in a session without a controlling terminal: $(fact managername)"
+  fmn=$(fact managername)
+  case "$FORM:$fmn" in
+    asuser:Aqua|asuser:LoginWindow) differ "form $FORM_TEXT does not leave your session: launchctl managername is $fmn" ;;
+    *) note "launchctl managername as $ACCT in form $FORM_TEXT, read in a session without a controlling terminal: $fmn" ;;
+  esac
   note "crontab as $ACCT: before \"$(fact crontab-before)\"; install \"$(fact crontab-install)\"; listed \"$(fact crontab-listed)\"; after removal \"$(fact crontab-after)\""
   if cron_gone; then ok "the crontab line of the trial is not there"; else differ "the crontab line of the trial is still there"; fi
   note "$ACCT lists your home: $(fact lists-home) (before the subcommand home it does)"
@@ -912,7 +1095,9 @@ if ls "$PH" > /dev/null 2>&1; then echo "lists-home: yes"; else echo "lists-home
   trial_end
   HOOK=:
   if [ "$RED" = 0 ]; then rword="all green"; else rword="$RED red ($(tr '\n' ' ' < "$WORK/reds" | sed 's/ $//'))"; fi
-  leave "DONE: ran $RAN steps (with cargo fetch) in $ACCT, $GREEN green, $rword, $HUNG ended at the limit; the trial directory and the toolchain stay until cleanup" 0
+  dword=''
+  [ "$DIFFS" = 0 ] || dword=", $DIFFS lines DIFFER"
+  leave "DONE: ran $RAN steps (with cargo fetch) in $ACCT in form $FORM_TEXT ($FORM_WHY), $GREEN green, $rword, $HUNG ended at the limit$dword; the trial directory and the toolchain stay until cleanup" 0
 }
 
 # -- cleanup -----------------------------------------------------------------------------------------------------------------
@@ -931,6 +1116,21 @@ cmd_cleanup() {
     case "$d" in /private/tmp/rt.??????) as_acct 'rm -rf "$D"' D="$d" < /dev/null > /dev/null 2>&1 ;; esac
   done < "$WORK/tmps"
   cron_gone || differ "the crontab line of the trial is still there"
+  # What form (ii) can leave besides processes and files: the account's launchd domain user/UID (read only, then booted out).
+  U=$(id -u "$ACCT")
+  case "$U" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$U" -ge 501 ] && [ "$U" != "$(id -u)" ] && sudo launchctl print "user/$U" > /dev/null 2>&1; then
+        sudo launchctl bootout "user/$U" > "$WORK/bo.out" 2>&1
+        brc=$?
+        if sudo launchctl print "user/$U" > /dev/null 2>&1; then
+          note "the launchd domain user/$U of $ACCT is still loaded after launchctl bootout (exit $brc; $(why "$WORK/bo.out"))"
+        else
+          note "the launchd domain user/$U of $ACCT was loaded (form (ii) can leave it) and is booted out"
+        fi
+      fi ;;
+  esac
   if as_acct '[ ! -e "$HOME/trial" ] && [ ! -e "$HOME/.cargo" ] && [ ! -e "$HOME/.rustup" ]' < /dev/null > /dev/null 2>&1; then
     ok "the trial directory, .cargo and .rustup of $ACCT are gone"
   else

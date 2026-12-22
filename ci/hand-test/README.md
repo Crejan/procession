@@ -630,12 +630,28 @@ sh ci/runner/account-trial.sh trial
 sh ci/runner/account-trial.sh cleanup
 ```
 
+There are two forms of entering the account, and the trial's first question is which of
+them keeps the account's processes out of the operator's GUI session. Form (i),
+`sudo -u procession-ci`, changes the uid and nothing else: the processes keep the
+bootstrap namespace and the audit session of the person's login, and `launchctl managername`
+says `Aqua` (seen on macOS 27.3). Form (ii), `sudo launchctl asuser UID sudo -u procession-ci`,
+starts them in the account's own domain, where `managername` should say `Background`.
+`account` enters the account once in each form and records four lines for each:
+`launchctl managername`; the audit session of a process of the account, from
+`sudo launchctl procinfo`, against that of the operator's shell; the responsible path
+`procinfo` names; and whether `pbpaste` as the account gives the digest of the operator's own
+pasteboard (only that comparison is recorded, never the contents or a digest). A line the
+Mac does not print is `not shown`, never `ok`, and the whole `procinfo` output of the account's
+process is in the record. These are readings, not checks, and they decide how the runner is
+started; only one line is compared: form (ii) with `Aqua` or `LoginWindow` is a `DIFFERS`.
+Put some text in the pasteboard before `account`, or the pasteboard line says `not shown`.
+
 - `account` (about 3 minutes): makes the account where there is none, asks for sudo and
   then for the new account's password (sysadminctl asks it on the terminal; it is the
   person's to choose and is not needed again), and checks one line each: not in `admin`,
-  UniqueID 501 or above, home mode `drwx------`, and what `sudo -u` into it gives
-  (the word of `launchctl managername` is a finding). On an account that is there it
-  only checks.
+  UniqueID 501 or above, home mode `drwx------`, and what `sudo -u` into it gives;
+  then the readings of the two forms above (about 40 seconds). On an account that is
+  there it only checks and reads.
 - `probe` (about 5 minutes, reads only): what other accounts read of the person's files
   outside the home (a file is listed only where another account can reach it along its
   whole path: each is opened, read only, as the account where it is there; the record
@@ -650,22 +666,25 @@ sh ci/runner/account-trial.sh cleanup
   GitHub's `agent/main` anonymously in the account (the commit of the person's
   `agent/main`; `gastown/sync` comes first), installs the pinned Rust with rustup there,
   records what the account has (Xcode, jq, restic, crontab, the person's home), and runs
-  `cargo fetch --locked` and every step of `sh ci/sweep/sweep.sh --test-steps`, each as
+  `cargo fetch --locked` and every step of `sh ci/sweep/sweep.sh --test-steps` (in form (ii)
+  where a reading at its start gives `Background`, else in form (i); the line `FORM` at its
+  start and the `RESULT` say which and why; `--form sudo` or `--form asuser` forces one), each as
   `release.sh` step 3 runs it, under `time -l` and `taskpolicy -b`. One line for each
   step: exit code, seconds, peak resident bytes, and where the same step stands in the
   newest `~/procession-archives/before-tag/*-tests`. A red step does not stop it. Ctrl-C
   ends the account's processes, takes away the crontab line it made and writes what was
   measured.
 - `cleanup` (1 minute): takes away the trial directory, `.cargo`, `.rustup` and the
-  processes of the account; `--remove-account` (asked once more, by name) deletes the
-  account and its home.
+  processes of the account, and the account's launchd domain `user/UID` where form (ii)
+  left it loaded; `--remove-account` (asked once more, by name) deletes the account and
+  its home.
 
 Two facts hold for every subcommand that starts anything in the account. The account's
 processes have no terminal: each command runs in a session of its own (a small `perl`,
 started by `sudo` as the account, forks, calls `setsid` and execs), so it cannot open
 `/dev/tty`, read what is typed in the operator's window, write to its screen or push keys
 into it. `trial` checks this in the account before any step runs and stops where
-`/dev/tty` opens (the line `no terminal: ok`); `launchctl managername` is read in that
+`/dev/tty` opens (the line `no terminal: ok`); the readings of both forms are taken in that
 same terminal-less session. And every subcommand that asked for `sudo` ends, on a good
 end, a stop or Ctrl-C alike, with `sudo -k`: the keep-alive stops and the credentials of
 that terminal are dropped, so a `sudo` typed there afterwards asks for the password. While
