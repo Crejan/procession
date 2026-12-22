@@ -637,11 +637,15 @@ sh ci/runner/account-trial.sh cleanup
   (the word of `launchctl managername` is a finding). On an account that is there it
   only checks.
 - `probe` (about 5 minutes, reads only): what other accounts read of the person's files
-  outside the home, each volume's `Owners` line, and GitHub through the person's `gh`:
-  collaborators, deploy keys, the counts of Actions secrets and of environments, the
-  approval for workflows of fork pull requests. Three answers are the person's (the
-  readable files, the installed GitHub Apps, and the fork approval where the API does
-  not answer). The exit code says whether all were as expected.
+  outside the home (a file is listed only where another account can reach it along its
+  whole path: each is opened, read only, as the account where it is there; the record
+  says how many entries were left out), each volume's `Owners` line, and GitHub through
+  the person's `gh`: collaborators, deploy keys, the counts of Actions secrets and of
+  environments, the approval for workflows of fork pull requests. Three answers are the
+  person's (the readable files, the installed GitHub Apps, and the fork approval where the
+  API does not answer); each takes `y` or `n` only, is asked again twice for anything
+  else, and is then recorded as not answered. The exit code says whether all were as
+  expected.
 - `trial` (about 5 minutes of a person at the start, then hours with nobody): clones
   GitHub's `agent/main` anonymously in the account (the commit of the person's
   `agent/main`; `gastown/sync` comes first), installs the pinned Rust with rustup there,

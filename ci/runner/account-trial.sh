@@ -31,12 +31,16 @@
 #            finding, not compared). sysadminctl asks for the new account's password on the terminal: the person chooses
 #            it and needs it never again (sudo -u takes the person's own password). This script never reads, stores, prints
 #            or generates it. On an account that is there, it changes nothing and checks only.
-#   probe    reads only. What other accounts read today of the person's files outside the home (one question for the list),
-#            each volume's Owners line, the person's home mode and whether the account can list it, then GitHub through the
+#   probe    reads only. What other accounts read today of the person's files outside the home: a file is listed only where
+#            another account can reach it along its whole path (where the account is there, each is opened as the account, read
+#            only, so that every directory on the path and every ACL counts; else the modes of the directories are judged),
+#            the record says how many entries were left out for that, and one question for the list; each volume's Owners line, the person's home mode and whether the account can list it, then GitHub through the
 #            person's gh: the repository, the collaborators with their role, the deploy keys, the counts of Actions secrets
 #            and of environments, the approval for workflows of fork pull requests (and, where the API does not answer, a
 #            question with the settings page named), and a question for the installed GitHub Apps (the API cannot show them
-#            with a repository token). A value that differs is a line that says so, and the run goes on to its end; the exit
+#            with a repository token). Every question that is compared takes y or n only: the question says which answer is as
+#            expected, any other answer is asked again (twice more), and a line still not answered is recorded as that and
+#            counts as a difference. A value that differs is a line that says so, and the run goes on to its end; the exit
 #            code says whether all were as expected.
 #   trial    needs account. In the account, in its own directory trial: an anonymous clone of GitHub's agent/main (the commit
 #            of the person's agent/main, which GitHub must have: gastown/sync comes first), the Rust toolchain the checkout
@@ -67,10 +71,13 @@
 # No password, token or key is read, generated, written or printed; the output of gh is held back from the record where it
 # looks like a token. No runner is registered here.
 #
+# SEEN ON A MAC: account and probe ran on macOS 27.3 on 2026-12-22. `launchctl managername` in the account, started by
+# sudo -u from the person's terminal without a controlling terminal, says Aqua (a finding for the runner design, not compared).
+#
 # WHAT IT DOES NOT SHOW: the trial runs the steps as a standard account by sudo; it does not show a runner started by the
 # runner's own service, a job from GitHub, or a login of the account through the window server. A step that waits for a
 # person's click would hang there until its limit: that is a finding. The installed GitHub Apps and, where the API refuses,
-# the fork approval are answers of the person. How the steps do in the person's own account is whatever the newest record of
+# the fork approval are answers of the person (y or n). How the steps do in the person's own account is whatever the newest record of
 # release.sh step 3 says.
 #
 # Records: ~/procession-archives/hand-checks/runner-<subcommand>-<UTC time>.log, whose path is the last line but one; the
@@ -141,7 +148,7 @@ case "${HOME:-}" in /*) ;; *) refuse "HOME is not set" ;; esac
 if [ "$SUB" = trial ]; then [ "$(uname -m)" = arm64 ] || refuse "this Mac is not arm64: the trial is for the arm64 archive"; fi
 GH=$(command -v gh 2> /dev/null || true)
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-for tool in sudo dscl stat sed awk grep head tail tee date mktemp perl ls id find ps pgrep pkill git cat rm mkdir tr sort cmp wc basename sleep kill; do
+for tool in sudo dscl stat sed awk grep head tail tee date mktemp perl ls id find ps pgrep pkill git cat rm mkdir tr sort cmp wc basename dirname sleep kill; do
   command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
 done
 case "$SUB" in probe|trial) [ -n "$GH" ] || refuse "gh (the GitHub CLI) is not on the PATH"; case "$GH" in /*) ;; *) refuse "$GH is no program" ;; esac ;; esac
@@ -369,12 +376,44 @@ ask() {
   [ -n "$ANSWER" ] || ANSWER='(no answer)'
   printf 'question: %s\nanswered: %s\n' "$1" "$ANSWER" >> "$LOG"
 }
-# yes_or_seen WHAT: y is as expected; anything else is what the person saw and is a difference.
-yes_or_seen() {
+# ask_expect WHAT QUESTION: a question whose answer is compared. y or n only (either case); anything else is asked again, twice
+# more, and then the line is recorded as not answered. The QUESTION says which answer is as expected (always y here); n and a
+# line not answered are differences, the second because it was not seen.
+ask_expect() {
+  _what=$1
+  _tries=0
+  ANSWER=''
+  while [ "$_tries" -lt 3 ]; do
+    ask "$2"
+    case "$ANSWER" in
+      y|Y) ANSWER=y; break ;;
+      n|N) ANSWER=n; break ;;
+    esac
+    _tries=$((_tries + 1))
+    if [ "$_tries" -lt 3 ]; then say "\"$ANSWER\" is neither y nor n: asked again"; else ANSWER='(not answered)'; fi
+  done
   case "$ANSWER" in
-    y|Y) ok "$1: answered y" ;;
-    *) differ "$1: the person saw: $ANSWER" ;;
+    y) ok "$_what: answered y" ;;
+    n) differ "$_what: answered n" ;;
+    *) differ "$_what: not answered (neither y nor n in three tries): not as expected, because not seen" ;;
   esac
+}
+
+# reach_by_mode PATH: no account to try the open as. Every directory above PATH is searchable by others (x for others) or by
+# the group staff (the group of every standard account), as its mode says; ACLs are not read.
+reach_by_mode() {
+  _d=$(dirname "$1")
+  while [ "$_d" != / ] && [ "$_d" != . ]; do
+    _m=$(stat -f '%Sp' "$_d" 2> /dev/null)
+    _g=$(stat -f '%Sg' "$_d" 2> /dev/null)
+    case "$_m" in
+      ?????????[xts]) ;;
+      ??????[xs]???) [ "$_g" = staff ] || return 1 ;;
+      *) return 1 ;;
+    esac
+    _d=$(dirname "$_d")
+  done
+  return 0
 }
 
 # gh_read NAME ARGS...: gh, with a limit, into $WORK/NAME.out and NAME.err; the exit code is gh's. Run in the checkout.
@@ -468,14 +507,42 @@ cmd_account() {
 cmd_probe() {
   tty_open
   ME=$(id -un)
+  HAVE_ACCT=0
+  if acct_exists; then
+    say "sudo is asked once, here: the account $ACCT opens your files below, and later lists your home."
+    sudo_start
+    HAVE_ACCT=1
+  fi
   say "== 1. what another account reads today"
-  find /Users/Shared /private/tmp -maxdepth 3 -user "$ME" -perm -o+r 2> /dev/null | grep -v "^$WORK" | head -n 50 > "$WORK/readable"
-  if [ -s "$WORK/readable" ]; then
-    say "files of yours in /Users/Shared and /private/tmp that other accounts can read (first 50):"
-    quote "$WORK/readable"
+  # Entries of yours that others' read bit allows, found by their own mode alone (at most 500) ...
+  find /Users/Shared /private/tmp -maxdepth 3 -user "$ME" -perm -o+r 2> /dev/null | grep -v "^$WORK" | head -n 500 > "$WORK/modes"
+  nmodes=$(wc -l < "$WORK/modes" | tr -d ' ')
+  # ... of which only those another account can reach along the whole path are listed.
+  : > "$WORK/readable"
+  if [ "$nmodes" != 0 ]; then
+    if [ "$HAVE_ACCT" = 1 ] && as_acct "$HOME_GUARD"'; printf "%s\n" "$LIST" | while IFS= read -r f; do ( exec 0< "$f" ) 2> /dev/null && printf "%s\n" "$f"; done; echo END' LIST="$(cat "$WORK/modes")" < /dev/null > "$WORK/opens" 2> "$WORK/opens.err" && [ "$(tail -n 1 "$WORK/opens")" = END ]; then
+      sed '$d' "$WORK/opens" > "$WORK/readable"
+      how="each opened, read only, as $ACCT (a standard account), which counts every directory on the path and every ACL"
+    else
+      if [ "$HAVE_ACCT" = 1 ]; then
+        note "opening the files as $ACCT did not work ($(why "$WORK/opens.err")): judged by the modes of the directories instead"
+      else
+        note "there is no account $ACCT yet: judged by the modes of the directories on each path (ACLs are not read)"
+      fi
+      while IFS= read -r f; do reach_by_mode "$f" && printf '%s\n' "$f"; done < "$WORK/modes" > "$WORK/readable"
+      how="each path judged by the modes of its directories (others' x, or the group staff)"
+    fi
+  fi
+  nreach=$(wc -l < "$WORK/readable" | tr -d ' ')
+  if [ "$nmodes" != 0 ]; then
+    say "$nmodes entries of yours in /Users/Shared and /private/tmp have the read bit for others$([ "$nmodes" -lt 500 ] || echo ' (the first 500 found)'); $((nmodes - nreach)) of them are left out because another account cannot reach them along the whole path; $nreach are left: $how."
+  fi
+  if [ "$nreach" != 0 ]; then
+    head -n 50 "$WORK/readable" > "$WORK/shown"
+    say "files of yours in /Users/Shared and /private/tmp that other accounts can reach and read$([ "$nreach" -le 50 ] || echo " (first 50 of $nreach)"):"
+    quote "$WORK/shown"
     say "One question for the whole list: is each of them meant to be readable by every account of this Mac?"
-    ask "y, or say which is not:"
-    yes_or_seen "the files of yours readable by other accounts"
+    ask_expect "the files of yours readable by other accounts" "y if each is meant to be, n if one is not:"
   else
     ok "no file of yours in /Users/Shared or /private/tmp is readable by other accounts"
   fi
@@ -495,9 +562,7 @@ cmd_probe() {
   done
 
   hmode=$(stat -f '%Sp' "$HOME")
-  if acct_exists; then
-    say "sudo is asked once, for the next line."
-    sudo_start
+  if [ "$HAVE_ACCT" = 1 ]; then
     as_acct 'ls "$PH"' PH="$HOME" > /dev/null 2>&1 < /dev/null
     lrc=$?
     if [ "$lrc" = 0 ]; then lword=succeeds; else lword="fails ($lrc)"; fi
@@ -569,14 +634,13 @@ cmd_probe() {
     say "the API did not answer for the approval of fork pull request workflows ($(why "$WORK/fork.err"))."
     say "Open $URL/settings/actions and read \"Approval for running fork pull request workflows from contributors\"."
     say "Expected: \"Require approval for all external contributors\" is the one selected."
-    ask "y if it is, or say what it shows:"
-    yes_or_seen "the approval for workflows of fork pull requests"
+    ask_expect "the approval for workflows of fork pull requests" "y if it is, n if another is selected:"
   fi
 
   say "GitHub Apps installed on the repository cannot be read with a repository token."
   say "Open $URL/settings/installations (Settings, Integrations, GitHub Apps) and look at each app listed there."
-  ask "y if none has write access to the repository's code or workflows (or none is listed), or say what you saw:"
-  yes_or_seen "installed GitHub Apps with write access"
+  say "Expected: no app has write access to the repository's code or workflows (an app with read access only is not write access)."
+  ask_expect "installed GitHub Apps with write access" "y if none has write access (or none is listed), n if one has:"
 
   conclude "probe"
 }
