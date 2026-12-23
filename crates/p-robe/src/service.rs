@@ -40,8 +40,9 @@ impl ProbeActions {
     }
 }
 
-/// A tool for every row of the table that is ready.
-fn tool_specs() -> Vec<ToolSpec> {
+/// A tool for every row of the table that is ready: what the service offers, and what its entry in the broker's list names.
+#[must_use]
+pub fn tool_specs() -> Vec<ToolSpec> {
     table::verbs()
         .filter(|row| matches!(row.availability, Availability::Ready(_)))
         .map(|row| ToolSpec {

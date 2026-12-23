@@ -12,7 +12,8 @@ use std::sync::Arc;
 use crate::audit::{Audit, Syslog};
 use crate::config::Form;
 use crate::runner::SudoRunner;
-use crate::service::Service;
+use crate::service::{SERVICE_NAME, Service};
+use p_act::service::{Approver, BrokerLink, Entrant, EntrySender};
 
 const DEFAULT_CONFIG: &str = crate::config::DEFAULT_FILE;
 
@@ -97,7 +98,8 @@ pub fn serve(args: &[&str]) -> u8 {
             return 64;
         }
     };
-    match run(&listener, Arc::new(service)) {
+    let sender = entry_sender(&form, Box::new(|line: &str| eprintln!("probe serve: {}", shown(line))));
+    match run(&listener, Arc::new(service), sender) {
         Ok(()) => 0,
         Err(why) => {
             eprintln!("probe serve: {}", shown(&why));
@@ -106,16 +108,42 @@ pub fn serve(args: &[&str]) -> u8 {
     }
 }
 
+/// What enters the service in the broker's list, not yet started: only in the broker form and only with `url` and
+/// `host_cert`, as `player` and `porter` do.
+///
+/// # Errors
+/// The settings break a rule, or the broker cannot be linked to.
+pub fn entry_sender(form: &Form, log: Box<dyn Fn(&str) + Send>) -> Result<Option<EntrySender>, String> {
+    let Form::Broker(file) = form else { return Ok(None) };
+    let Some(entry) = file.entry_settings()? else { return Ok(None) };
+    let settings = file.settings(form.host().map_or_else(crate::kit::hostname, str::to_string))?;
+    let Approver::Broker(broker) = settings.approver() else { return Ok(None) };
+    let entrant = Entrant::new(entry, &settings, SERVICE_NAME, &crate::service::tool_specs());
+    Ok(Some(EntrySender::new(entrant, BrokerLink::new(broker)?, settings.used_dir(), log)))
+}
+
+/// What `probe serve` does once its listener is bound: says so, and only now that agents can reach the service starts
+/// sending its entry. Whatever comes of the entry, the service serves.
+pub fn bound(address: &str, sender: Result<Option<EntrySender>, String>) {
+    eprintln!("probe serve: listening on {}", shown(address));
+    let started = sender.and_then(|s| s.map_or(Ok(()), |s| s.start().map_err(|e| e.to_string())));
+    if let Err(why) = started {
+        eprintln!("probe serve: NOT entered in the broker's list of services: {}", shown(&why));
+    }
+}
+
 /// Listens where `settings` say (loopback only) and serves until the process ends. `probe` has no runtime of its own, so it
 /// uses `serve`, which makes one.
 ///
 /// # Errors
 /// The address cannot be used.
-pub fn run(settings: &crate::http::HttpSettings, service: Arc<Service>) -> Result<(), String> {
+pub fn run(
+    settings: &crate::http::HttpSettings,
+    service: Arc<Service>,
+    sender: Result<Option<EntrySender>, String>,
+) -> Result<(), String> {
     // The listener is the shared one (`p_act::service::http`); what it says on the terminal when it is bound is probe's.
-    crate::http::serve(settings, service, |bound| {
-        eprintln!("probe serve: listening on {}", shown(bound));
-    })
+    crate::http::serve(settings, service, move |address| bound(address, sender))
 }
 
 /// What `probe setup` does with no arguments: the settings of `/etc/probe.json` if it is there (and

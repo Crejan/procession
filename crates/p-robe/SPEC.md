@@ -360,6 +360,14 @@ A service is set up for exactly one approver, and the file says which by what it
   (absolute paths, both or neither) are given**: any other address without them is refused at start (`listen: not a loopback address`). A
   sandbox on another machine reaches the service only with the pair, in either form. `max_waiting` is 16 by default, `used_dir`
   `/var/lib/probe/used`, `probe` `/usr/local/bin/probe` and `host_key` `/etc/ssh/ssh_host_ed25519_key`.
+- **The service's entry (broker form only).** `url` (where agents reach the service) and `host_cert` (the absolute path of the
+  host's SSH host certificate), both or neither, by the shared rules and words of `p_act::service::EntrySettings`; with the
+  local form they are unknown members. With both, `probe serve` enters the service in the broker's list of services
+  ([`doc/approval-formats.md`](../../doc/approval-formats.md), section 13) under the name `probe` and with its catalogue,
+  once the listener is bound and again when its certificate or the host's has changed; with neither it sends nothing, and the
+  local form never does. Entering never stops or delays serving and changes no exit code: a failure is a line on standard
+  error (`NOT entered in the broker's list of services` for one at start) and stands in `broker-entry.json` in `used_dir`.
+  `probe` has no `check` or `status` command, so nothing reads that file yet. The code is the shared service layer's.
 - **`host`** stays optional (the system's host name). **Under the broker form `host` must be the name the site model has for
   this host**, since the call and the broker's binding of the service use that name: a roll-out should write it rather than rely
   on the default.

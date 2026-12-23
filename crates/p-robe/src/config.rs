@@ -167,6 +167,13 @@ pub struct BrokerFile {
     pub probe: PathBuf,
     #[serde(default = "default_host_key")]
     pub host_key: PathBuf,
+    /// The URL agents reach the service at. With `host_cert` the service enters itself in the broker's list of services
+    /// (both or neither).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The host's SSH host certificate (an absolute path), for the entry.
+    #[serde(default)]
+    pub host_cert: Option<PathBuf>,
 }
 
 /// The two forms of the file. Which one it is follows from the file and nothing else: `broker` present and none of the local
@@ -183,7 +190,17 @@ impl BrokerFile {
     /// `p_act`'s, applied when the settings are made ([`BrokerFile::settings`]).
     fn checked(self) -> Result<BrokerFile, String> {
         self.http_settings()?;
+        self.entry_settings()?;
         Ok(self)
+    }
+
+    /// What the service's entry in the broker's list is made of: `None` with neither `url` nor `host_cert`.
+    ///
+    /// # Errors
+    /// One without the other, or the member that breaks a rule; never the value.
+    pub fn entry_settings(&self) -> Result<Option<p_act::service::EntrySettings>, String> {
+        p_act::service::EntrySettings::configured(self.url.as_deref(), self.host_cert.as_deref())
+            .map_err(|e| e.to_string())
     }
 
     /// As [`Config::http_settings`].

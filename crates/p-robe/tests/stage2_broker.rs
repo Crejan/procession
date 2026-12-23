@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex};
 
 use common::testguard::{self, HANG_GUARD};
 use common::*;
-use p_act::Timestamp;
 use p_act::pact::Settings;
 use p_act::pact::mcp::call_once;
 use p_act::sign::{PublicKey, Signer};
@@ -489,16 +488,17 @@ impl Drop for Runtime {
 /// The join of the person's onboarding and the broker: `pledge setup` from a site bundle with a VPN, keys in files, the
 /// request it writes taken by the site as the site project takes it (the tag, then the keys into the site file and their
 /// certificates into the broker's directory), the real `page` started on that, pledge signed in without a restart, the
-/// service's entry carried to it, and one approval through the broker.
+/// service's entry sent to it, and one approval through the broker.
 ///
 /// Stand-ins: the key holder (keys in files, dialogs on a terminal: the SPEC's form for Linux), `claude` (a script that
 /// writes its arguments), the site's own program (this test: it reads the request with pledge's own reader, makes the
 /// certificates with `ssh-keygen`, and writes the site file with `SiteBuilder`), and the service, which runs in this
-/// process and sends its entry with the shared sender (`probe serve` sends none). Not shown: a bundle with `backup`, the
+/// process: its settings file's `url` and `host_cert` make the entry sender `probe serve` makes (`serve::entry_sender`),
+/// and the listener's callback is `probe serve`'s (`serve::bound`), which starts it. Not shown: a bundle with `backup`, the
 /// VPN certificate's issue and `pledge vpn take`, anything of a Mac.
 #[test]
-fn a_pledge_set_up_from_a_site_bundle_signs_in_to_its_broker_once_enrolled() {
-    use p_act::service::{Approver, BrokerLink, Entrant, EntrySender, EntrySettings, EntryState};
+fn a_pledge_from_a_bundle_offers_probe_once_probe_serve_runs_with_url_and_host_cert() {
+    use p_act::service::EntryState;
     use p_ermit::pty::{Options, Session};
     use p_ledge::enrolment::Enrolment;
 
@@ -641,14 +641,14 @@ fn a_pledge_set_up_from_a_site_bundle_signs_in_to_its_broker_once_enrolled() {
         "listen": format!("127.0.0.1:{probe_port}"),
         "tls_cert": write_mode(&path("probe-cert.pem"), &tls.server_cert_pem, 0o644),
         "tls_key": write_mode(&path("probe-key.pem"), &tls.server_key_pem, 0o600),
+        "url": probe_url, "host_cert": host_cert,
         "broker": {"address": broker_address, "server_name": BROKER_NAME,
                    "tls_root": write_mode(&path("broker-root.pem"), &tls.root_pem, 0o644),
                    "site_ca": path("site-ca.line")},
     });
     write_private(&path("probe.json"), probe_config.to_string().as_bytes());
-    let Form::Broker(file) = Form::load(&path("probe.json")).expect("probe's settings") else {
-        panic!("the broker form")
-    };
+    let form = Form::load(&path("probe.json")).expect("probe's settings");
+    let Form::Broker(file) = &form else { panic!("the broker form") };
     let settings = file.settings(HOST.into()).expect("the broker form's settings");
     let listener = file.http_settings().expect("the listener's settings");
     let log = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -663,23 +663,18 @@ fn a_pledge_set_up_from_a_site_bundle_signs_in_to_its_broker_once_enrolled() {
     .expect("the service");
     let runtime = Runtime(Some(tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()));
     let (bound_tx, bound_rx) = std::sync::mpsc::channel();
+    let sender = p_robe::serve::entry_sender(&form, Box::new(|_: &str| ()));
     let server = runtime.0.as_ref().unwrap().spawn(async move {
-        p_robe::http::serve_async(&listener, Arc::new(service), move |address| drop(bound_tx.send(address.to_owned())))
-            .await
+        p_robe::http::serve_async(&listener, Arc::new(service), move |address| {
+            p_robe::serve::bound(address, sender);
+            drop(bound_tx.send(address.to_owned()));
+        })
+        .await
     });
     if bound_rx.recv_timeout(HANG_GUARD).is_err() {
         panic!("the service's listener did not start: {:?}", runtime.0.as_ref().unwrap().block_on(server));
     }
-    let Approver::Broker(broker) = settings.approver() else { panic!("the broker form") };
-    let entry = EntrySettings::configured(Some(&probe_url), Some(&host_cert)).unwrap().unwrap();
-    let mut sender = EntrySender::new(
-        Entrant::new(entry, &settings, "probe", &[]),
-        BrokerLink::new(broker).expect("the link"),
-        &path("used"),
-        Box::new(|_: &str| ()),
-    );
     testguard::until("the broker to keep the service's entry", || {
-        sender.step(Timestamp::now().unwrap());
         matches!(EntryState::read(&path("used")), Some(EntryState::Entered { .. })).then_some(())
     });
 
