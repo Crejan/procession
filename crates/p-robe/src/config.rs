@@ -513,7 +513,7 @@ mod tests {
             // The members of the file: the common ones and its own, none of the local form's.
             let error = Form::parse(&broker_file(r#""nonsense":1"#)).unwrap_err();
             let mut expected: std::collections::BTreeSet<&str> = COMMON_MEMBERS.iter().copied().collect();
-            expected.extend(["broker", "probe", "host_key"]);
+            expected.extend(["broker", "probe", "host_key", "url", "host_cert"]);
             assert_eq!(known(&error), expected, "{error}");
             // And the block's: exactly what p_act names for it.
             let error = Form::parse(r#"{"broker":{"nonsense":1}}"#).unwrap_err();

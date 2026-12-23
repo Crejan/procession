@@ -66,11 +66,13 @@ broker form: Broker(
         },
         probe: "/usr/local/bin/probe",
         host_key: "/etc/ssh/ssh_host_ed25519_key",
+        url: None,
+        host_cert: None,
     },
 )
 broker with a local member: broker: not together with person, a member of the local form
 broker with two local members: broker: not together with confirmed_key, a member of the local form
-broker: an unknown member: unknown field `nonsense`, expected one of `host`, `service_key`, `used_dir`, `listen`, `tls_cert`, `tls_key`, `max_waiting`, `broker`, `probe`, `host_key` at line 1 column 122
+broker: an unknown member: unknown field `nonsense`, expected one of `host`, `service_key`, `used_dir`, `listen`, `tls_cert`, `tls_key`, `max_waiting`, `broker`, `probe`, `host_key`, `url`, `host_cert` at line 1 column 122
 broker: a block member that is not known: unknown field `nonsense`, expected one of `address`, `server_name`, `tls_root`, `site_ca` at line 1 column 21
 broker: a block member missing: missing field `tls_root` at line 1 column 27
 broker: a member given twice: not one JSON object: member `broker` appears twice
