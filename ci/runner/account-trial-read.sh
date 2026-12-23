@@ -121,3 +121,84 @@ resp_read() {
     }
     END { print pid "|" lines }' "$1"
 }
+
+# -- what launchctl print, codesign and the probe's own lines say (jobprobe) -----------------------------------------------------
+# MODELLED, NOT MEASURED: no agent has seen these on a Mac. The shapes below are what launchctl print(1) and the designer's notes
+# lead to; the record of the Mac run replaces the sample text of the test, and where the Mac prints something else the lines of
+# the record show it (every reading also keeps the whole output).
+
+# lc_field FILE NAME: the value of the first line `NAME = value` (leading blanks ignored) in the output of `launchctl print
+# user/UID/LABEL`, empty where there is none. Names with blanks work (`last exit code`).
+lc_field() {
+  awk -v want="$2" '
+    { t = $0; sub(/^[ \t]+/, "", t) }
+    index(t, want " = ") == 1 { v = substr(t, length(want) + 4); sub(/[ \t]+$/, "", v); print v; exit }' "$1"
+}
+
+# lc_services FILE: the services of the output of `launchctl print user/UID` that have a pid, one `PID LABEL` each. They stand in
+# the block `services = {` as lines `PID STATUS LABEL`, the pid being - for a service that does not run.
+lc_services() {
+  awk '
+    /^[ \t]*services = \{/ { inblk = 1; next }
+    inblk && /^[ \t]*\}/ { inblk = 0 }
+    inblk && $1 ~ /^[0-9]+$/ && NF >= 3 { print $1, $3 }' "$1"
+}
+
+# kv FILE KEY: the value of the first line `KEY: value` of what the probe's own script printed, empty where there is none.
+kv() { sed -n "s/^$2: //p" "$1" 2> /dev/null | head -n 1; }
+
+# under_system PATH: whether PATH lies under /System/Library/, /usr/libexec/ or /usr/sbin/, with no /../ (point 3 of the design).
+under_system() {
+  case "$1" in
+    *"/../"*) return 1 ;;
+    /System/Library/*|/usr/libexec/*|/usr/sbin/*) return 0 ;;
+  esac
+  return 1
+}
+
+# job_plist LABEL PROBE_SH LOGDIR HOMEDIR [limit]: the plist of the probe job on standard output. The keys are the ones the runner's
+# start will use (SessionCreate, ProcessType Background, LaunchOnlyOnce, RunAtLoad, no UserName, no KeepAlive, output files in a
+# directory of the account), so that what is read on it holds for that form; `limit` adds LimitLoadToSessionType Background.
+job_plist() {
+  cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$1</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>$2</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>LaunchOnlyOnce</key>
+	<true/>
+	<key>SessionCreate</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ExitTimeOut</key>
+	<integer>30</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>$4</string>
+		<key>PATH</key>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>$3/job.out</string>
+	<key>StandardErrorPath</key>
+	<string>$3/job.err</string>
+PLIST
+  if [ "${5:-}" = limit ]; then
+    printf '\t<key>LimitLoadToSessionType</key>\n\t<string>Background</string>\n'
+  fi
+  printf '</dict>\n</plist>\n'
+}
+
+# text_filter: what the account wrote reaches the person's terminal only through this (tab, newline and printable ASCII stay).
+text_filter() { LC_ALL=C tr -cd '\11\12\40-\176'; }

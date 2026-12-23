@@ -6,10 +6,12 @@
 # in Terminal of their own account (not over ssh), from the root of a checkout of procession:
 #   sh ci/runner/account-trial.sh account
 #   sh ci/runner/account-trial.sh probe
+#   sh ci/runner/account-trial.sh jobprobe
 #   sh ci/runner/account-trial.sh trial [--form sudo|asuser]
 #   sh ci/runner/account-trial.sh cleanup [--remove-account]
 #   sh ci/runner/account-trial.sh home [--undo]
-# The order is account, probe, trial, cleanup; home stands apart (below). A subcommand that needs an earlier one says which.
+# The order is account, probe, trial, cleanup; jobprobe comes after account at any time, home stands apart (below). A subcommand
+# that needs an earlier one says which.
 # Nothing is read from the environment as a value: the account's name is fixed, the commit is the checkout's agent/main
 # (after gastown/sync), the repository is the one the checkout's gh names.
 # While trial runs, this terminal window is used for nothing else.
@@ -51,6 +53,21 @@
 #            expected, any other answer is asked again (twice more), and a line still not answered is recorded as that and
 #            counts as a difference. A value that differs is a line that says so, and the run goes on to its end; the exit
 #            code says whether all were as expected.
+#   jobprobe needs account. Under two minutes, one y or n question. Reads on the Mac what the runner's start as a launchd job in the
+#            account's own domain (user/UID) rests on, as READINGS: one throwaway job procession.probe is bootstrapped (as root, from
+#            a plist in a root-owned directory under /var/run, with SessionCreate, ProcessType Background, LaunchOnlyOnce, RunAtLoad,
+#            no UserName; the plist in forms R1 tries in order: a root-owned 0600 plist, mode 0644, LimitLoadToSessionType
+#            Background, last launchctl asuser UID launchctl bootstrap; the first that loads is kept and each that did not is
+#            recorded with its exit code and output), it prints what it sees as the account and starts two sleeps (one an ad hoc
+#            signed copy, which is no Apple program), the script reads launchctl print, procinfo, codesign (anchor apple) for each
+#            process of the account, the TCC directory in this shell, in form (ii) and in the job, who owns the job's output file,
+#            ends the service and the domain in cleanup's order, asks whether a notification "Background Items Added" appeared and
+#            reads sfltool dumpbtm. The raw output of every launchctl, codesign, procinfo and sfltool call is in the record whole,
+#            under a heading with the command; one line each says what R1, R3, R4, R5, R6, R7 and R10 read, or that it could not be
+#            extracted. DIFFERS only: R5 (a responsible pid of the job or of its children is not the job's own pid, or the job's audit
+#            session is this shell's), a leftover of the probe after its end, a question not answered. Ended on every path (a stop, Ctrl-C,
+#            a signal) by the same end: the service booted out, the account's processes ended, /var/run's directory and the account's
+#            directory jobprobe removed, sudo's credentials dropped. No secret is read or written; the plist holds none.
 #   trial    needs account. In the account, in its own directory trial: an anonymous clone of GitHub's agent/main (the commit
 #            of the person's agent/main, which GitHub must have: gastown/sync comes first), the Rust toolchain the checkout
 #            pins (the RUST= line of ci/linux/run.sh) installed by rustup from https://sh.rustup.rs in that account, then
@@ -152,10 +169,11 @@ usage() {
 usage, on the Mac, in the root of a checkout of procession (read the head of this script first):
   sh ci/runner/account-trial.sh account                    make the account procession-ci; check it
   sh ci/runner/account-trial.sh probe                      read what another account could see, and GitHub's settings
+  sh ci/runner/account-trial.sh jobprobe                   read what the runner's start as a launchd job rests on (after account; under 2 minutes, one question)
   sh ci/runner/account-trial.sh trial [--form sudo|asuser] run the Mac's test steps in the account, measured (hours)
   sh ci/runner/account-trial.sh cleanup [--remove-account] take the trial away; with the option, the account too
   sh ci/runner/account-trial.sh home [--undo]              your home to 0700; --undo puts the mode back
-Each ends with one RESULT line; the record is in ~/procession-archives/hand-checks/. Order: account, probe, trial, cleanup.
+Each ends with one RESULT line; the record is in ~/procession-archives/hand-checks/. Order: account, probe, trial, cleanup; jobprobe after account at any time.
 trial runs in form (ii), sudo launchctl asuser, where account shows that it leaves your session; --form forces form (i) (sudo) or (ii) (asuser).
 USAGE
 }
@@ -169,7 +187,7 @@ refuse() {
 SUB=${1:-}
 REMOVE=0 UNDO=0 FORCE=''
 case "$SUB" in
-  account|probe)
+  account|probe|jobprobe)
     [ "$#" = 1 ] || refuse "$SUB takes no argument" ;;
   trial)
     case "$#:${2:-}:${3:-}" in
@@ -201,6 +219,9 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 for tool in sudo dscl stat sed awk grep head tail tee date mktemp perl ls id find ps pgrep pkill git cat rm mkdir tr sort cmp wc basename dirname sleep kill; do
   command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
 done
+if [ "$SUB" = jobprobe ]; then
+  for tool in launchctl codesign sfltool security stat tee; do command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"; done
+fi
 case "$SUB" in probe|trial) [ -n "$GH" ] || refuse "gh (the GitHub CLI) is not on the PATH"; case "$GH" in /*) ;; *) refuse "$GH is no program" ;; esac ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd -P) || refuse "cannot find this script"
 TOP=$(cd "$HERE/../.." && pwd -P) || refuse "cannot find the checkout of this script"
@@ -209,6 +230,8 @@ TOP=$(cd "$HERE/../.." && pwd -P) || refuse "cannot find the checkout of this sc
 # script, where a test runs it against sample text.
 [ -r "$HERE/account-trial-read.sh" ] || refuse "$HERE/account-trial-read.sh is not there: it belongs to this script"
 . "$HERE/account-trial-read.sh"
+# The flow of jobprobe lives beside it, where a test runs it against stand-ins.
+[ -r "$HERE/account-trial-job.sh" ] || refuse "$HERE/account-trial-job.sh is not there: it belongs to this script"
 
 ARCHIVES=$HOME/procession-archives
 RECORDS=$ARCHIVES/hand-checks
@@ -232,6 +255,9 @@ say() { _say=$(printf '%s\n' "$*" | scrub); printf '%s\n' "$_say" >> "$LOG"; pri
 # quote FILE: its lines, marked, on the screen and in the record. quote_q: in the record only.
 quote() { sed 's/^/  | /' "$1" | scrub | tee -a "$LOG"; }
 quote_q() { sed 's/^/  | /' "$1" | scrub >> "$LOG"; }
+# quote_acct FILE: the same for text the account wrote (clone, rustup, a step): control characters are removed first (text_filter),
+# so that code of the account cannot send escape sequences to the person's terminal.
+quote_acct() { text_filter < "$1" | sed 's/^/  | /' | scrub | tee -a "$LOG"; }
 # One line for each check: ok (as expected), DIFFERS (not as expected), finding (recorded, not compared).
 ok() { OKS=$((OKS + 1)); say "ok: $*"; }
 differ() { DIFFS=$((DIFFS + 1)); say "DIFFERS: $*"; }
@@ -416,7 +442,7 @@ agents_report() {
   class_lines "$1" agent > "$WORK/agents.lines"
   [ -s "$WORK/agents.lines" ] || return 0
   say "agents of the launchd domain of $ACCT $2 (parent 1, a system program of the list in account-trial-read.sh; launchd starts them again when they end, so they are not ended, do not stop the trial and are no difference):"
-  quote "$WORK/agents.lines"
+  quote_acct "$WORK/agents.lines"
 }
 
 # kill_acct: every process of the account that is no agent of its launchd domain is ended (TERM, then KILL after ten seconds);
@@ -433,7 +459,7 @@ kill_acct() {
   if [ -n "$(class_pids "$WORK/ka.cls")" ]; then
     say "still running as $ACCT:"
     class_lines "$WORK/ka.cls" rest > "$WORK/ka.lines"
-    quote "$WORK/ka.lines"
+    quote_acct "$WORK/ka.lines"
     agents_report "$WORK/ka.cls" "(not ended)"
     return 1
   fi
@@ -550,7 +576,7 @@ gh_read() {
   shift
   ( cd "$TOP" && limited "$GH_LIMIT" "$GH" "$@" ) > "$WORK/$_n.out" 2> "$WORK/$_n.err" < /dev/null
 }
-why() { grep . "$1" 2> /dev/null | tail -n 1; }
+why() { grep . "$1" 2> /dev/null | tail -n 1 | text_filter; }
 
 # unread WHAT NAME: the reading failed; says why.
 unread() { differ "$1 could not be read ($(why "$WORK/$2.err")): not as expected, because not seen"; }
@@ -1028,7 +1054,7 @@ cmd_trial() {
   if [ -n "$(class_pids "$WORK/start.cls")" ]; then
     say "processes of $ACCT are running before the trial starts (the agents of its launchd domain are not among them):"
     class_lines "$WORK/start.cls" rest > "$WORK/start.lines"
-    quote "$WORK/start.lines"
+    quote_acct "$WORK/start.lines"
     stop "$ACCT has running processes: sh ci/runner/account-trial.sh cleanup first"
   fi
 
@@ -1064,24 +1090,24 @@ cmd_trial() {
   say "== 4.1 the set-up"
   as_acct 'perl -e "$PL"' PL="$NOTERM_PL" < /dev/null > "$WORK/noterm.out" 2>&1
   if [ "$(sed -n 's/^terminal: //p' "$WORK/noterm.out" | head -n 1)" != none ]; then
-    quote "$WORK/noterm.out"
+    quote_acct "$WORK/noterm.out"
     stop "the processes of $ACCT have a terminal (or the check did not run): nothing was started there"
   fi
   fds=$(sed -n 's/^descriptors: //p' "$WORK/noterm.out" | head -n 1)
   case "$fds" in
     '0 1 2'|'0 1'|'0 2'|'1 2'|0|1|2) ;;
-    *) quote "$WORK/noterm.out"; stop "the account's processes hold descriptors above 2 ($fds): nothing was started there" ;;
+    *) quote_acct "$WORK/noterm.out"; stop "the account's processes hold descriptors above 2 ($fds): nothing was started there" ;;
   esac
   if [ "$(sed -n 's/^terminal descriptors: //p' "$WORK/noterm.out" | head -n 1)" != none ]; then
-    quote "$WORK/noterm.out"
+    quote_acct "$WORK/noterm.out"
     stop "a standard descriptor of the account's processes is a terminal: nothing was started there"
   fi
-  ok "no terminal: ok, opening /dev/tty in $ACCT fails ($(sed -n 's/^reason: //p' "$WORK/noterm.out" | head -n 1)); open descriptors: $fds, none a terminal"
-  note "the environment names the account's processes get: $(sed -n 's/^environment: //p' "$WORK/noterm.out" | head -n 1)"
+  ok "no terminal: ok, opening /dev/tty in $ACCT fails ($(sed -n 's/^reason: //p' "$WORK/noterm.out" | head -n 1 | text_filter)); open descriptors: $fds, none a terminal"
+  note "the environment names the account's processes get: $(sed -n 's/^environment: //p' "$WORK/noterm.out" | head -n 1 | text_filter)"
   as_acct "$HOME_GUARD"'; rm -rf "${HOME:?}/trial" && mkdir "$HOME/trial" "$HOME/trial/logs" && chmod 700 "$HOME/trial"' < /dev/null > "$WORK/mk.out" 2>&1 \
-    || { quote "$WORK/mk.out"; stop "the directory trial of $ACCT could not be made"; }
+    || { quote_acct "$WORK/mk.out"; stop "the directory trial of $ACCT could not be made"; }
   as_acct "$HOME_GUARD"'; cat > "$HOME/trial/limit.pl"' < "$WORK/limit.pl" > "$WORK/mk.out" 2>&1 \
-    || { quote "$WORK/mk.out"; stop "the time limit could not be written into the account"; }
+    || { quote_acct "$WORK/mk.out"; stop "the time limit could not be written into the account"; }
 
   as_acct "$HOME_GUARD"'
 cd "$HOME/trial" || exit 1
@@ -1089,7 +1115,7 @@ GIT_TERMINAL_PROMPT=0
 export GIT_TERMINAL_PROMPT
 { perl limit.pl "$CL" git clone -q "$URL" src && perl limit.pl 120 git -C src -c advice.detachedHead=false checkout -q --detach "$C" \
     && echo "clone OK $(git -C src rev-parse HEAD)"; } 2>&1 | tee -a setup.log' URL="$URL" C="$C" CL="$CLONE_LIMIT" < /dev/null > "$WORK/clone.out" 2>&1
-  quote "$WORK/clone.out"
+  quote_acct "$WORK/clone.out"
   grep -qx "clone OK $C" "$WORK/clone.out" || stop "no clone at the commit $C (is it on GitHub? sh gastown/sync comes first)"
   ok "clone OK at $C"
 
@@ -1103,10 +1129,10 @@ cd "$HOME/trial" || exit 1
     && perl limit.pl "$RL" sh rustup-init.sh -y --profile minimal --no-modify-path --default-toolchain "$RUST" \
     && echo "rustup ran OK"; } >> setup.log 2>&1
 . "$HOME/.cargo/env" && echo "rust $(rustc --version)" | tee -a setup.log' RUST="$RUST" RL="$RUSTUP_LIMIT" < /dev/null > "$WORK/rust.out" 2>&1
-  tail -n 3 "$WORK/rust.out" | sed 's/^/  | /'
+  tail -n 3 "$WORK/rust.out" | text_filter | sed 's/^/  | /'
   case "$(grep '^rust rustc ' "$WORK/rust.out" | head -n 1)" in
     "rust rustc $RUST "*) ok "rust $RUST OK" ;;
-    *) quote "$WORK/rust.out"; stop "the toolchain $RUST is not installed in $ACCT (its set-up record is in this record)" ;;
+    *) quote_acct "$WORK/rust.out"; stop "the toolchain $RUST is not installed in $ACCT (its set-up record is in this record)" ;;
   esac
 
   as_acct "$HOME_GUARD"'
@@ -1129,7 +1155,7 @@ fi
 if ls "$PH" > /dev/null 2>&1; then echo "lists-home: yes"; else echo "lists-home: no"; fi
 ' TAG="$CRON_TAG" PH="$PH" < /dev/null > "$WORK/facts.out" 2>&1
   { echo "-- facts of the account"; cat "$WORK/facts.out"; } | as_acct "$HOME_GUARD"'; cat >> "$HOME/trial/setup.log"' > "$WORK/mk.out" 2>&1
-  fact() { sed -n "s/^$1: //p" "$WORK/facts.out" | head -n 1; }
+  fact() { sed -n "s/^$1: //p" "$WORK/facts.out" | head -n 1 | text_filter; }
   xc=$(fact xcodebuild)
   case "$xc" in
     Xcode*) note "xcodebuild -version in $ACCT: $xc" ;;
@@ -1163,7 +1189,7 @@ if ls "$PH" > /dev/null 2>&1; then echo "lists-home: yes"; else echo "lists-home
     as_acct "$STEP_SH" S="$s" E="$E" LIM="$TEST_LIMIT" XA="$XCODE_APP" < /dev/null > "$WORK/step.out" 2>&1
     line=$(grep '^STEP ' "$WORK/step.out" | tail -n 1)
     if [ -z "$line" ]; then
-      quote "$WORK/step.out"
+      quote_acct "$WORK/step.out"
       stop "the step $s gave no result line (sudo or the account failed)"
     fi
     rc=$(echo "$line" | sed -n 's/.* rc=\([0-9]*\) .*/\1/p')
@@ -1201,7 +1227,7 @@ if ls "$PH" > /dev/null 2>&1; then echo "lists-home: yes"; else echo "lists-home
   as_acct "$HOME_GUARD"'; du -sh "$HOME/.cargo" "$HOME/.rustup" "$HOME/trial"' < /dev/null > "$WORK/du.out" 2>&1
   echo "disk use of the account:" >> "$WORK/summary"
   sed 's/^/  /' "$WORK/du.out" >> "$WORK/summary"
-  note "disk use of the account: $(tr '\n' ';' < "$WORK/du.out" | sed 's/[[:space:]][[:space:]]*/ /g')"
+  note "disk use of the account: $(text_filter < "$WORK/du.out" | tr '\n' ';' | sed 's/[[:space:]][[:space:]]*/ /g')"
   trial_end
   HOOK=:
   if [ "$RED" = 0 ]; then rword="all green"; else rword="$RED red ($(tr '\n' ' ' < "$WORK/reds" | sed 's/ $//'))"; fi
@@ -1240,7 +1266,7 @@ cmd_cleanup() {
   if [ -n "$(class_pids "$WORK/end.cls")" ]; then
     differ "processes of $ACCT are left that are no agents of its launchd domain:"
     class_lines "$WORK/end.cls" rest > "$WORK/end.lines"
-    quote "$WORK/end.lines"
+    quote_acct "$WORK/end.lines"
   else
     ok "no process of $ACCT is left that is no agent of its launchd domain"
   fi
@@ -1337,6 +1363,7 @@ cmd_home() {
 case "$SUB" in
   account) cmd_account ;;
   probe) cmd_probe ;;
+  jobprobe) cmd_jobprobe ;;
   trial) cmd_trial ;;
   cleanup) cmd_cleanup ;;
   home) cmd_home ;;

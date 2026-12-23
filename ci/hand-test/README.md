@@ -630,6 +630,9 @@ sh ci/runner/account-trial.sh trial
 sh ci/runner/account-trial.sh cleanup
 ```
 
+`jobprobe` (below) comes after `account` at any time; it belongs to the runner's start as a launchd job, not to
+the trial.
+
 There are two forms of entering the account, and the trial's first question is which of
 them keeps the account's processes out of the operator's GUI session. Form (i),
 `sudo -u procession-ci`, changes the uid and nothing else: the processes keep the
@@ -689,6 +692,31 @@ Put some text in the pasteboard before `account`, or the pasteboard line says `n
   API does not answer); each takes `y` or `n` only, is asked again twice for anything
   else, and is then recorded as not answered. The exit code says whether all were as
   expected.
+- `jobprobe` (under 2 minutes, one `y` or `n` question; after `account`): reads on the Mac what the
+  runner's start as a launchd job in the account's own domain `user/UID` rests on. They are
+  readings, not comparisons: one throwaway job `procession.probe` is bootstrapped by root from a
+  plist in a root-owned directory under `/var/run` (keys `SessionCreate`, `ProcessType Background`,
+  `LaunchOnlyOnce`, `RunAtLoad`, no `UserName`, output files in a directory of the account), the
+  script reads it and ends it in `cleanup`'s order. The raw output of every `launchctl`,
+  `codesign`, `procinfo` and `sfltool` call is in the record whole, under a heading naming the
+  command; one line each says what the readings below read, or that it could not be extracted.
+  R1: which form of the bootstrap loads (a root-owned 0600 plist; mode 0644;
+  `LimitLoadToSessionType Background`; last `launchctl asuser UID launchctl bootstrap`), tried in
+  that order, stopping at the first that loads, each that did not recorded with its exit code and
+  output. R3: whether `launchctl print user/UID` lists each process of the account as a service
+  and where its definition lies. R4: what `codesign --verify -R='anchor apple'` says to root for
+  each process of the account (one of them an ad hoc signed copy of `sleep`, which is no Apple
+  program). R5: the responsible pid and the audit session of the job and of its two sleeps,
+  against the job's own pid and this shell's. R6: whether `ls` of the TCC directory differs between
+  this shell, form (ii) and the job. R7: the question whether a "Background Items Added"
+  notification appeared, and what `sfltool dumpbtm` names of procession after the end. R10: who
+  owns the job's output file. Only three things are a `DIFFERS`: R5 (a responsible pid of the job
+  or of a child is not the job's own pid, or the job's audit session is this shell's), anything
+  of the probe left after its end, and the question not answered. The end is the same on every
+  path (a stop, Ctrl-C, a signal): the service booted out, the account's processes ended, the
+  directory under `/var/run` and the account's directory `jobprobe` removed, sudo's credentials
+  dropped. What it asks: sudo's password once, and the one question. Nothing of this was
+  measured on a Mac when it was written; the sample text of the tests is modelled.
 - `trial` (about 5 minutes of a person at the start, then hours with nobody): clones
   GitHub's `agent/main` anonymously in the account (the commit of the person's
   `agent/main`; `gastown/sync` comes first), installs the pinned Rust with rustup there,
@@ -724,6 +752,9 @@ that terminal are dropped, so a `sudo` typed there afterwards asks for the passw
 person's own home `0700` after printing its modes and ACL, and `home --undo` puts back
 the mode it found (written to `~/procession-archives/hand-checks/runner-home.state`).
 
+Text the account wrote (the clone, rustup, a step, what the probe job printed) reaches the operator's terminal
+only with control characters removed (`LC_ALL=C tr -cd '\11\12\40-\176'`).
+
 Each subcommand writes one record, `~/procession-archives/hand-checks/runner-<subcommand>-<time>.log`,
 ends with one `RESULT` line, and prints the record's path before it; send that file
 back. Exit code: 0 as expected (the trial: it ran through), 1 a difference or a stop,
@@ -738,8 +769,11 @@ back. Exit code: 0 as expected (the trial: it ran through), 1 a difference or a 
   removes no directory of another run.
 - `ci/hand-test/tests/account-trial-parse-test.sh`: what `ci/runner/account-trial.sh` reads
   from text (which processes of the account are agents of its launchd domain, the audit
-  session, uid, flags and responsible pid of `procinfo`), against sample text of what a Mac
-  printed; it runs on any system and shows nothing of macOS or `launchctl`. The landing check
+  session, uid, flags and responsible pid of `procinfo`, the lines of `launchctl print`), against
+  sample text of what a Mac printed (the sample for `launchctl print` is modelled), and the flow of
+  `jobprobe` (the order of the calls, the plist's keys, the forms of R1, the end on every path)
+  against stand-ins for `sudo`, `launchctl`, `codesign`, `sfltool` and `ps`; it runs on any
+  system and shows nothing of macOS or `launchctl`. The landing check
   runs it where `account-trial.sh` or `account-trial-read.sh` changed.
 - `ci/hand-test/tests/pty-check-test.sh`: the tests of the script's own flow, against a
   stand-in for `cargo`; they run on any system. They show nothing of `cargo`, a
