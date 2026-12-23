@@ -552,8 +552,13 @@ signable; built "$B" FAKE_PRESERVE=development; publish
 stopped "a preserve that would take the development form" "preserve's form"; unsigned "no form of preserve: nothing is signed"
 signable; built "$B" FAKE_AGENT=preserveargs; publish
 stopped "preserve serve's agent with one more argument" "the one argument serve"; unsigned "another agent of preserve: nothing is signed"
+# a_signed_package_carries_only_the_operators_own_team_and_holder_profile: the values of an archive come from the dry run's
+# runner account, so sign-mac.sh holds them against the operator's own before it signs. The next two cases (another profile in
+# the bundle, entitlements that name another team) and, below, a profile of another team and an expired one: nothing is signed.
 signable; built "$B" FAKE_HOLDER_PROFILE=other; publish
 stopped "a bundle with another profile than the file given" "is not the file $HP"; unsigned "another profile in the bundle: nothing is signed"
+signable; built "$B" FAKE_ENTITLEMENTS=otherteam; publish
+stopped "entitlements that name another team than the operator's" "are not the release's three (com.apple.application-identifier and keychain-access-groups $TEAM."; unsigned "another team in the entitlements: nothing is signed"
 signable; built "$B" FAKE_ENTITLEMENTS=extra; publish
 stopped "entitlements with one more than the release's three" "are not the release's three"; unsigned "one more entitlement: nothing is signed"
 signable; built "$B" FAKE_AGENT=other; publish

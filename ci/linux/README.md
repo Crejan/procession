@@ -694,11 +694,12 @@ about 450 tests fail on the same refusal, which is why `overlay-idshim.c` exists
 
 All scripts are POSIX sh and are started with `sh` (none needs its executable bit).
 
-The `Containerfile` is also the build environment of the release workflow (`.github/workflows/release.yml`): on GitHub's
-x86_64 runner, docker builds it with the Rust version of `run.sh` (`RUST=`), and `ci/package/build-in-container.sh` tests
-and packages each release in it (`ci/package/README.md`). So a change to the `Containerfile` changes the next release's
-Linux binaries as well as this test run, and a change to `RUST=` changes both archives of a release (the macOS job reads it
-too).
+The `Containerfile` is also the build environment of the release workflow (`.github/workflows/release.yml`): in its dry run,
+which a push to `agent/candidate` starts, the job `build-x86_64-linux` has docker build it on GitHub's x86_64 runner with the
+Rust version of `run.sh` (`RUST=`), and `ci/package/build-in-container.sh` tests and packages the release's Linux files in it
+(`ci/package/README.md`, "From the candidate to the release"). The tag's run builds nothing and publishes what that job made.
+So a change to the `Containerfile` changes the next release's Linux binaries as well as this test run, and a change to
+`RUST=` changes both archives of a release (the Mac job of the dry run reads it too).
 
 ## What the first runs showed
 

@@ -34,6 +34,7 @@
 #   FAKE_PRESERVE=development  its BUILD-INFO has no line "preserve's form: ..."
 #   FAKE_HOLDER_PROFILE=other  the profile in its key holder's bundle is not the file --holder-profile names
 #   FAKE_ENTITLEMENTS=extra  the entitlements it holds for the key holder have one more
+#   FAKE_ENTITLEMENTS=otherteam  the entitlements it holds for the key holder name another team than --team
 #   FAKE_SIGNED_ENT=extra    codesign shows one more entitlement on what it signed with entitlements
 #   FAKE_SIGNED_ENT=app      codesign shows an entitlement on what it signed without any
 #   FAKE_SIGNED_ENT=preserveapp  the same, on preserve's app alone
@@ -232,14 +233,15 @@ case "$TOOL" in
       if [ "${FAKE_HOLDER_PROFILE:-}" = other ]; then echo "another profile" > "$app/Contents/embedded.provisionprofile"
       else cp "$profile" "$app/Contents/embedded.provisionprofile" || exit 1; fi
       extra=''; [ "${FAKE_ENTITLEMENTS:-}" = extra ] && extra='<key>com.apple.security.get-task-allow</key><true/>'
+      ent_team=$team; [ "${FAKE_ENTITLEMENTS:-}" = otherteam ] && ent_team=OTHER12345
       cat > "$work/$name/libexec/pledge-key-holder.entitlements" <<ENT
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-<key>com.apple.application-identifier</key><string>$team.$holder</string>
-<key>com.apple.developer.team-identifier</key><string>$team</string>
-<key>keychain-access-groups</key><array><string>$team.$holder</string></array>
+<key>com.apple.application-identifier</key><string>$ent_team.$holder</string>
+<key>com.apple.developer.team-identifier</key><string>$ent_team</string>
+<key>keychain-access-groups</key><array><string>$ent_team.$holder</string></array>
 $extra
 </dict>
 </plist>

@@ -13,24 +13,30 @@ What is here:
   `maturin` that `maturin.txt` pins ("The wheel").
 - `build-in-container.sh` makes the Linux archive and wheel in a fresh
   container ("In the container of `ci/linux`").
-- `release.sh` is the operator's way from the candidate to the published
-  release, on their Mac: it has this Mac compile what only a Mac compiles and
-  run the tests it can run with nobody, then
-  pushes `main`, runs the workflow as a dry run (the release's one build), asks for the tag's name and
-  pushes the tag, whose run only publishes the dry run's archive ("From the candidate to the release").
-- `build-mac.sh` makes the Mac archive and wheel of a release from its tag; the
-  operator runs it on their Mac ("Building the Mac archive").
+- `mac-dry-run.sh` is the Mac half of the release's dry run: on the runner of
+  the operator's Mac, for the commit of the run, it compiles, runs the Mac's tests
+  with the gate's list and builds the unsigned Mac archive and wheel, once ("The
+  Mac half of the dry run").
+- `release.sh` is the promotion, the operator's way from the candidate to the
+  published release, on their Mac: it takes what the dry run built, checks the
+  Mac archive against the digest GitHub recorded for it, has `sign-mac.sh` sign
+  it, asks for the tag's name, pushes `main` and the tag and publishes. It
+  builds nothing ("From the candidate to the release").
+- `build-mac.sh` makes the Mac archive and wheel: with `--dry-run` for
+  `mac-dry-run.sh`, with `--compile-only` for its compile, and from a tag by hand,
+  the older way that no release uses ("Building the Mac archive").
 - `sign-mac.sh` signs the Mac programs of that archive (and the key holder, the
-  dialog program and the apps of pledge and preserve in it) and makes their notarized package; the operator
-  runs it on their Mac ("Signing the Mac programs").
+  dialog program and the apps of pledge and preserve in it) and makes their notarized package; `release.sh`
+  runs it in the operator's account ("Signing the Mac programs").
 - `mac-values.sh` is what the two find themselves, so that no value is typed
   ("The values the Mac scripts find").
 - `ci/package/tests/run-tests.sh` with `ci/package/tests/fake-mac-tools.sh`: the
   tests of `build-mac.sh` and `sign-mac.sh`, against stand-ins.
 - `ci/package/tests/scripts-test.sh`: the tests of the scripts the package runs
   as root, against a model of the system's tools.
-- `ci/package/tests/release-test.sh`: the tests of `release.sh`'s flow, against
-  stand-ins.
+- `ci/package/tests/release-test.sh`: the tests of `release.sh`'s flow and,
+  with `workflow-checks.sh`, of the workflow file, against stand-ins;
+  `ci/package/tests/mac-dry-run-test.sh`: those of `mac-dry-run.sh`.
 - `ci/package/tests/clock-test.sh`: the test of the check that no release build
   can move its clock ("No release build moves its clock"), with the real
   `cargo` on a small workspace.
@@ -59,31 +65,36 @@ Xcode selected as well (`xcodebuild -version` must answer; with only the
 Command Line Tools selected the script stops), because `BUILD-INFO` names
 it.
 
-A release has two builds, and the Linux one is built once. The workflow
-`.github/workflows/release.yml`, in the dry run (`workflow_dispatch`, on `main`),
-makes the x86_64 Linux archive in the image of
-`ci/linux/Containerfile` with docker, through `build-in-container.sh`
+A release is built once, in the dry run, and promoted. The workflow
+`.github/workflows/release.yml` starts the dry run on a push to
+`agent/candidate` (or by `workflow_dispatch` on that ref) and publishes
+nothing. Its job `build-x86_64-linux` makes the x86_64 Linux archive in the
+image of `ci/linux/Containerfile` with docker, through `build-in-container.sh`
 (below), and the wheel of the Python package `p_ermit` with it, tests, attests
-both and keeps them as an artifact for 7 days; it publishes nothing. The run of a
-pushed tag `release-*` builds nothing: it takes the artifact of the newest green
-dry run of the tag's commit (a run of this workflow file by `workflow_dispatch` on
-`main`, successful, of that commit, whose artifact is there), verifies the
-attestation of both files for this repository, this workflow, `main` and that
-commit, and publishes them as the release named like the tag. Where there is no
-such dry run, or its artifact has expired, or a file does not verify, it publishes
-nothing and says so; a new dry run is the remedy. The published bytes are the
-tested and attested ones. The
-arm64 macOS archive is not built on GitHub, whose hosted macOS runner gave
-the job no runner: the operator builds it from the same tag on their own Mac
-with `build-mac.sh` (below), and it has no attestation. Each of the two runs
-the workspace tests (`cargo test --workspace --locked --offline`) before it
-packages (`build-mac.sh` not a second time where `release.sh` ran them on
-that Mac for the same commit), and the Linux build runs the repository engine's tests after them,
-because its `preserve` has the engine. A red test is reported and the build goes on, on the Linux build
-(the end of its log and the summary of the dry run) as on the Mac
-(`build-mac.sh`, below); no test of the Linux build is on the gate's list. The release, its assets and how
-a site takes them: `doc/mvp-install.md`, section 4; the Mac archive and the
-package: section 2 there.
+both on GitHub's own runner and keeps them as the artifact `x86_64-linux` for 7
+days. Its job `build-arm64-darwin` runs on the runner of the operator's Mac,
+which holds no credential (`contents: read`, no secret, no `id-token`, no
+attestation), and runs `mac-dry-run.sh`: the unsigned arm64 archive and wheel,
+kept as the artifact `arm64-darwin` for 7 days. The run of a pushed tag
+`release-*` builds nothing: it takes the newest green dry run of the tag's
+commit on `agent/candidate` (both jobs green, both artifacts there), verifies
+the attestation of the Linux files for this repository, this workflow,
+`agent/candidate` and that commit, made on GitHub's own runners, and publishes
+them as the release named like the tag. Where there is no such run, or an
+artifact has expired, or a file does not verify, it publishes nothing and says
+so; a new dry run is the remedy. The Mac archive has no attestation, since a
+runner of the operator's would vouch for nothing more than itself:
+`release.sh` signs the artifact `arm64-darwin` in the operator's account after
+it checked it against the digest GitHub recorded, and publishes it with the
+package. The published bytes are the tested ones. Each build runs the workspace
+tests (`cargo test --workspace --locked --offline`) before it packages, and the
+Linux build runs the repository engine's tests after them, because its
+`preserve` has the engine. A red test is reported and the build goes on, on the
+Linux build (the end of its log and the summary of the dry run) as on the Mac
+(`mac-dry-run.sh`, below); only a red step that the gate's list names turns the
+Mac job red, and no test of the Linux build is on the list. The release, its
+assets and how a site takes them: `doc/mvp-install.md`, section 4; the Mac
+archive and the package: section 2 there.
 
 The container run of `ci/linux` on a Mac is aarch64, so its archive is not
 the release's. The workflow in its present form has not run
@@ -432,42 +443,128 @@ runs it with docker on x86_64; the hand recipe on the node runs it too
 
 ## From the candidate to the release
 
+A release is built once and promoted: what the dry run built and tested is what is
+signed and published. The mayor names a candidate; the operator only promotes it.
+
+```mermaid
+flowchart LR
+  M["mayor: landing check green"] --> C["agent/candidate in the guest"]
+  C -->|"operator's gastown/sync"| G["agent/candidate on GitHub"]
+  G -->|push| L["build-x86_64-linux<br/>GitHub's runner: build, test, attest"]
+  G -->|push| R["build-arm64-darwin<br/>runner on the operator's Mac: mac-dry-run.sh"]
+  L --> AL["artifact x86_64-linux"]
+  R --> AM["artifact arm64-darwin, unsigned"]
+  AM -->|"release.sh: digest checked, signed, tag typed"| P["releases mac-unsigned-TAG and mac-TAG"]
+  AL -->|"the tag's run: attestation verified"| X["release TAG, the Linux files"]
 ```
-git switch --detach agent/main && sh ci/package/release.sh
+
+**The candidate.** The ref `agent/candidate` is a commit of `agent/main` whose
+landing check was green; the mayor moves it, and only forward along
+`agent/main`. The operator's `gastown/sync` (the city's tool, not this
+repository's) carries it to GitHub, and its push starts the dry run. The
+guest holds no credential for GitHub, so no agent can start code on the
+operator's Mac: it runs there only after the operator's sync and the
+operator's start of the runner. A push to any other branch, `main` and
+`agent/main` included, starts no build, and the workflow takes no
+`pull_request`, no `schedule` and no other event. The ref names a commit
+and grants no trust: any landing on `agent/main` can become the candidate.
+
+**The dry run.** One run, one commit: the two jobs of "Where it runs" above.
+Where it is to be started again by hand:
+`gh workflow run release.yml --ref agent/candidate`, while `agent/candidate`
+is the commit. The Mac job waits until the runner on the operator's Mac is
+started (GitHub is documented to cancel a job that waits for a runner for 24
+hours; not seen). The runner's start command, a script in `ci/runner/`, is not
+built yet: the pages that name it say so. What is
+known of it is in `doc/adr/a-release-is-built-once-and-promoted.md`.
+
+**The promotion.**
+
+```
+git switch --detach agent/candidate && sh ci/package/release.sh
 ```
 
 The operator's steps, what it prints and how a second run goes on:
 `doc/mvp-install.md`, section 4, "From a release"; what it does in which order:
-the head of the script. Five properties hold it: a release tag is pushed only
-after a green dry run of the same commit and the typed tag name, a fault
-that a Mac's compiler shows stops the run before any tag, a red test of the
-gate's list stops the run before anything is pushed while every other red test
-is reported and the run goes on, no call to GitHub waits without a limit, and a release
-publishes the archive its dry run built, tested and attested (the script takes only
-a green dry run on `main` whose artifact is there and names it; the workflow's tag
-job has no build and verifies the attestation before it publishes).
+the head of the script. In short, and whatever fails is a STOP with nothing
+pushed or published: it finds the green dry run of the candidate (both jobs, both
+artifacts); downloads the artifact `arm64-darwin` and checks its SHA256 against the
+digest GitHub recorded for it, its files against `SHA256SUMS` and against the lines
+the Mac job printed into its log, and `BUILD-INFO` against the commit; takes the
+release's name from `BUILD-INFO`, where the dry run baked it in; has
+`sign-mac.sh` sign and notarize that archive, given the commit and the
+digest and before any tag exists (this is where the keychain asks, at least
+once for each of the two identities); asks for the tag's name, typed, after
+the three digests; pushes `main` and the tag; waits for the tag's run, which
+publishes the Linux files; and publishes the releases `mac-unsigned-TAG` (the
+artifact's archive, wheel and `SHA256SUMS`, as they are) and `mac-TAG` (the
+package it signed). It builds nothing and does not start the dry run or the
+runner. A tag is not taken back, so it comes last, after the signing.
 
-**The Mac's tests before the tag.** After the compile and before `main` is
-pushed, `release.sh` clones the candidate into
-`~/procession-archives/TAG/mac-test`, builds into the compile's build tree, runs
-`cargo fetch --locked` and then each step that the candidate's
-`sh ci/sweep/sweep.sh --test-steps` names, as `--step NAME` runs it, each ended
-after an hour. All run. A red step stops the release (a STOP that names the
-failing tests and their log, and nothing is pushed) only where the gate's list
-names it, and the list is `ci/package/release-gate.list`: the four steps that
-test the release path itself, `release-script-test`, `package-mac-tests`,
-`package-scripts-tests` and `clock-test`, each with the properties it protects.
-Every other red step or test (the workspace tests, `holder-tests`,
-`reserve-engine`, `mac-apps`, `ci-linux-tests`, `sweep-tests`, every flow test)
-is reported and the run goes on: the failing tests and their log are printed
-under a head line that says they do not stop the release, kept in
-`release-logs/release-<time>-<number>-red.txt`, written into the record below as
-lines `red, reported: ...`, listed again before the question of the tag and in
-the last lines of the run (the ones to send to the mayor). A step that does not
-end within its hour is treated as its step is. This is the operator's decision of
-2026-12-16, `doc/adr/a-red-test-stops-a-step-only-where-it-protects-a-confirmed-durable-property.md`;
-the compile of step 2, the candidate's checks of step 1, the dry run and the typed
-tag stay stops, and so does a script that cannot start (the list is missing).
+Eleven properties hold the release path. Ten have a line on the gate's list
+(below) and are tested in the sweep's step `release-script-test` on any
+system with `jq`:
+
+- `a_release_tag_is_pushed_only_after_a_green_dry_run_of_that_commit_and_the_typed_tag_name`;
+- `the_promotion_signs_only_the_bytes_whose_digest_the_dry_run_recorded`: a
+  changed zip, an archive that is not the one `SHA256SUMS` names, a
+  `BUILD-INFO` of another commit, and a `sign-mac.sh` that is given the digest;
+- `the_tag_name_is_the_one_baked_into_the_dry_runs_mac_archive`;
+- `a_fault_a_macs_compiler_shows_stops_the_run_before_any_tag`;
+- `a_red_test_of_the_gates_list_stops_before_anything_is_pushed` and
+  `a_red_test_outside_the_gates_list_is_reported_and_the_release_goes_on`;
+- `no_call_to_github_waits_without_a_limit`;
+- `a_release_publishes_the_archive_its_dry_run_built_tested_and_attested`: the
+  script takes only a green dry run on `agent/candidate` whose artifacts are
+  there; the tag's job has no build and verifies the attestation before it
+  publishes;
+- `a_release_publishes_only_attestations_made_on_githubs_own_runners`: the Mac
+  job holds nothing that attests, and the tag's job refuses a runner of the
+  operator's (`--deny-self-hosted-runners`);
+- `a_job_outside_the_allowed_events_refs_and_workflow_never_runs_a_step_on_the_mac`:
+  the workflow's half, which is the file's `on:` block, the ref condition of both
+  build jobs and the Mac job's read-only permission. The other half is the
+  runner's hook, which is not built yet.
+
+The tenth, `a_signed_package_carries_only_the_operators_own_team_and_holder_profile`,
+is tested by `ci/package/tests/run-tests.sh`, which runs on a Mac only, and has
+no line on the gate's list ("Signing the Mac programs").
+
+**The Mac half of the dry run.** `sh ci/package/mac-dry-run.sh --out DIR`, as
+the workflow's Mac job runs it, in the checkout of the commit, on the runner.
+In this order (the head of the script has them all), whatever fails is a STOP
+and the job is red: the commit and the values (the team and the key holder's
+profile, which the runner's start puts in the account's home, so nothing is
+asked); the release's name, fixed here and baked into the archive (the tag
+`release-*` GitHub has on the commit, else `release-<today>`, else the next
+free `-N`); the compile (`build-mac.sh --compile-only`); the Mac's tests; the
+archive and the wheel (`build-mac.sh --dry-run`, unsigned, from the same
+build tree); and `DIR`, which becomes the artifact `arm64-darwin`: the
+archive, the wheel, a `SHA256SUMS` of exactly their two lines and
+`mac-tests.txt`, the record of the tests. The two digest lines are also
+printed, as lines `procession-sha256sums: ...`, and put into the run's
+summary: `release.sh` compares them with the log of the job. The job makes no
+attestation and reaches GitHub for one read of its tags, anonymously.
+
+**The Mac's tests.** After the compile, `mac-dry-run.sh` clones the commit
+into a directory of its own, builds into the compile's build tree, runs
+`cargo fetch --locked` and then each step that the commit's
+`sh ci/sweep/sweep.sh --test-steps` names, as `--step NAME` runs it, each
+ended after an hour. All run. A red step turns the job red (a STOP that names the
+failing tests and their log) only where the gate's list names it, and the list is
+`ci/package/release-gate.list`: the four steps that test the release path
+itself, `release-script-test`, `package-mac-tests`, `package-scripts-tests` and
+`clock-test`, each with the properties it protects. Every other red step or test
+(the workspace tests, `holder-tests`, `reserve-engine`, `mac-apps`,
+`ci-linux-tests`, `sweep-tests`, every flow test) is reported and the run goes
+on: the failing tests and their log are printed under a head line that says they
+do not stop the release, put into the run's summary and into `mac-tests.txt` as
+lines `red, reported: ...`, which `release.sh` prints again before the question
+of the tag (the ones to send to the mayor). A step that does not end within its
+hour is treated as its step is. This is the operator's decision of 2026-12-16,
+`doc/adr/a-red-test-stops-a-step-only-where-it-protects-a-confirmed-durable-property.md`;
+the compile and the checks of the commit and the archive stay stops, and so does
+a script that cannot start (the list is missing).
 
 | Step | What runs |
 |---|---|
@@ -476,24 +573,26 @@ tag stay stops, and so does a script that cannot start (the list is missing).
 | `reserve-engine` | preserve's engine tests; `SKIPPED` without `restic` on the `PATH` |
 | `mac-apps` | `front-checks` of `mac/apps` against the `pledge` of the commit |
 | `package-mac-tests` | `ci/package/tests/run-tests.sh`: `build-mac.sh` and `sign-mac.sh` against stand-ins |
-| `release-script-test` | `ci/package/tests/release-test.sh`; `SKIPPED` without `jq` |
+| `release-script-test` | `ci/package/tests/release-test.sh` and `mac-dry-run-test.sh`; `SKIPPED` without `jq` |
 | `package-scripts-tests`, `clock-test`, `ci-linux-tests`, `sweep-tests` | the other shell tests of the sweep |
 | `flow-tests` | every flow test of a hand script, against stand-ins |
 
-They run in the operator's account and are to ask nobody: no Touch ID, keychain
+They run in the runner's account and are to ask nobody: no Touch ID, keychain
 prompt, `sudo`, signing identity or notary, and no network but `localhost`
 (cargo's fetch before them is the one exception). That is read from the tests,
-not seen on a Mac. So that none of the account's own
-reaches them, they get no ssh agent (`SSH_AUTH_SOCK` unset), no signing of
-commits or tags, nothing on standard input and a temporary directory of the
-run's own. A step or test that says `SKIPPED` did not run: the script lists it
-after the tests and again before it asks for the tag. There is no option to
-leave a test out: a test that cannot run on this Mac is reported, and it stops the
-release only where the gate's list names its step.
+not seen on a Mac; whether they pass in an account that no person ever logs in to
+is what the first run shows (`doc/mvp-install.md`, section 15). So that none of
+the account's own reaches them, they get no ssh agent (`SSH_AUTH_SOCK` unset), no
+signing of commits or tags, nothing on standard input and a temporary directory
+of the run's own. A step or test that says `SKIPPED` did not run: the job lists it
+as not run, in the record and the summary, and `release.sh` shows it again before
+it asks for the tag. There is no option to leave a test out: a test that cannot
+run on this Mac is reported, and it turns the job red only where the gate's list
+names its step.
 
-No test runs on the Mac for the first time after the tag: `build-mac.sh` makes
-the archive and `sign-mac.sh` signs it. Run only in the hand session
-(`ci/hand-test/README.md`): whatever needs a person, a signature of the
+No test runs on the Mac for the first time after the tag: `build-mac.sh` made
+the archive in the dry run and `sign-mac.sh` signs it. Run only in the hand
+session (`ci/hand-test/README.md`): whatever needs a person, a signature of the
 developer identity or the installed package (the key holder's first signed run,
 the identity and `control.sock` checks, the bound key service, the package's
 install and removal, the setup, the approval, the windows, the apps as a person
@@ -504,44 +603,36 @@ without requiring one), preserve over Apple's `ssh` as a run of its own
 source checks of the full sweep. Run on no Mac: the sweep's `probe-broker`,
 which is Linux only.
 
-How long the tests take on a Mac is not measured. The log's line
-`step 3: green (N min M s)` says it.
-
-A run of the tests that ended without a STOP, green or with red tests
-reported, is recorded as `~/procession-archives/before-tag/<commit>-tests`, which
-names the reported red tests: a later run for the same commit says `already`
-(and shows them again), and `build-mac.sh` does not run the workspace tests
-again. A run that stopped at a step of the gate's list leaves no record. Another
-commit has no such file. A changed Mac, Xcode or installed tool is not seen by
-it: remove the file to run the tests again. The logs lie in a directory beside
-the run's log, `release-logs/release-<time>-<number>-tests`.
+How long the tests take on the runner is not measured. The job's log says
+`step 4` with its time, and the summary lists what ran.
 
 Each call of `gh`, and each of git to GitHub, ends after its limit with all it
-started: 30 s for `gh`'s reads of a run, its jobs and a release; 60 s for the
-failed log, git's reads, the start of the dry run and the download of
-`SHA256SUMS`; 300 s for a push. macOS has no `timeout`, so the function
-`limited` does it with `perl` and `ps`. What cargo fetches during the compile
-is not under these limits.
+started: 30 s for `gh`'s reads of a run, its jobs, its artifacts and a release; 60 s for the
+failed log, the job's log, git's reads and a release's edit; 300 s for a push;
+900 s for the artifact's zip and the upload and read-back of a release. macOS has no `timeout`, so the function `limited` does it with `perl` and
+`ps`. What cargo fetches during the compile is not under these limits.
 
-The compile before the tag is `build-mac.sh TAG --compile-only COMMIT`, so that
-it runs the commands the build after the tag runs: `cargo test --no-run` of the
-workspace, `package.sh` with the release's name, `wheel.sh`. The name is set as
-a tag in that clone only. `package.sh` builds with
+The compile in the dry run is `build-mac.sh TAG --compile-only COMMIT`, so that
+it runs the commands the archive's build runs: `cargo test --no-run` of the
+workspace, `package.sh` with the release's name, `wheel.sh`. The name is set as a
+tag in that clone only. `package.sh` builds with
 `--message-format=json-render-diagnostics`: with `json` a compile error of a
-release binary shows neither file nor line. The two builds share the build tree
-`~/procession-archives/TAG/target`, so the dependencies are compiled once; the
-workspace's own crates are compiled again from the tag's clone.
+release binary shows neither file nor line. The compile and `--dry-run` share the
+build tree `~/procession-archives/TAG/target`, so the dependencies are compiled
+once; the workspace's own crates are compiled again from the commit's clone.
 
-The tag is `release-<date>`, or `release-<date>-N` where that name is taken.
-`mac-values.sh`, `package.sh`, the hand scripts, the workflow's trigger and a
-site's pin take any name `release-*` of letters, digits and `. _ -`, so a
-suffix is nothing new to them.
+The tag is `release-<date>`, or `release-<date>-N` where that name is taken; the
+dry run picks it. `mac-values.sh`, `package.sh`, the hand scripts, the workflow's
+trigger and a site's pin take any name `release-*` of letters, digits and
+`. _ -`, so a suffix is nothing new to them.
 
-`sh ci/package/tests/release-test.sh` runs the flow on any system with `git` and
-`jq`, against a bare repository for GitHub and stand-ins for `gh`, the build and
-the candidate's sweep; the sweep runs it as `release-script-test`. It shows
-nothing of GitHub, `gh` or a Mac. What a run on a Mac has shown and what is not seen:
-`doc/mvp-install.md`, section 15, "Not verified".
+`sh ci/package/tests/release-test.sh` runs the promotion's flow on any system
+with `git`, `jq` and `python3`, against a bare repository for GitHub and
+stand-ins for `gh` and `sign-mac.sh`; `sh ci/package/tests/mac-dry-run-test.sh`
+runs the dry run's Mac half the same way against a stand-in sweep and
+`build-mac.sh`; the sweep runs both as `release-script-test`. They show nothing
+of GitHub, `gh`, the runner or a Mac. What a run on a Mac has shown and what is
+not seen: `doc/mvp-install.md`, section 15, "Not verified".
 
 ## Building the Mac archive
 
@@ -549,6 +640,16 @@ nothing of GitHub, `gh` or a Mac. What a run on a Mac has shown and what is not 
 sh ci/package/build-mac.sh [--publish]
 sh ci/package/build-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--holder-profile PATH] [--skip-test NAME]... [--publish]
 ```
+
+In a release it runs only in two forms, both for `mac-dry-run.sh` and
+described in the head of the script: `--compile-only COMMIT`, the compile that
+stops a fault of the Mac's compiler before the long tests, and `--dry-run
+COMMIT`, which `mac-dry-run.sh` runs to make the archive and the wheel of the
+commit as the release `TAG`, once: no tag exists, nothing is asked of GitHub (`gh`
+need not be there), the workspace tests are not run (the dry run ran them), its
+work directory is `~/procession-archives/TAG/mac-dry-run`, and nothing is
+published. What follows is the run from a tag, the older way: it builds again, on
+the operator's Mac, and no release uses it any more.
 
 The operator's steps and what it prints: `doc/mvp-install.md`, section 2.
 It needs no value ("The values the Mac scripts find", below). `TAG` is a tag
@@ -561,8 +662,9 @@ own account, once the release `TAG` is published with its Linux archive. It
 builds nothing in the checkout: it clones the tag into
 `~/procession-archives/TAG/mac-build/src` and runs there
 `cargo fetch --locked`,
-`cargo test --workspace --locked --offline --no-fail-fast` (not where
-`release.sh` recorded the tests for this commit, above; a red test there is
+`cargo test --workspace --locked --offline --no-fail-fast` (not where the record
+`~/procession-archives/before-tag/<commit>-tests` says the tests ran on this Mac for
+the commit, which `release.sh` no longer writes; a red test there is
 reported under a head line that says it does not stop the build, and the build
 goes on, and only test programs that do not compile stop it),
 `sh ci/package/package.sh --offline --release TAG --out ~/procession-archives/TAG/mac-build/out`,
@@ -657,21 +759,48 @@ It stops, with a STOP line and a NOT DONE line, at:
 ```
 sh ci/package/sign-mac.sh [--publish]
 sh ci/package/sign-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--profile NAME] [--holder-profile PATH] [--publish]
+sh ci/package/sign-mac.sh [TAG] --commit COMMIT --archive-digest SHA256 [--repo OWNER/NAME] [--team TEAMID] [--profile NAME] [--holder-profile PATH]
 ```
 
 The operator's steps, what it prints and what the keychain asks:
-`doc/mvp-install.md`, section 2. It needs no value ("The values the Mac
+`doc/mvp-install.md`, section 2. `release.sh` runs it with `--commit` and
+`--archive-digest`, which go together and not with `--publish`: before the tag
+exists, step 2 asks nothing of GitHub, takes COMMIT as the release's commit
+(`BUILD-INFO` must name it) and stops, before anything is signed, unless the
+copy it checks has the digest the dry run recorded; `release.sh` then publishes
+the package this run made, as it is. It needs no value ("The values the Mac
 scripts find", below; `--profile` is the notary's, `--holder-profile` the key
 holder's provisioning profile, the file `build-mac.sh` took). It takes no
 secret: the notary's credential lies
 in the keychain under the profile's name. It builds nothing and fetches no
-archive; it takes a copy of the archive `build-mac.sh` left in
-`~/procession-archives/TAG/mac-build/out`, writes only in
+archive; it takes a copy of the archive that lies in
+`~/procession-archives/TAG/mac-build/out` (`build-mac.sh` left it there; in a
+release `release.sh` puts the dry run's archive there, unpacked from the artifact
+and checked), writes only in
 `~/procession-archives/TAG/mac` (`gh` and Apple's tools keep caches of their
 own), and publishes only with `--publish`, as the release `mac-TAG`. It asks
 for no attestation: the archive has none. Apple's
 tools come from the system's directories, whatever the `PATH` says; only `gh`
 is looked up on it.
+
+**Whose team and profile.** The archive is built in the runner's account, which
+holds copies of the team and of the key holder's provisioning profile that the
+code of a job can change. Both are public (every release publishes them) and let
+that account neither sign nor reach a keychain item; the harm would be a changed
+value. So this script takes both from the operator's own `mac-release.values`,
+never from the archive, and holds the archive to them before it signs anything:
+the profile in the bundle is the operator's file, byte for byte, before the
+signing and in the signed bundle; the entitlements are exactly the three built
+from the operator's team; the profile is of that team and has not expired; each
+signature reads back with that team. A value the account changed stops the
+promotion there, before any tag. That is
+`a_signed_package_carries_only_the_operators_own_team_and_holder_profile`.
+`ci/package/tests/run-tests.sh` holds it, with an archive whose bundle has another
+profile, one whose entitlements name another team and a profile of another team.
+It runs on a Mac only, so the property has no line on the gate's list. The team
+that is compiled into the key holder's program is not read back: it comes from
+the same value as the entitlements, and a holder whose signature is not of that
+team refuses to start.
 
 It stops, with a STOP line and a NOT DONE line, at:
 
@@ -687,6 +816,8 @@ It stops, with a STOP line and a NOT DONE line, at:
   `SHA256SUMS` beside it that is not the one line of that archive; a file
   that the archive's own `SHA256SUMS` does not name; a `BUILD-INFO` of
   another commit or without `release: TAG`;
+- with `--archive-digest`, a copy of the archive whose digest is not the given one,
+  and a `BUILD-INFO` that does not name `--commit`: nothing is signed;
 - an archive whose `BUILD-INFO` lacks the line `package form: holder
   <identifier>, dialog <path>` of this script's own values, or that lacks the
   key holder's bundle, entitlements, dialog program, property lists or the

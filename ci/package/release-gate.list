@@ -1,9 +1,9 @@
-# The gate's list of ci/package/release.sh, step 3 (the Mac's tests before the tag).
+# The gate's list of the release's dry run: ci/package/mac-dry-run.sh reads it on the runner (its step 4, the Mac's tests).
 #
-# A red step of the Mac's tests stops the release (STOP, NOT DONE, nothing pushed) only where a line below names its sweep
-# step. Every other red step or test is reported, in the run's output, in the file beside the run's log and in
-# ~/procession-archives/before-tag/<commit>-tests (lines `red, reported: ...`), and the run goes on. A step that does not end
-# within TEST_LIMIT is treated as its step is. The decision is the operator's of 2026-12-16
+# A red step of the Mac's tests turns the dry run red (a STOP, NOT DONE, the job fails, so no tag is promoted) only where a line
+# below names its sweep step. Every other red step or test is reported, in the run's output, in the summary and in the artifact's
+# record mac-tests.txt (lines `red, reported: ...`), and the run goes on. A step that does not end within TEST_LIMIT is treated as
+# its step is. The decision is the operator's of 2026-12-16
 # (doc/adr/a-red-test-stops-a-step-only-where-it-protects-a-confirmed-durable-property.md).
 #
 # One line for each property: the sweep step (a name `sh ci/sweep/sweep.sh --test-steps` prints), the property named as the
@@ -21,6 +21,10 @@ release-script-test a_red_test_of_the_gates_list_stops_before_anything_is_pushed
 release-script-test a_red_test_outside_the_gates_list_is_reported_and_the_release_goes_on any other red test is reported and does not hold the release
 release-script-test no_call_to_github_waits_without_a_limit no call of gh or of git to GitHub waits without a limit
 release-script-test a_release_publishes_the_archive_its_dry_run_built_tested_and_attested the tag's run builds nothing and publishes only the attested archive of the green dry run of its commit on main (the operator's direction of 2026-12-21)
+release-script-test the_promotion_signs_only_the_bytes_whose_digest_the_dry_run_recorded no archive is signed or published unless it is the one the dry run built and GitHub recorded
+release-script-test the_tag_name_is_the_one_baked_into_the_dry_runs_mac_archive the name the Mac archive carries is the name the release's tag will have
+release-script-test a_release_publishes_only_attestations_made_on_githubs_own_runners the tag's run publishes only files whose attestation was made on a GitHub-hosted runner for this repository, workflow, agent/candidate and commit; the Mac job holds nothing that attests
+release-script-test a_job_outside_the_allowed_events_refs_and_workflow_never_runs_a_step_on_the_mac the workflow starts only on a push to agent/candidate, a tag and a dispatch, and gives the Mac job to agent/candidate only with read permission
 package-mac-tests nothing_is_published_after_a_stop_of_build_mac_or_sign_mac build-mac.sh and sign-mac.sh publish nothing after a STOP, take the values they need and call what they call in order
 package-mac-tests mac_package_signs_pledges_app_under_its_fixed_identifier_with_nothing_that_lets_code_in the signed package holds pledge's app under its fixed identifier
 package-scripts-tests a_package_script_never_fails_the_installation_and_touches_only_what_it_names the scripts the package runs as root load and end the services in their order, end with status 0 and remove only pledge's and preserve's own
