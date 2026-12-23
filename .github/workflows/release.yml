@@ -1,26 +1,35 @@
-# The release's Linux archive and Python wheel, built once and promoted (the operator's direction of 2026-12-21).
-# The dry run (workflow_dispatch, by hand, on main) is the only build: on x86_64 Linux in the image of ci/linux/Containerfile
-# (docker) it builds and tests the commit, attests the archive (player page porter preserve) and the wheel of p_ermit, and keeps
-# them with a SHA256SUMS of those two lines as an artifact for 7 days. It never publishes. A pushed tag release-* builds nothing:
-# its run takes the artifact of the green dry run of the tag's commit, checks the attestation of both files for this repository,
-# this workflow, main and that commit, and publishes them as the three assets of a GitHub release named like the tag. So the
-# published bytes are the tested and attested ones; the provenance names main, the commit and the dry run that built them.
-# The tag run takes only a run of this workflow file, started by workflow_dispatch on main, successful, whose head commit is the
-# tag's commit; where there are several it takes the newest and says which. Where there is none, or its artifact is gone (7 days)
-# or is of another commit, or an attestation does not verify, it publishes nothing and says what to do: a new dry run.
-# A red test does not stop the dry run's build: the tests run, the red ones are reported (the end of the log and the summary of
-# the run) and the archive and the wheel are made (the operator's decision of 2026-12-16, doc/adr/a-red-test-stops-a-step-only-
-# where-it-protects-a-confirmed-durable-property.md; no test of this build is on the gate's list). What is no red test still ends
-# the job: the clone, the fetch, a test program that does not compile, package.sh, wheel.sh and the checks of their output.
+# The release's Linux archive and Python wheel and its Mac archive and wheel, each built once and promoted (the operator's
+# direction of 2026-12-21). The dry run is the only build. It starts on a push to agent/candidate, the ref the mayor moves to a
+# commit whose landing check was green and gastown/sync carries to GitHub, or by workflow_dispatch on that ref; it never publishes.
+# Two jobs, one commit:
+#   build-x86_64-linux  on GitHub's runner, in the image of ci/linux/Containerfile (docker): builds and tests the commit, attests
+#                       the archive (player page porter preserve) and the wheel of p_ermit, and keeps them with a SHA256SUMS of
+#                       those two lines as the artifact x86_64-linux for 7 days.
+#   build-arm64-darwin  on the runner of the operator's Mac (labels below), which the operator starts for one job and which holds
+#                       no credential: contents: read, no secret, no id-token, no attestation (the attestation of a self-hosted
+#                       runner would vouch for nothing more than that runner). ci/package/mac-dry-run.sh builds and tests the
+#                       Mac's archive and wheel, unsigned, and the job keeps them as the artifact arm64-darwin for 7 days.
+# Only a push to agent/candidate and a dispatch on it run a build; on any other ref both jobs are skipped, so the Mac is asked
+# for nothing else. A pushed tag release-* builds nothing: its run takes the newest green dry run of the tag's commit on
+# agent/candidate (both jobs green, both artifacts there), checks the attestation of the Linux files for this repository, this
+# workflow, agent/candidate and that commit on GitHub's own runners, and publishes them as the three assets of a GitHub release
+# named like the tag. The Mac's files are signed and published by ci/package/release.sh in the operator's account, from the
+# artifact arm64-darwin, after it checked them against the digest GitHub recorded for it. Where there is no such run, or an
+# artifact is gone (7 days) or is of another commit, or an attestation does not verify, the tag's run publishes nothing and says
+# what to do: a new dry run.
+# A red test does not stop the Linux build: the tests run, the red ones are reported (the end of the log and the summary of the
+# run) and the archive and the wheel are made (the operator's decision of 2026-12-16, doc/adr/a-red-test-stops-a-step-only-
+# where-it-protects-a-confirmed-durable-property.md). What is no red test still ends the job: the clone, the fetch, a test
+# program that does not compile, package.sh, wheel.sh and the checks of their output. The Mac job reports the same way and stops
+# only where ci/package/release-gate.list names the red step.
 # preserve is built with its engine (engine-rustic); the workspace tests build it without, so the engine's tests run after them and
 # before anything is packaged.
-# No Mac archive or wheel is built here: the operator builds them from the tag on their own Mac (ci/package/build-mac.sh),
-# and they have no attestation (doc/mvp-install.md, section 2).
 # How the archives are made: ci/package/README.md. How a site takes a release: doc/mvp-install.md, section 4.
 name: release
 
 on:
   push:
+    branches: ['agent/candidate']
     tags: ['release-*']
   workflow_dispatch: {}
 
@@ -55,8 +64,8 @@ env:
 
 jobs:
   build-x86_64-linux:
-    # The dry run, and the only build.
-    if: github.event_name == 'workflow_dispatch'
+    # The dry run's Linux half.
+    if: github.ref == 'refs/heads/agent/candidate'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -144,6 +153,35 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-arm64-darwin:
+    # The dry run's Mac half, on the runner of the operator's Mac, which is started for one job (ci/runner/start.sh) and takes this
+    # job only on agent/candidate. It holds no secret and no write permission, and makes no attestation.
+    if: github.ref == 'refs/heads/agent/candidate'
+    runs-on: [self-hosted, macOS, ARM64, procession-mac]
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    concurrency:
+      group: procession-mac-runner
+      cancel-in-progress: false
+    steps:
+      - name: Check out the commit with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Compile, test and build the Mac archive and wheel, unsigned (ci/package/mac-dry-run.sh)
+        run: sh ci/package/mac-dry-run.sh --out "$RUNNER_TEMP/out" --repo "$GITHUB_REPOSITORY"
+
+      - name: Keep the archive, the wheel, SHA256SUMS and the record of the tests for 7 days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-darwin
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     # Only for a pushed tag. It builds nothing and runs no code of the tag: it publishes what the dry run made.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/release-')
@@ -156,37 +194,49 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: The green dry run of this commit on main, and its artifact
+      - name: The green dry run of this commit on agent/candidate, and its artifacts
         run: |
           fail() { echo "::error title=No release published::$*"; exit 1; }
-          again="Start a dry run of this commit (sh ci/package/release.sh does; by hand, while main is still at $GITHUB_SHA: gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref main), wait until it is green, then run this run again (gh run rerun $GITHUB_RUN_ID --repo $GITHUB_REPOSITORY --failed). Where main has moved on, this commit has no dry run to take and needs a new release."
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$GITHUB_SHA&event=workflow_dispatch&per_page=100" > "$RUNNER_TEMP/runs.json" \
+          again="A dry run of this commit is a push of it to agent/candidate (gastown/sync carries it), or, while agent/candidate is at $GITHUB_SHA, gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref agent/candidate. Its Mac job waits until the runner on the operator's Mac is started (ci/runner/start.sh). When the run is green, run this run again (gh run rerun $GITHUB_RUN_ID --repo $GITHUB_REPOSITORY --failed). Where agent/candidate has moved on, this commit has no dry run to take and needs a new release."
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$GITHUB_SHA&branch=agent/candidate&per_page=100" > "$RUNNER_TEMP/runs.json" \
             || fail "the runs of release.yml could not be read"
-          # Only a run of this workflow file, by workflow_dispatch, on main, of this repository, successful, of this commit; newest first.
+          # Only a run of this workflow file on agent/candidate (a push or a dispatch; the run of a tag has the tag as its branch),
+          # of this repository, successful, of this commit; newest first.
           jq -r --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
             [.workflow_runs[]
-             | select(.head_sha == $sha and .event == "workflow_dispatch" and .head_branch == "main"
+             | select(.head_sha == $sha and (.event == "push" or .event == "workflow_dispatch") and .head_branch == "agent/candidate"
                       and .status == "completed" and .conclusion == "success"
                       and (.path | startswith(".github/workflows/release.yml"))
                       and .head_repository.full_name == $repo)]
             | sort_by(.id) | reverse | .[] | [.id, .html_url] | @tsv' "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/green.tsv" \
             || fail "the runs of release.yml could not be sorted"
           if [ ! -s "$RUNNER_TEMP/green.tsv" ]; then
-            fail "no green dry run of $GITHUB_SHA on main (a run of release.yml by workflow_dispatch on main with this head commit). This run builds nothing. $again"
+            fail "no green dry run of $GITHUB_SHA on agent/candidate (a run of release.yml by a push or a dispatch there with this head commit). This run builds nothing. $again"
           fi
           echo "Green dry runs of $GITHUB_SHA, newest first:"
           cat "$RUNNER_TEMP/green.tsv"
           taken=''
           while IFS=$'\t' read -r id url; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?per_page=100" > "$RUNNER_TEMP/artifacts.json" \
+            # Both jobs of the run green and both artifacts of this commit there: a run whose Mac job was skipped is no dry run.
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json" < /dev/null \
+              || fail "the jobs of the dry run $url could not be read"
+            notgreen=$(jq -r '["build-x86_64-linux", "build-arm64-darwin"] as $need
+              | [$need[] as $n | select(([.jobs[] | select(.name == $n and .conclusion == "success")] | length) != 1) | $n] | join(" ")' "$RUNNER_TEMP/jobs.json") \
+              || fail "the jobs of the dry run $url could not be read"
+            if [ -n "$notgreen" ]; then
+              echo "The dry run $url has no green job $notgreen; not taken."
+              continue
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?per_page=100" > "$RUNNER_TEMP/artifacts.json" < /dev/null \
               || fail "the artifacts of the dry run $url could not be read"
-            n=$(jq --arg sha "$GITHUB_SHA" '[.artifacts[] | select(.name == "x86_64-linux" and .expired == false and .workflow_run.head_sha == $sha)] | length' "$RUNNER_TEMP/artifacts.json") \
+            missing=$(jq -r --arg sha "$GITHUB_SHA" '["x86_64-linux", "arm64-darwin"] as $need
+              | [$need[] as $n | select(([.artifacts[] | select(.name == $n and .expired == false and .workflow_run.head_sha == $sha)] | length) != 1) | $n] | join(" ")' "$RUNNER_TEMP/artifacts.json") \
               || fail "the artifacts of the dry run $url could not be read"
-            if [ "$n" = 1 ]; then taken=$id; taken_url=$url; break; fi
-            echo "The dry run $url has no unexpired artifact x86_64-linux of $GITHUB_SHA (kept 7 days); not taken."
+            if [ -z "$missing" ]; then taken=$id; taken_url=$url; break; fi
+            echo "The dry run $url has no unexpired artifact $missing of $GITHUB_SHA (kept 7 days); not taken."
           done < "$RUNNER_TEMP/green.tsv"
-          if [ -z "$taken" ]; then fail "every green dry run of $GITHUB_SHA has lost its artifact (kept 7 days) or has none of this commit. $again"; fi
-          echo "Taking the dry run $taken_url, the newest green one with its artifact."
+          if [ -z "$taken" ]; then fail "every green dry run of $GITHUB_SHA has lost an artifact (kept 7 days), has none of this commit or has a job that did not run. $again"; fi
+          echo "Taking the dry run $taken_url, the newest green one with both artifacts."
           { echo "DRY_RUN_ID=$taken"; echo "DRY_RUN_URL=$taken_url"; } >> "$GITHUB_ENV"
           { echo "Published from the dry run $taken_url"; } >> "$GITHUB_STEP_SUMMARY"
           gh run download "$taken" --repo "$GITHUB_REPOSITORY" --name x86_64-linux --dir out \
@@ -212,14 +262,14 @@ jobs:
           tar -xOzf "$archive" "${archive%.tar.gz}/BUILD-INFO" | grep -qx "commit: $GITHUB_SHA" \
             || { echo "::error::BUILD-INFO of the archive does not name the commit $GITHUB_SHA"; exit 1; }
 
-      - name: The attestation of both files, for this repository, this workflow on main and this commit
+      - name: The attestation of both files, made on GitHub's own runners, for this repository, this workflow on agent/candidate and this commit
         run: |
           cd out
           for f in procession-*-x86_64-linux.tar.gz p_ermit-*.whl; do
             gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-              --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners \
-              || { echo "::error title=No release published::the attestation of $f does not verify for $GITHUB_REPOSITORY, release.yml on main and $GITHUB_SHA: nothing is published"; exit 1; }
+              --source-ref refs/heads/agent/candidate --source-digest "$GITHUB_SHA" --deny-self-hosted-runners \
+              || { echo "::error title=No release published::the attestation of $f does not verify for $GITHUB_REPOSITORY, release.yml on agent/candidate and $GITHUB_SHA: nothing is published"; exit 1; }
           done
 
       - name: The release named like the tag, a draft until its three assets are there
@@ -231,7 +281,7 @@ jobs:
           fence='```'
           notes=$RUNNER_TEMP/notes.md
           {
-            echo "Release $GITHUB_REF_NAME of procession: commit $GITHUB_SHA. The archive and the wheel were built, tested and attested by the dry run $DRY_RUN_URL (on main, the same commit); this run $run_url built nothing, it verified their attestation and published them."
+            echo "Release $GITHUB_REF_NAME of procession: commit $GITHUB_SHA. The archive and the wheel were built, tested and attested by the dry run $DRY_RUN_URL (on agent/candidate, the same commit); this run $run_url built nothing, it verified their attestation and published them."
             echo
             echo "- $linux: x86_64 Linux (Debian 13): player, page, porter, preserve, with units and example settings"
             echo "- $wheel: the Python package p_ermit for x86_64 Linux (glibc of Debian 13), Python 3.12 and later"
@@ -243,10 +293,11 @@ jobs:
             echo
             echo "preserve is built with its repository engine; the engine's tests ran before the archive was made."
             echo
-            echo "The Mac's programs (pledge, pact, preserve) and the Mac wheel are not in this release and are not built on"
-            echo "GitHub. The operator builds them from this tag on their own Mac (ci/package/build-mac.sh). Where they are"
-            echo "published, the unsigned archive and the wheel are the release mac-unsigned-$GITHUB_REF_NAME and the signed, notarized package the"
-            echo "release mac-$GITHUB_REF_NAME; neither has an attestation (doc/mvp-install.md, section 2)."
+            echo "The Mac's programs (pledge, pact, preserve) and the Mac wheel are not in this release. The same dry run built and"
+            echo "tested them once, unsigned, on the operator's own Mac (its job build-arm64-darwin). The operator signs and notarizes that"
+            echo "very archive after checking it against the digest GitHub recorded for it; where they are published, the unsigned archive and"
+            echo "the wheel are the release mac-unsigned-$GITHUB_REF_NAME and the signed package the release mac-$GITHUB_REF_NAME. Neither has an"
+            echo "attestation: the machine that built them is the operator's (doc/mvp-install.md, section 2)."
             echo
             echo "To check, in the directory of the downloads:"
             echo

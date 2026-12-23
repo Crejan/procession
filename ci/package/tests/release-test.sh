@@ -9,9 +9,11 @@
 # and that a red run names its failed job and step and keeps its log or gives the commands for it, that a second run goes on
 # where the first stopped, and that what is published of the Mac is the artifact's files and the package that was signed. The
 # last property has two halves: the script takes only a green dry run on agent/candidate whose two jobs are green and whose
-# artifacts are there, and names it; and the workflow's shape (read as text, `workflow_shape`): the one build and the
-# attestation are in the dry run's job, and the job that runs for a tag has no build, takes the newest green dry run of the
-# tag's commit by workflow_dispatch, and verifies the attestation before it publishes.
+# artifacts are there, and names it; and the workflow (workflow-checks.sh): the builds and the Linux attestation are in the dry
+# run's jobs, and the job that runs for a tag has no build, takes the newest green dry run of the tag's commit on agent/candidate
+# with both jobs and both artifacts, and verifies the attestation before it publishes. That file also holds
+# a_release_publishes_only_attestations_made_on_githubs_own_runners and the workflow's half of
+# a_job_outside_the_allowed_events_refs_and_workflow_never_runs_a_step_on_the_mac.
 # GitHub is a bare repository that git reaches through a stand-in for ssh, so pushes are git's own; gh is a stand-in that
 # answers from files and puts the script's own --jq through jq: the runs, their jobs, the artifacts (with the digest GitHub
 # records), the artifact's zip, a job's log and the releases with their assets. sign-mac.sh is a stand-in that makes a package
@@ -496,37 +498,9 @@ has "$P: and the STOP names the file" "is not the file that was uploaded"
 
 # -- a release publishes what its dry run built --------------------------------------------------------------------------------
 P=a_release_publishes_the_archive_its_dry_run_built_tested_and_attested
-# The workflow's shape, as text. job NAME: the lines of one job of the workflow.
-job_of() { awk -v n="$2" '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [A-Za-z0-9_-]+:/ { cur = $1 } in_jobs && cur == n ":" { print }' "$1"; }
-# workflow_shape FILE: prints what is wrong with the shape of the workflow FILE, one line each; nothing where it is right.
-workflow_shape() {
-  jobs=$(awk '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [A-Za-z0-9_-]+:/ { sub(/:$/, "", $1); print $1 }' "$1")
-  tag_job='' dry_job='' tag_n=0 dry_n=0
-  for j in $jobs; do
-    iff=$(job_of "$1" "$j" | sed -n 's/^    if: //p')
-    case $iff in
-      *"'push'"*) tag_job=$j tag_n=$((tag_n + 1)) ;;
-      *"'workflow_dispatch'"*) dry_job=$j dry_n=$((dry_n + 1)) ;;
-    esac
-  done
-  [ "$tag_n $dry_n" = "1 1" ] || { echo "not one job for the tag and one for the dry run, each by its own event ($tag_n, $dry_n)"; return; }
-  job_of "$1" "$tag_job" > "$T/tag-job"
-  job_of "$1" "$dry_job" > "$T/dry-job"
-  for word in docker cargo build-in-container package.sh wheel.sh actions/checkout attest-build-provenance upload-artifact 'needs:' 'id-token' 'attestations: write'; do
-    ! grep -qF -- "$word" "$T/tag-job" || echo "the tag's job has '$word'"
-  done
-  for word in 'gh run download' 'gh attestation verify' 'workflow_dispatch' 'head_branch == "main"' 'conclusion == "success"' \
-    '.head_sha == $sha' '--source-ref refs/heads/main' '--source-digest "$GITHUB_SHA"' '--signer-workflow' 'attestations: read' 'contents: write'; do
-    grep -qF -- "$word" "$T/tag-job" || echo "the tag's job has no '$word'"
-  done
-  for word in 'docker run' 'actions/attest-build-provenance' 'actions/upload-artifact' 'id-token: write' 'attestations: write'; do
-    grep -qF -- "$word" "$T/dry-job" || echo "the dry run's job has no '$word'"
-  done
-  ! grep -qF -- 'contents: write' "$T/dry-job" || echo "the dry run's job may write contents"
-  ! grep -qF -- 'gh release' "$T/dry-job" || echo "the dry run's job makes a release"
-}
-shape=$(workflow_shape "$ROOT/.github/workflows/release.yml")
-same "$P: the workflow's dry run builds and attests, and its tag run only verifies and publishes" "$shape" ""
+# The workflow's shape, as text, and its two steps that decide what is published, run against a stand-in for gh. The checks of
+# .github/workflows/release.yml (also the other two of its properties) are in workflow-checks.sh.
+. "$HERE/workflow-checks.sh"
 
 # Only a green dry run on the candidate with both artifacts of the commit is taken; any other is not.
 world

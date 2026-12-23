@@ -146,7 +146,8 @@
 #                        GitHub and stand-ins for gh, sign-mac.sh and unzip) and ci/package/tests/mac-dry-run-test.sh
 #                        (mac-dry-run.sh, with build-mac.sh --compile-only and --dry-run under it, against stand-ins for the
 #                        build), on any system with jq and python3.
-#                        Where a file under ci/package or crates/p-ledge/mac/hand-test/found.sh changed. On a Mac without
+#                        Where a file under ci/package, .github/workflows/release.yml (its checks are in tests/workflow-checks.sh) or
+#                        crates/p-ledge/mac/hand-test/found.sh changed. On a Mac without
 #                        jq it says SKIPPED; elsewhere a missing jq fails it.
 #   package-mac-tests    ci/package/tests/run-tests.sh, on a Mac only: build-mac.sh and sign-mac.sh against stand-ins for
 #                        Apple's tools. Where a file under ci/package changed; elsewhere than on a Mac it says SKIPPED.
@@ -810,7 +811,7 @@ else
       *.md) ;;
       ci/package/*) pkg_scripts=1; pkg_release=1; pkg_mac=1; pkg_clock=1 ;;
       crates/p-ledge/mac/package/*) pkg_scripts=1 ;;
-      crates/p-ledge/mac/hand-test/found.sh) pkg_release=1 ;;
+      crates/p-ledge/mac/hand-test/found.sh|.github/workflows/release.yml) pkg_release=1 ;;
     esac
     case "$f" in
       *.md) docs="$docs $f" ;;
