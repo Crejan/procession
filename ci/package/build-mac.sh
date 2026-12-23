@@ -37,6 +37,14 @@
 # only the logs stay. Its build tree is ~/procession-archives/TAG/target, which stays: a later run for TAG builds there too
 # (it says so), and does not compile the dependencies a second time.
 # The release is not TAG-mac-unsigned: a tag release-* would start .github/workflows/release.yml.
+#
+# --dry-run COMMIT is for ci/package/mac-dry-run.sh, the Mac half of the dry run, before a tag exists: the archive and the
+# wheel of COMMIT as the release TAG, built once, which the promotion (ci/package/release.sh) signs and publishes as they are.
+# As --compile-only (no step 2, nothing asked of GitHub, gh need not be there, the clone is of COMMIT with TAG set in the clone
+# only, the build tree is ~/procession-archives/TAG/target), but: the workspace tests are not run here (mac-dry-run.sh runs
+# the Mac's tests first), the work directory is ~/procession-archives/TAG/mac-dry-run and stays with out (the archive) and
+# wheel, and steps 6, 7 and 8 run as they do for a tag: the archive is checked, BUILD-INFO names COMMIT and "release: TAG",
+# the built pledge says TAG. Nothing is published.
 # Xcode: DEVELOPER_DIR of the environment if it is set; else /Applications/Xcode.app/Contents/Developer if it is there, given
 # to the build only. xcode-select -s is never run. cargo keeps its own caches; the build's target directory is in the clone,
 # or ~/procession-archives/TAG/target where --compile-only left one.
@@ -89,7 +97,8 @@ trap tidy EXIT
 usage() {
   cat <<USAGE
 usage: sh ci/package/build-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--holder-profile PATH] [--skip-test NAME]... [--publish]
-       sh ci/package/build-mac.sh TAG --compile-only COMMIT      (what ci/package/release.sh runs before a tag exists)
+       sh ci/package/build-mac.sh TAG --compile-only COMMIT      (what ci/package/mac-dry-run.sh runs first)
+       sh ci/package/build-mac.sh TAG --dry-run COMMIT           (what ci/package/mac-dry-run.sh runs last: the archive, no tag)
 Without an option for it, each value is found:
   TAG                the release to build for: the one tag release-* on the checked-out commit. It is pushed, and its
                      release has the Linux archive
@@ -106,6 +115,8 @@ Without an option for it, each value is found:
   --compile-only COMMIT
                      only compile what the build of COMMIT would build as the release TAG; no tag, no release and no
                      archive is needed or made
+  --dry-run COMMIT   build the archive and the wheel of COMMIT as the release TAG, without a tag, without the workspace tests
+                     and without GitHub; they stay in ~/procession-archives/TAG/mac-dry-run/out and /wheel
   -h, --help         this text
 The environment: DEVELOPER_DIR names Xcode's Developer directory, if it is not /Applications/Xcode.app/Contents/Developer.
 USAGE
@@ -157,7 +168,7 @@ build() {
 }
 
 # -- arguments ----------------------------------------------------------------------------------------------------------
-TAG='' REPO='' TEAM='' HOLDER_PROFILE='' PUBLISH=0 SKIP='' COMPILE=''
+TAG='' REPO='' TEAM='' HOLDER_PROFILE='' PUBLISH=0 SKIP='' COMPILE='' DRY=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
@@ -173,24 +184,30 @@ while [ "$#" -gt 0 ]; do
       case "$2" in ''|*[!0-9a-f]*) stop "--compile-only takes a commit's 40 characters" ;; esac
       [ "${#2}" = 40 ] || stop "--compile-only takes a commit's 40 characters"
       COMPILE=$2; shift 2 ;;
+    --dry-run)
+      [ "$#" -ge 2 ] || stop "--dry-run needs a commit"
+      case "$2" in ''|*[!0-9a-f]*) stop "--dry-run takes a commit's 40 characters" ;; esac
+      [ "${#2}" = 40 ] || stop "--dry-run takes a commit's 40 characters"
+      COMPILE=$2 DRY=1; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "an option this script does not have (sh ci/package/build-mac.sh --help)" ;;
     *) [ -z "$TAG" ] || stop "more than one TAG: one release at a time"; TAG=$1; shift ;;
   esac
 done
 if [ -n "$COMPILE" ]; then
-  [ -n "$TAG" ] || stop "--compile-only needs TAG, the name the release will have"
-  [ "$PUBLISH" = 0 ] && [ -z "$SKIP" ] || stop "--compile-only goes with neither --publish nor --skip-test"
+  [ -n "$TAG" ] || stop "--compile-only and --dry-run need TAG, the name the release will have"
+  [ "$PUBLISH" = 0 ] && [ -z "$SKIP" ] || stop "--compile-only and --dry-run go with neither --publish nor --skip-test"
   LEFT="nothing was compiled"
+  [ -z "$DRY" ] || LEFT="nothing was built"
 fi
 # -- preconditions (nothing written yet) -----------------------------------------------------------------------------------
 [ "$(uname -s)" = Darwin ] || stop "this is no Mac"
 [ "$(uname -m)" = arm64 ] || stop "this Mac is not arm64, and the archive is for arm64"
 [ "$(id -u)" != 0 ] || stop "run this in your own account, not as root"
-GH=$(command -v gh) || stop "gh (the GitHub CLI) is not on the PATH"
+if [ -n "$COMPILE" ]; then GH=''; else GH=$(command -v gh) || stop "gh (the GitHub CLI) is not on the PATH"; fi
 CARGO=$(command -v cargo) || stop "cargo is not on the PATH"
 RUSTC=$(command -v rustc) || stop "rustc is not on the PATH"
-for tool in "$GH" "$CARGO" "$RUSTC"; do
+for tool in ${GH:+"$GH"} "$CARGO" "$RUSTC"; do
   case "$tool" in /*:*) stop "$tool lies in a directory with a colon in its name" ;; /*) ;; *) stop "$tool is not a program on the PATH" ;; esac
 done
 # The system's tools only, never one of the same name from a directory of the account. gh, cargo and rustc were looked up
@@ -225,7 +242,8 @@ KEPT_TARGET=$HOME/procession-archives/$TAG/target
 step 1 "the work directory"
 if [ -n "$COMPILE" ]; then
   WORK=$HOME/procession-archives/$TAG/mac-compile
-  # Only --compile-only makes a directory of this name, and nothing in it is more than a clone and logs.
+  [ -z "$DRY" ] || WORK=$HOME/procession-archives/$TAG/mac-dry-run
+  # Only --compile-only and --dry-run make a directory of this name, and nothing in it is more than a clone, logs and an archive.
   if [ -d "$WORK" ] && [ ! -L "$WORK" ]; then rm -rf "${WORK:?}" || stop "cannot remove $WORK of an earlier run"; fi
 fi
 if [ -L "$WORK" ] || [ -e "$WORK" ]; then
@@ -267,6 +285,8 @@ echo "   $TMP: the TMPDIR of the builds and the tests, removed when this run end
 # -- 2. the tag --------------------------------------------------------------------------------------------------------------
 if [ -n "$COMPILE" ]; then
   COMMIT=$(git -C "$TOP" rev-parse --verify --quiet "$COMPILE^{commit}" 2> /dev/null) || stop "the checkout $TOP has no commit $COMPILE"
+  SHORT=$(printf '%s\n' "$COMMIT" | cut -c 1-12)
+  NAME=procession-$SHORT-arm64-darwin
 else
 LEFT="the tag and its release are not checked; nothing was built or published"
 step 2 "the tag $TAG: here, on GitHub, and its release with the Linux archive and wheel"
@@ -355,6 +375,9 @@ echo "   $SRC: at $COMMIT, no file changed"
 LEFT="the workspace tests did not compile; there is no archive, and nothing was published"
 if [ -z "$COMPILE" ]; then
   step 5 "in the clone: cargo fetch --locked, then the workspace tests (they take a while)"
+elif [ -n "$DRY" ]; then
+  LEFT="the dry run's build did not pass"
+  step 5 "in the clone: cargo fetch --locked; no test is run here (ci/package/mac-dry-run.sh ran the Mac's tests)"
 else
   LEFT="the compile did not pass"
   step 5 "in the clone: cargo fetch --locked, then the test programs are built, none is run"
@@ -397,6 +420,8 @@ elif [ -z "$COMPILE" ]; then
     grep -e '^test .* \.\.\. FAILED$' "$LOG/test" | sed 's/^test \(.*\) \.\.\. FAILED$/      \1/' | head -n 20
     echo "   what the tests printed: $LOG/test"
   fi
+elif [ -n "$DRY" ]; then
+  echo "   no workspace test is run by --dry-run" | tee -a "$LOG/test"
 else
   build test cargo test --workspace --locked --offline --no-run \
     || stop "the test programs of the workspace did not compile; what cargo printed: $LOG/test"
@@ -414,7 +439,7 @@ build maturin sh ci/package/wheel.sh --fetch "$SRC/target/maturin" \
 build wheel sh ci/package/wheel.sh --offline --maturin "$SRC/target/maturin/bin/maturin" --out "$WHEELS" \
   || stop "wheel.sh did not make the wheel; what it printed: $LOG/wheel"
 
-if [ -n "$COMPILE" ]; then
+if [ -n "$COMPILE" ] && [ -z "$DRY" ]; then
   rm -rf "${SRC:?}" "${OUT:?}" "${WHEELS:?}" "${WORK:?}/unpacked" "${WORK:?}/fetched" || echo "$WORK holds more than its logs: rm -rf '$WORK'" >&2
   echo "compiled: what the build of $COMMIT as the release $TAG builds. Nothing was tagged, published or kept but the logs in"
   echo "   $LOG and the build tree $KEPT_TARGET"
@@ -488,6 +513,10 @@ echo "   sha256:$WHEEL_DIGEST"
 echo "   \"client_release\": {\"tag\": \"$TAG\", \"sha256\": \"sha256:$DIGEST\"}"
 echo "   That line is for a site whose persons take this unsigned archive. sign-mac.sh takes the archive from here and prints"
 echo "   the line of the signed package."
+if [ -n "$DRY" ]; then
+  echo "dry run: the archive and the wheel above are for ci/package/mac-dry-run.sh to keep; nothing was tagged or published"
+  exit 0
+fi
 if [ "$PUBLISH" = 0 ]; then
   left_out
   echo "not published: --publish was not given. A run with --publish builds again, and its archive has another digest: pin that one."

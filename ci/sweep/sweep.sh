@@ -31,7 +31,7 @@
 #                                          below by the paths that changed; docslint alone when only documentation changed.
 #                                          It prints the crates whose tests it ran and its wall time
 #   sh ci/sweep/sweep.sh --test-steps      prints the names of the steps that are tests and that a Mac runs with nobody:
-#                                          what ci/package/release.sh runs before a release's tag
+#                                          what ci/package/mac-dry-run.sh runs on the runner's Mac, the Mac half of the dry run
 #   sh ci/sweep/sweep.sh --step <name>     one of those steps alone
 #
 # Those steps are the full set's test steps (the lints and checks of the sources are not among them, nor what runs on Linux
@@ -57,7 +57,7 @@
 #
 # The step the_workspace_compiles_for_a_mac (ci/sweep/mac-check.sh; off a Mac, where it needs the target aarch64-apple-darwin
 # installed, else it says SKIPPED; it never downloads) type-checks the workspace's tests and the programs of the Mac archive
-# for a Mac, which step 2 of ci/package/release.sh compiles on the operator's Mac: a candidate that does not compile there
+# for a Mac, which step 3 of ci/package/mac-dry-run.sh compiles on the runner's Mac: a candidate that does not compile there
 # must not reach the operator. It runs in the full set and with --since where a crate, Cargo.toml, Cargo.lock or ci/sweep
 # changed. Its script's head says what it cannot show (C and Objective-C, Swift, linking, package.sh's own steps).
 # The step clock is ci/package/package.sh --check-clock: no package a release ships has tokio's test-util among its normal
@@ -67,7 +67,7 @@
 # Before any step, ci/sweep/tmpdir-check.sh looks at the directory the tests work under (TMPDIR, else /tmp): where it or a directory
 # above it can be written by group or others and is not sticky (a TMPDIR made under umask 002), p-act's keygen tests would refuse
 # their program, and the run stops there with one line naming the directory and its mode, exit 2. Every entry that runs the
-# tests (release.sh, hand-test/session.sh, linux/overlay-run.sh) makes its own directory (mode 0700) under /tmp, which passes.
+# tests (mac-dry-run.sh, hand-test/session.sh, linux/overlay-run.sh) makes its own directory (mode 0700) under /tmp, which passes.
 #
 # Right after that, the run prints the size of cargo's target directory and the free space of its filesystem (`target: 11.2 GB in
 # DIR; free: 132.0 GB on its filesystem, floor 30 GB`). Where the free space is under the floor, SWEEP_MIN_FREE_GB (whole
@@ -81,7 +81,7 @@
 # ci/sweep/waits.list (doc/adr/a-test-waits-for-an-event-or-moves-its-own-clock.md). It reads files only (python3, a few
 # seconds). The script's head says what it cannot see.
 #
-# The step state is ci/sweep/state.py: where a test, run on a person's Mac by step 3 of ci/package/release.sh, can reach the
+# The step state is ci/sweep/state.py: where a test, run on a Mac by step 4 of ci/package/mac-dry-run.sh, can reach the
 # person's own state (a place the product fixes, a program of the system, a daemon, a kill by name, a program of the
 # workspace started without the options that name its state, git's configuration of the account) or copies a program of the
 # system, which a Mac ends at its start (no_test_runs_a_copy_of_a_system_program) and is not named in
@@ -142,8 +142,10 @@
 #   package-scripts-tests  ci/package/tests/scripts-test.sh, on any system: the package's preinstall, postinstall and
 #                        uninstall.sh against a model of the system's tools. Where a file under ci/package or
 #                        crates/p-ledge/mac/package changed.
-#   release-script-test  ci/package/tests/release-test.sh, on any system with jq: release.sh, with build-mac.sh
-#                        --compile-only under it, against a bare repository for GitHub and stand-ins for gh and the build.
+#   release-script-test  ci/package/tests/release-test.sh (release.sh, the promotion of a dry run, against a bare repository for
+#                        GitHub and stand-ins for gh, sign-mac.sh and unzip) and ci/package/tests/mac-dry-run-test.sh
+#                        (mac-dry-run.sh, with build-mac.sh --compile-only and --dry-run under it, against stand-ins for the
+#                        build), on any system with jq and python3.
 #                        Where a file under ci/package or crates/p-ledge/mac/hand-test/found.sh changed. On a Mac without
 #                        jq it says SKIPPED; elsewhere a missing jq fails it.
 #   package-mac-tests    ci/package/tests/run-tests.sh, on a Mac only: build-mac.sh and sign-mac.sh against stand-ins for
@@ -476,7 +478,7 @@ linux_check() {
   fi
 }
 
-# mac_check: the step the_workspace_compiles_for_a_mac (ci/sweep/mac-check.sh): what step 2 of ci/package/release.sh compiles
+# mac_check: the step the_workspace_compiles_for_a_mac (ci/sweep/mac-check.sh): what step 3 of ci/package/mac-dry-run.sh compiles
 # on a Mac, type-checked for aarch64-apple-darwin, so that a Linux-only item without its gate is red here and not on the
 # operator's Mac. On a Mac the build is that check and the step does not exist. About 55 s cold and 15 s warm (measured).
 mac_check() {
@@ -554,7 +556,8 @@ release_script_test() {
     echo "release-script-test SKIPPED: jq is not on the PATH"
     return 0
   fi
-  run release-script-test '^(FAIL|STOP)' sh ci/package/tests/release-test.sh
+  run release-script-test '^(FAIL|STOP)' sh -c \
+    'sh ci/package/tests/release-test.sh; r=$?; sh ci/package/tests/mac-dry-run-test.sh || r=1; exit $r'
 }
 # The script stops off a Mac. It is not run over stand-ins for the Mac's own tools: such a run is no check.
 package_mac_tests() {

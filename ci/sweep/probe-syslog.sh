@@ -13,8 +13,8 @@
 # Linux only (a mount namespace needs no privilege there, as in ci/linux/overlay-run.sh); elsewhere it says SKIPPED.
 #
 # What it shows: that on this system, with the paths the program looks for, no test of p-robe starts logger. What it cannot
-# show: a Mac's own logger and its log (the program's route there is the same absolute path; only step 3 of
-# ci/package/release.sh on a Mac runs it there). What is not run is named above `targets` below.
+# show: a Mac's own logger and its log (the program's route there is the same absolute path; only step 4 of
+# ci/package/mac-dry-run.sh on a Mac runs it there). What is not run is named above `targets` below.
 #
 # The namespace maps the account's own uid and gid only and gives up every capability after the mount, so a test runs as
 # the same unprivileged user as everywhere else. Cargo builds inside it, and the build tree is the checkout's.

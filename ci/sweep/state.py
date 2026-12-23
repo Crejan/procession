@@ -2,7 +2,7 @@
 """a_test_on_a_persons_mac_reaches_only_state_of_its_own
 
 Finds, in the test code and the test scripts of the workspace, every place where a test can reach the state of the person
-who runs it (the step 3 of ci/package/release.sh runs every test on a person's Mac, unattended) without the test naming
+who runs it (step 4 of ci/package/mac-dry-run.sh runs every test on a Mac, unattended) without the test naming
 where its own state is, and holds each against ci/sweep/state.list (the rule: doc/mac-tests-and-the-persons-state.md).
 
   python3 ci/sweep/state.py               every such place is listed, and every listed one is there

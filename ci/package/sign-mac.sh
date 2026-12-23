@@ -33,6 +33,10 @@
 #   8. the digest, taken after the staple, and the line for the site's pin
 #   9. only with --publish: the release mac-TAG with the package and its SHA256SUMS
 # The release is not TAG-mac: a tag release-*-mac would start .github/workflows/release.yml.
+# --commit COMMIT --archive-digest SHA256 are for ci/package/release.sh, which signs the archive of the dry run before the tag
+# is pushed: step 2 then asks nothing of GitHub, takes COMMIT as the commit of the release (BUILD-INFO must name it), and stops,
+# before anything is signed, unless the digest of the copy it checks is SHA256, the one the dry run recorded. The two go
+# together and not with --publish: release.sh publishes the package this run makes, as it is.
 # The notary's credential is in the keychain under the profile's name; this script names it and never sees it.
 #
 # Exit code: 0 done; 1 a step failed; 2 it could not start. 1 and 2 with a STOP line and a NOT DONE line.
@@ -88,6 +92,7 @@ trap 'stop "interrupted"' HUP INT TERM
 usage() {
   cat <<USAGE
 usage: sh ci/package/sign-mac.sh [TAG] [--repo OWNER/NAME] [--team TEAMID] [--profile NAME] [--holder-profile PATH] [--publish]
+       sh ci/package/sign-mac.sh TAG --commit COMMIT --archive-digest SHA256 [the options above but --publish]
 Without an option for it, each value is found:
   TAG                the release to sign: the one tag release-* on the checked-out commit. ci/package/build-mac.sh built
                      its Mac archive on this Mac
@@ -102,6 +107,9 @@ Without an option for it, each value is found:
                      (doc/mvp-install.md, section 2), an absolute path: from the same file, else the one kept in
                      ~/procession-archives/profiles, else asked
   --publish          publish the package as the release mac-TAG; without it nothing is published
+  --commit COMMIT    the release's commit, 40 characters, where its tag is not pushed yet (ci/package/release.sh)
+  --archive-digest SHA256
+                     the digest the dry run recorded for the archive, 64 characters; it must be the archive's, else no signing
   -h, --help         this text
 USAGE
 }
@@ -189,7 +197,7 @@ read_back() {
 }
 
 # -- arguments ----------------------------------------------------------------------------------------------------------
-TAG='' REPO='' TEAM='' PROFILE='' HOLDER_PROFILE='' PUBLISH=0
+TAG='' REPO='' TEAM='' PROFILE='' HOLDER_PROFILE='' PUBLISH=0 GIVEN_COMMIT='' GIVEN_DIGEST=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--repo needs OWNER/NAME"; REPO=$2; shift 2 ;;
@@ -197,11 +205,22 @@ while [ "$#" -gt 0 ]; do
     --profile) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--profile needs a name"; PROFILE=$2; shift 2 ;;
     --holder-profile) [ "$#" -ge 2 ] && [ -n "$2" ] || stop "--holder-profile needs the path of a file"; HOLDER_PROFILE=$2; shift 2 ;;
     --publish) PUBLISH=1; shift ;;
+    --commit)
+      [ "$#" -ge 2 ] && [ "${#2}" = 40 ] || stop "--commit takes a commit's 40 characters"
+      case "$2" in *[!0-9a-f]*) stop "--commit takes a commit's 40 characters" ;; esac
+      GIVEN_COMMIT=$2; shift 2 ;;
+    --archive-digest)
+      [ "$#" -ge 2 ] && [ "${#2}" = 64 ] || stop "--archive-digest takes a SHA256's 64 characters"
+      case "$2" in *[!0-9a-f]*) stop "--archive-digest takes a SHA256's 64 characters" ;; esac
+      GIVEN_DIGEST=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) stop "an option this script does not have (sh ci/package/sign-mac.sh --help)" ;;
     *) [ -z "$TAG" ] || stop "more than one TAG: one release at a time"; TAG=$1; shift ;;
   esac
 done
+[ -n "$GIVEN_COMMIT" ] && [ -n "$GIVEN_DIGEST" ] || [ -z "$GIVEN_COMMIT$GIVEN_DIGEST" ] \
+  || stop "--commit and --archive-digest go together: a package signed before the tag is of the bytes the dry run recorded"
+[ -z "$GIVEN_COMMIT" ] || [ "$PUBLISH" = 0 ] || stop "--commit does not go with --publish: the tag is not pushed yet, and release.sh publishes the package"
 # -- preconditions (nothing written yet) -----------------------------------------------------------------------------------
 [ "$(uname -s)" = Darwin ] || stop "this is no Mac"
 [ "$(id -u)" != 0 ] || stop "run this in your own account, not as root"
@@ -253,6 +272,9 @@ LEFT="the archive is not checked; nothing was signed or published"
 BUILT=$HOME/procession-archives/$TAG/mac-build/out
 step 2 "the archive of $TAG that build-mac.sh made: checked"
 [ "$PUBLISH" = 0 ] || mac_tag_is_free
+if [ -n "$GIVEN_COMMIT" ]; then
+  COMMIT=$GIVEN_COMMIT
+else
 ref_of "$TAG"
 # An annotated tag points to a tag object, and that one to the commit.
 if [ "$REF_TYPE" = tag ]; then
@@ -265,6 +287,7 @@ fi
 COMMIT=$REF_SHA
 case "$REF_TYPE $COMMIT" in "commit "*[!0-9a-f]*) COMMIT='' ;; "commit "*) ;; *) COMMIT='' ;; esac
 [ "${#COMMIT}" = 40 ] || stop "the tag $TAG of $REPO does not point to a commit: $REF_TYPE $REF_SHA"
+fi
 
 SHORT=$(printf '%s\n' "$COMMIT" | cut -c 1-12)
 NAME=procession-$SHORT-arm64-darwin
@@ -281,6 +304,10 @@ awk -v want="$NAME.tar.gz" 'length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 " 
   "$WORK/copied/SHA256SUMS" || stop_with "$WORK/copied/SHA256SUMS" "SHA256SUMS in $BUILT is not the one line of $NAME.tar.gz; build it again: $BUILD"
 ( cd "$WORK/copied" && shasum -a 256 -c SHA256SUMS ) > "$LOG/digest" 2>&1 \
   || stop_with "$LOG/digest" "$NAME.tar.gz is not the file the SHA256SUMS beside it names; build it again: $BUILD"
+if [ -n "$GIVEN_DIGEST" ]; then
+  [ "$(shasum -a 256 < "$WORK/copied/$NAME.tar.gz" | cut -d ' ' -f 1)" = "$GIVEN_DIGEST" ] \
+    || stop "the archive $NAME.tar.gz has not the digest sha256:$GIVEN_DIGEST that the dry run recorded: nothing is signed; get the dry run's archive again"
+fi
 tar -xzf "$WORK/copied/$NAME.tar.gz" -C "$WORK/unpacked" > "$LOG/unpack" 2>&1 || stop_with "$LOG/unpack" "cannot unpack $NAME.tar.gz"
 UNPACKED=$WORK/unpacked/$NAME
 ( cd "$UNPACKED" && shasum -a 256 -c SHA256SUMS ) > "$LOG/digests" 2>&1 \
@@ -366,7 +393,8 @@ for app in $APPS; do
 done
 echo "   commit: $COMMIT"
 echo "   archive: $NAME.tar.gz of $BUILT, both digests checked"
-echo "   BUILD-INFO: that commit, release $TAG; built on this Mac, no attestation"
+if [ -n "$GIVEN_DIGEST" ]; then echo "   BUILD-INFO: that commit, release $TAG; the digest is the one the dry run recorded; no attestation"
+else echo "   BUILD-INFO: that commit, release $TAG; built on this Mac, no attestation"; fi
 echo "   the key holder: the profile in its bundle is $HOLDER_PROFILE, its entitlements are the release's three"
 
 # -- 3. the identities -------------------------------------------------------------------------------------------------------

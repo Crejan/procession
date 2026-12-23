@@ -1,6 +1,6 @@
 #!/bin/sh
 # The step the_workspace_compiles_for_a_mac: the Rust of the workspace type-checks for a Mac (aarch64-apple-darwin), which
-# is what step 2 of ci/package/release.sh compiles on the operator's Mac (build-mac.sh --compile-only): every test program
+# is what step 3 of ci/package/mac-dry-run.sh compiles on the runner's Mac (build-mac.sh --compile-only): every test program
 # of the workspace, and the programs of the Mac archive (pledge, pact, preserve and its helper) with the features
 # ci/package/package.sh gives them. A Linux-only item without its target gate (a libc name that macOS lacks) is red here,
 # as it is there. On a Mac the build and its tests are that check, and this script says nothing.

@@ -12,7 +12,7 @@
 #
 # A red test does not stop it (the operator's decision of 2026-12-16, doc/adr/a-red-test-stops-a-step-only-where-it-protects-a-
 # confirmed-durable-property.md): no test of this build is on the gate's list (ci/package/release-gate.list; the release
-# path's own tests run on the Mac in step 3 of release.sh and at the landing). The tests run, the red ones are printed at the
+# path's own tests run on the Mac in step 4 of mac-dry-run.sh and at the landing). The tests run, the red ones are printed at the
 # end of the log under a line that says RED, REPORTED, and the archive and the wheel are made. What is no red test still
 # ends it: the clone, the fetch, a test program that does not compile (or a cargo that stops for another reason), package.sh,
 # wheel.sh.
