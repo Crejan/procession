@@ -3592,6 +3592,7 @@ dependencies = [
  "p-act",
  "p-age",
  "p-ermit",
+ "p-ledge",
  "rcgen",
  "serde",
  "serde_json",

@@ -41,6 +41,8 @@ tokio = { version = "1", features = ["io-util", "rt-multi-thread", "net", "time"
 p-act = { path = "../p-act", version = "0.0.0", features = ["pact", "broker-test-support"] }
 # The site file, the TLS root and server certificates, the certificates directory, for the stage-2 run against `page`.
 p-age = { path = "../p-age", features = ["test-support"] }
+# The site bundle's tag and the enrolment request's reader, for the run that sets pledge up from a bundle.
+p-ledge = { path = "../p-ledge" }
 
 [[test]]
 name = "stage1"

@@ -25,11 +25,13 @@ use std::sync::{Arc, Mutex};
 
 use common::testguard::{self, HANG_GUARD};
 use common::*;
+use p_act::Timestamp;
 use p_act::pact::Settings;
 use p_act::pact::mcp::call_once;
 use p_act::sign::{PublicKey, Signer};
 use p_age::testing::{PersonSpec, SiteBuilder, TestPki, write_certificate};
 use p_ermit::testing::HeldPort;
+use p_ledge::setup_code::{SetupCode, Tagged};
 use p_robe::config::Form;
 use p_robe::pledge::PledgeLink;
 use p_robe::runner::InProcess;
@@ -455,4 +457,249 @@ fn a_withdrawal_or_a_block_while_a_request_waits_closes_the_dialog_and_nothing_i
     assert!(entry["result"] == "cancelled" || entry["reason"] == "blocked", "{entry}");
     let hash = entry["request_hash"].as_str().unwrap();
     assert_ne!(broker_entry(page_log, hash)["result"], "approval-returned");
+}
+
+/// The invitation a site sends: the example bundle with a VPN, with this run's anchors, sealed under `code`.
+fn invitation(code: &SetupCode, broker: (&str, &str), tls_root: &str, approvals_ca: &str, ssh_ca: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    let envelope: Value = serde_json::from_slice(include_bytes!("../../p-ledge/contrib/eva-lab.pledge")).unwrap();
+    let mut doc: Value = serde_json::from_slice(&STANDARD.decode(envelope["doc"].as_str().unwrap()).unwrap()).unwrap();
+    doc["expires"] = "2099-01-01T00:00:00Z".into();
+    doc["broker"] = json!({"address": broker.0, "server_name": broker.1});
+    doc["tls_root"] = tls_root.into();
+    doc["approvals_ca"] = approvals_ca.into();
+    doc["ssh_ca"] = ssh_ca.into();
+    let doc = doc.to_string();
+    let mac = code.tag(Tagged::PledgeSetup, doc.as_bytes());
+    json!({"doc": STANDARD.encode(&doc), "mac": STANDARD.encode(mac)}).to_string().into_bytes()
+}
+
+/// What the broker's own end of a run needs to be ended before its directory goes.
+struct Runtime(Option<tokio::runtime::Runtime>);
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_timeout(HANG_GUARD);
+        }
+    }
+}
+
+/// The join of the person's onboarding and the broker: `pledge setup` from a site bundle with a VPN, keys in files, the
+/// request it writes taken by the site as the site project takes it (the tag, then the keys into the site file and their
+/// certificates into the broker's directory), the real `page` started on that, pledge signed in without a restart, the
+/// service's entry carried to it, and one approval through the broker.
+///
+/// Stand-ins: the key holder (keys in files, dialogs on a terminal: the SPEC's form for Linux), `claude` (a script that
+/// writes its arguments), the site's own program (this test: it reads the request with pledge's own reader, makes the
+/// certificates with `ssh-keygen`, and writes the site file with `SiteBuilder`), and the service, which runs in this
+/// process and sends its entry with the shared sender (`probe serve` sends none). Not shown: a bundle with `backup`, the
+/// VPN certificate's issue and `pledge vpn take`, anything of a Mac.
+#[test]
+fn a_pledge_set_up_from_a_site_bundle_signs_in_to_its_broker_once_enrolled() {
+    use p_act::service::{Approver, BrokerLink, Entrant, EntrySender, EntrySettings, EntryState};
+    use p_ermit::pty::{Options, Session};
+    use p_ledge::enrolment::Enrolment;
+
+    const CODE: &str = "TEST-CODE-ONLY-2345";
+    check_build();
+    if !p_ermit::pty::available() {
+        assert!(
+            std::env::var_os("P_ERMIT_REQUIRE_PTY").is_none_or(|v| v.is_empty() || v == "0"),
+            "P_ERMIT_REQUIRE_PTY is set and this environment does not allow opening a pty"
+        );
+        eprintln!("SKIPPED: this environment does not allow opening a pseudo-terminal");
+        return;
+    }
+    let Some(ports) = held_ports::<2>() else { return };
+    let (broker_port, probe_port) = (ports[0].port(), ports[1].port());
+    let dir = dir_for("bundle");
+    let path = |name: &str| dir.join(name);
+    let quiet_keygen =
+        |name: &str| keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", path(name).to_str().unwrap()]);
+    let line = |name: &str| fs::read_to_string(path(&format!("{name}.pub"))).unwrap().trim().to_owned();
+
+    // The site: three CAs of its own (SSH, approvals, TLS), the broker's key certified as `broker`, the host and the
+    // service's key under it, the host's certificate by the SSH CA.
+    for name in ["ssh-ca", "site-ca", "broker", "host"] {
+        quiet_keygen(name);
+    }
+    certify(&path("site-ca"), &path("broker"), "broker", "broker");
+    let host_line = line("host");
+    keygen(&[
+        "-q",
+        "-h",
+        "-s",
+        path("ssh-ca").to_str().unwrap(),
+        "-I",
+        "host",
+        "-n",
+        HOST,
+        "-V",
+        "20200101Z:20990101Z",
+        path("host.pub").to_str().unwrap(),
+    ]);
+    let host_cert = write_mode(&path("host-cert.pub"), &fs::read_to_string(path("host-cert.pub")).unwrap(), 0o644);
+    p_robe::setup::run(&path("host"), HOST, &path("probe")).expect("probe setup");
+    // One TLS root for the broker and the service: pledge's bundle has the one.
+    let tls = TestPki::new(&[BROKER_NAME, "localhost"]);
+
+    // The person's pledge: `pledge serve` with nothing yet, and `pledge setup` of the bundle on a terminal that does not
+    // echo, with a home and a `claude` of the run's own.
+    let (state, sockets) = (path("state"), path("run"));
+    fs::create_dir_all(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let binary = pledge_binary();
+    let (child, stdin, lines) = Pledge::spawn(&binary, &dir, &state, &sockets);
+    let mut pledge = Pledge { child, stdin, lines, state, sockets, binary };
+    let bundle = path("eva-lab.pledge");
+    let code = SetupCode::parse(CODE).unwrap();
+    let broker_address = format!("127.0.0.1:{broker_port}");
+    let site_ca_line = line("site-ca");
+    fs::write(
+        &bundle,
+        invitation(&code, (&broker_address, BROKER_NAME), &tls.root_pem, &site_ca_line, &line("ssh-ca")),
+    )
+    .unwrap();
+    for name in ["home", "bin"] {
+        fs::create_dir(path(name)).unwrap();
+    }
+    p_ermit::spawn::stand_in::write(&path("bin/claude"), "#!/bin/sh\nexit 0\n", 0o700);
+    let mut terminal = Session::spawn(
+        Options::new(&pledge.binary)
+            .args(["setup".as_ref(), bundle.as_os_str(), "--state-dir".as_ref(), pledge.state.as_os_str()])
+            .args(["--socket-dir".as_ref(), pledge.sockets.as_os_str()])
+            .clear_env()
+            .env("PATH", path("bin"))
+            .env("HOME", path("home"))
+            .echo(true),
+    )
+    .expect("pty");
+    terminal.read_until("One-time code (it is not shown): ", HANG_GUARD).expect("the prompt");
+    terminal.type_line(CODE).expect("type");
+    terminal.read_until("within 60 seconds", HANG_GUARD).expect("pledge serve asks");
+    pledge.answer("y\n");
+    let shown = terminal.read_until("work.sock", HANG_GUARD).expect("setup ends");
+    assert!(shown.contains("pledge is set up for eva at the site lab."), "{shown}");
+    assert_eq!(terminal.wait(HANG_GUARD).expect("ends").code(), Some(0));
+    let status = pledge.document(&["status", "--format", "json"]);
+    assert_eq!((status["person"].as_str(), status["site"].as_str()), (Some("eva"), Some("lab")));
+    assert!(pledge.ok(&["status"]).contains("not connected"));
+
+    // The site takes the request: the tag first, then the keys. Their certificates go to the broker's directory, the keys
+    // and the host into the site file.
+    let request = fs::read(path("eva-lab.enrolment")).expect("pledge wrote the request beside the bundle");
+    let request = Enrolment::open(&request, &code).expect("the request opens under the code");
+    assert_eq!((request.site.as_str(), request.person.as_str()), ("lab", "eva"));
+    assert!(request.vpn_request.is_some() && request.backup_key.is_none(), "a bundle with a VPN and no backup");
+    let keys = &request.keys;
+    let certificates = path("certificates");
+    for (role, key) in [("confirmed", &keys.confirmed), ("automatic", &keys.automatic)] {
+        let file = path(&format!("eva-{role}"));
+        write_mode(&PathBuf::from(format!("{}.pub", file.display())), &key.to_string(), 0o644);
+        let certified = certify(&path("site-ca"), &file, &format!("eva-{role}"), &format!("eva:{role}"));
+        write_certificate(&certificates, "eva", role, &certified);
+    }
+    let site = SiteBuilder::new()
+        .person(
+            PersonSpec::new("eva")
+                .keys(
+                    &keys.confirmed.to_string(),
+                    &keys.automatic.to_string(),
+                    &keys.delegation.to_string(),
+                    &keys.connection.to_string(),
+                )
+                .groups(&["admins"]),
+        )
+        .host(HOST, &host_line);
+    site.write(&path("site.json")).unwrap();
+    site.write_directory(&path("directory.json")).unwrap();
+
+    // The broker, from the bundle's names: the address, the TLS root, the approvals CA.
+    let state = path("page-state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let page_log = path("page-log.jsonl");
+    let page_config = json!({
+        "site": path("site.json"), "listen": [broker_address],
+        "tls_cert": write_mode(&path("broker-cert.pem"), &tls.server_cert_pem, 0o644),
+        "tls_key": write_mode(&path("broker-key.pem"), &tls.server_key_pem, 0o600),
+        "broker_key": path("broker"), "state_dir": state, "log": page_log,
+        "site_ca": write_mode(&path("site-ca.line"), &format!("{site_ca_line}\n"), 0o644), "certificates": certificates,
+    });
+    write_private(&path("page.json"), page_config.to_string().as_bytes());
+    let _page = Page::start(&path("page.json"));
+    // pledge was set up before there was a broker to take it: it signs in now, with no restart.
+    pledge.wait_for_event("standing-accepted");
+
+    // The service, in this process, from its settings file in the broker form, with the bundle's names, entering itself.
+    fs::create_dir(path("locks")).unwrap();
+    let probe_url = format!("https://localhost:{probe_port}/mcp");
+    let probe_config = json!({
+        "host": HOST, "service_key": path("probe/service-key"), "used_dir": path("used"),
+        "listen": format!("127.0.0.1:{probe_port}"),
+        "tls_cert": write_mode(&path("probe-cert.pem"), &tls.server_cert_pem, 0o644),
+        "tls_key": write_mode(&path("probe-key.pem"), &tls.server_key_pem, 0o600),
+        "broker": {"address": broker_address, "server_name": BROKER_NAME,
+                   "tls_root": write_mode(&path("broker-root.pem"), &tls.root_pem, 0o644),
+                   "site_ca": path("site-ca.line")},
+    });
+    write_private(&path("probe.json"), probe_config.to_string().as_bytes());
+    let Form::Broker(file) = Form::load(&path("probe.json")).expect("probe's settings") else {
+        panic!("the broker form")
+    };
+    let settings = file.settings(HOST.into()).expect("the broker form's settings");
+    let listener = file.http_settings().expect("the listener's settings");
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&log);
+    let audit = path("dispatcher.log");
+    let runner = InProcess { audit_file: audit.clone(), lock_dir: path("locks"), user: "probe".into(), before: None };
+    let service = Service::open(
+        &settings,
+        ProbeActions::new(Box::new(runner)),
+        Box::new(move |line| sink.lock().unwrap().push(line.to_string())),
+    )
+    .expect("the service");
+    let runtime = Runtime(Some(tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()));
+    let (bound_tx, bound_rx) = std::sync::mpsc::channel();
+    let server = runtime.0.as_ref().unwrap().spawn(async move {
+        p_robe::http::serve_async(&listener, Arc::new(service), move |address| drop(bound_tx.send(address.to_owned())))
+            .await
+    });
+    if bound_rx.recv_timeout(HANG_GUARD).is_err() {
+        panic!("the service's listener did not start: {:?}", runtime.0.as_ref().unwrap().block_on(server));
+    }
+    let Approver::Broker(broker) = settings.approver() else { panic!("the broker form") };
+    let entry = EntrySettings::configured(Some(&probe_url), Some(&host_cert)).unwrap().unwrap();
+    let mut sender = EntrySender::new(
+        Entrant::new(entry, &settings, "probe", &[]),
+        BrokerLink::new(broker).expect("the link"),
+        &path("used"),
+        Box::new(|_: &str| ()),
+    );
+    testguard::until("the broker to keep the service's entry", || {
+        sender.step(Timestamp::now().unwrap());
+        matches!(EntryState::read(&path("used")), Some(EntryState::Entered { .. })).then_some(())
+    });
+
+    // One approval, through the broker, for an agent whose services are the ones the site's entries name.
+    let (agent, _) = pledge.start_agent(&dir, "agent");
+    pledge.answer("y\ny\n");
+    let approved = told(&pact_call(&agent, "test_peak", &json!({"host": HOST, "params": ["via=bundle"]})));
+    assert!(is(&approved, "done", None), "{approved:?}\n{}", log.lock().unwrap().join("\n"));
+    let id = approved.id.clone().expect("pact names the call");
+    let ended = ended(&log, &id);
+    assert!(ended.contains(" outcome=done ") && ended.contains("approval=confirmed"), "{ended}");
+    let hash = field(&ended, "hash").to_owned();
+    let entry = broker_entry(&page_log, &hash);
+    assert_eq!(
+        (&entry["result"], &entry["person"], &entry["host"], &entry["service"]),
+        (&json!("approval-returned"), &json!("eva"), &json!(HOST), &json!("probe")),
+        "{entry}"
+    );
+    assert_eq!(recorded(&pledge, &hash)["result"], "approved", "pledge's record for {hash}");
+    let audited = fs::read_to_string(&audit).unwrap_or_default();
+    let started = audited.lines().filter(|l| l.contains(&format!("call={id}")) && l.starts_with("event=start "));
+    assert_eq!(started.count(), 1, "performed once: {audited}");
 }
