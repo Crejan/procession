@@ -65,7 +65,7 @@ words() {
 6.notice pledge: the keys are held by the key holder built into this release, and a presence check is its prompt.
 6.serving pledge: serving. SSH agent socket:
 7.run security find-identity
-7.list scutil --nc list
+7.list profiles list
 8.run $PLEDGE status --state-dir $R/state --socket-dir $R/run
 8.person person: not set
 9.run env PATH=/usr/bin:/bin:/usr/sbin:/sbin $PLEDGE setup $R/bundle.pledge --state-dir $R/state --socket-dir $R/run
@@ -125,17 +125,14 @@ words() {
 15.vpn vpn: $SITE: profile written
 15.renewal vpn: renewal at
 16.run security verify-cert -c $R/state/vpn/tls-root.pem -l -p IPSec -q
-17.run scutil --nc list
+17.run profiles list
 17.run2 security find-identity
-18.run scutil --nc start "$SITE $SEGA"; sleep 20; scutil --nc status "$SITE $SEGA"
-18.stop scutil --nc stop "$SITE $SEGA"
+18.run ifconfig
 19.run $PLEDGE vpn profile --state-dir $R/state --socket-dir $R/run
 19.untrusted not trusted yet
 20.run security verify-cert -c $R/state/vpn/tls-root.pem -l -p IPSec -q
-21.run scutil --nc start "$SITE $SEGA"; sleep 20; scutil --nc status "$SITE $SEGA"
-21.stop scutil --nc stop "$SITE $SEGA"
-22.run scutil --nc start "$SITE $SEGB"; sleep 20; scutil --nc status "$SITE $SEGB"
-22.stop scutil --nc stop "$SITE $SEGB"
+21.run ifconfig
+22.run ifconfig
 23.run env PATH=/usr/bin:/bin:/usr/sbin:/sbin $PLEDGE setup $R/second/bundle.pledge --state-dir $R/state --socket-dir $R/run
 23.title name the four existing keys of $PERSON to the site $SITE again: confirmed, automatic, delegation and connection; none is made; the VPN request is over the VPN key there is
 23.labels site, person, broker, TLS root, approvals CA, SSH CA, VPN client CA, confirmed key, automatic key, delegation key, connection key
@@ -148,10 +145,9 @@ words() {
 24.profiles profile: written
 24.identity identity: $PERSON@$SEGA.
 24.count plutil -extract PayloadContent raw -o - $R/state/vpn/$SITE.mobileconfig
-25.run scutil --nc list
+25.run profiles list
 25.run2 security find-identity
-25.stop scutil --nc stop "$SITE $SEGA"
-25.connect scutil --nc start "$SITE $SEGA"; sleep 20; scutil --nc status "$SITE $SEGA"
+25.connect ifconfig
 26.held perl $PEM $R/state/vpn/certificate.json > $R/held.pem
 26.heldprint openssl x509 -in $R/held.pem -noout -fingerprint -sha1
 26.run $PLEDGE status --state-dir $R/state --socket-dir $R/run
@@ -160,12 +156,11 @@ words() {
 27.print openssl x509 -in $R/renewed.pem -noout -fingerprint -sha1
 27.delete security delete-certificate -Z $OLDHASH $KEYCHAIN
 27.import security import $R/renewed.pem -k $KEYCHAIN
-27.connect scutil --nc start "$SITE $SEGA"; sleep 20; scutil --nc status "$SITE $SEGA"
-27.stop scutil --nc stop "$SITE $SEGA"
+27.connect ifconfig
 28.run security export -k $KEYCHAIN -t identities -f pkcs12 -P deny-everything -o $R/export.p12
 28.clear rm -f $R/export.p12
 29.run security find-identity
-29.run2 scutil --nc list
+29.run2 profiles list
 29.drop security delete-identity -Z $NEWHASH $KEYCHAIN
 30.run $PLEDGE keys list --state-dir $R/state --socket-dir $R/run
 30.retire $PLEDGE keys retire $FINGERPRINT --state-dir $R/state --socket-dir $R/run
@@ -317,7 +312,7 @@ FOUND=$(mktemp -d "${TMPDIR:-/tmp}/vpn-found.XXXXXX") || refuse "cannot make a t
 trap 'rm -rf "${FOUND:?}"' EXIT
 if [ "$MODE" = run ]; then
   [ ! -e "$STATE" ] || refuse "$STATE is there: an earlier run left something; sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo"
-  for tool in git codesign launchctl pgrep pkill mktemp awk sed grep find tee stty cmp security scutil plutil openssl perl; do
+  for tool in git codesign launchctl pgrep pkill mktemp awk sed grep find tee stty cmp security profiles ifconfig plutil openssl perl; do
     command -v "$tool" > /dev/null 2>&1 || refuse "$tool is not installed"
   done
   perl -MJSON::PP -MMIME::Base64 -MDigest::SHA -e 1 2> /dev/null || refuse "perl lacks JSON::PP, MIME::Base64 or Digest::SHA"
@@ -500,10 +495,68 @@ no_file_today() {
 
 # ids: the number of identities in the login keychain, from what `security find-identity` printed in $WORK/out.
 ids() { grep -cE '^ +[0-9]+\) [0-9A-F]{40} ' "$WORK/out"; }
-# first_line: what a status of scutil says first: Connected, Connecting, Disconnected.
-first_line() { head -n 1 "$WORK/out" | tr -d '\r '; }
-# connected SERVICE-SEGMENT: whether the status says that the service is connected.
-is_connected() { [ "$(first_line)" = Connected ]; }
+# The person switches a service on and off in System Settings, VPN; this script never starts, stops or asks one through
+# scutil, whose list holds no service of a configuration profile on macOS 27.3. A tunnel is what shows a service up: an
+# interface ipsecN with an IPv4 address (the one an operator read there on 2026-12-22 was ipsec0 with an address of the
+# site's pool). Waits count their pauses of 2 seconds.
+UP_WAIT=120 DOWN_WAIT=60 REFUSE_WAIT=10
+TUNNEL='' WHY=''
+# tunnel COMMAND: of what COMMAND (ifconfig) prints, a line "ipsecN ADDRESS" for each such interface; the rest is not kept.
+tunnel() {
+  ( eval "$1" ) < /dev/null 2> /dev/null | awk '
+    /^[^ \t]/ { name = $1; sub(/:$/, "", name); next }
+    name ~ /^ipsec[0-9]+$/ && $1 == "inet" && $2 !~ /^169[.]254[.]/ { print name, $2 }'
+}
+shown() { printf '%s' "$TUNNEL" | tr '\n' ' ' | sed 's/ $//'; }
+# wait_tunnel COMMAND up|down SECONDS: until a tunnel is there (up) or none is (down); TUNNEL holds the last reading.
+wait_tunnel() {
+  polls=0
+  while :; do
+    TUNNEL=$(tunnel "$1")
+    case "$2" in up) [ -z "$TUNNEL" ] || return 0 ;; *) [ -n "$TUNNEL" ] || return 0 ;; esac
+    [ "$polls" -lt "$(($3 / 2))" ] || return 1
+    sleep 2
+    polls=$((polls + 1))
+  done
+}
+# tunnel_clear COMMAND: a tunnel up now is somebody's own: the person switches it off before the next reading means anything.
+tunnel_clear() {
+  TUNNEL=$(tunnel "$1")
+  [ -n "$TUNNEL" ] || return 0
+  say "A tunnel is up already ($(shown)). Switch that VPN off in System Settings, VPN; waiting up to $DOWN_WAIT seconds."
+  wait_tunnel "$1" down "$DOWN_WAIT" || { WHY="a tunnel was up before ($(shown)) and stayed"; return 1; }
+}
+# dial COMMAND SEGMENT: the person switches the service on; CONNECTED is 1 where a tunnel comes up within UP_WAIT seconds.
+dial() {
+  CONNECTED=0 WHY=''
+  tunnel_clear "$1" || return 0
+  say "In System Settings, VPN, switch on the service \"$SITE $2\". Waiting up to $UP_WAIT seconds for a tunnel with an address ($1)."
+  if wait_tunnel "$1" up "$UP_WAIT"; then
+    CONNECTED=1
+    say "tunnel: $(shown)"
+  else
+    WHY="no tunnel came up in $UP_WAIT seconds"
+  fi
+}
+# undial COMMAND SEGMENT: the person switches the service off again.
+undial() {
+  say "Switch the service \"$SITE $2\" off again in System Settings, VPN. Waiting up to $DOWN_WAIT seconds for the tunnel to end."
+  wait_tunnel "$1" down "$DOWN_WAIT" || differ "the tunnel is still up after $DOWN_WAIT seconds ($(shown)): switch it off"
+}
+
+# profile_here COMMAND: whether the profile pledge writes for the site is installed, by COMMAND (profiles list): 0 yes, 1 no,
+# 2 it cannot be read. Only the lines that name the identifier are kept in the record, none of the person's other profiles.
+profile_here() {
+  id=$(wv 14.identifier)
+  say "+ $1 (the lines that name $id are kept)"
+  ( eval "$1" ) < /dev/null > "$WORK/profiles" 2>&1
+  prc=$?
+  if [ "$prc" != 0 ]; then say "(exit $prc) it said: $(head -n 3 "$WORK/profiles" | tr '\n' ' ')"; return 2; fi
+  pattern=$(printf '%s' "$id" | sed 's/[.]/\\./g')
+  grep -E "(^|[^A-Za-z0-9._-])$pattern([^A-Za-z0-9_-]|\$)" "$WORK/profiles" > "$WORK/mine" || true
+  [ -s "$WORK/mine" ] || { say "(exit 0) no line names $id"; return 1; }
+  quote "$WORK/mine"
+}
 
 # serving: pledge serve, up to the line that it serves.
 serving() {
@@ -560,13 +613,6 @@ retire_vpn_key() {
 
 # thumb: the SHA-1 fingerprint openssl printed in $WORK/out, as security wants it (40 hex digits, no colons).
 thumb() { sed -e 's/^.*=//' -e 's/://g' "$WORK/out" | head -n 1; }
-
-# services_left: whether a VPN service of this run's profile is still listed.
-services_left() {
-  # Before the certificate is taken no service is this run's.
-  [ -n "$SEGA" ] || return 1
-  scutil --nc list 2> /dev/null | grep -qF -e "\"$SITE $SEGA\"" -e "\"$SITE $SEGB\""
-}
 
 # -- the steps -----------------------------------------------------------------------------------------------------------------
 s_1() {
@@ -628,11 +674,14 @@ s_7() {
   must
   IDS0=$(ids)
   see "the login keychain holds $IDS0 identities before the run; the later steps count from here"
-  run "$(w 7.list)"
-  if grep -qF -- "\"$SITE " "$WORK/out"; then
-    differ "a VPN service of the site $SITE is there already: $(said)"
-    stop "remove the profile $SITE VPN in System Settings first, or the later checks cannot tell what this run made"
-  fi
+  # Installing a profile of this identifier replaces the person's own: nothing is taken or opened before this is read.
+  profile_here "$(w 7.list)"
+  case $? in
+    0) differ "a profile $(wv 14.identifier) is installed already"
+       stop "remove the profile $SITE VPN in System Settings first: this run would replace it" ;;
+    2) differ "the installed profiles cannot be read"
+       stop "profiles list cannot be read, so it is not known whether this run would replace the person's own profile of the site" ;;
+  esac
   save
   finish
 }
@@ -787,8 +836,8 @@ s_17() {
   ready "Install the profile $SITE VPN in System Settings now."
   was "the installation asked for no password."
   tell "which panes of System Settings you went through to find the profile."
-  run "$(w 17.run)"
-  expect "\"$SITE $SEGA\""; expect "\"$SITE $SEGB\""
+  profile_here "$(w 17.run)" || differ "profiles list does not list $(wv 14.identifier)"
+  was "System Settings, VPN, lists the services \"$SITE $SEGA\" and \"$SITE $SEGB\"."
   run "$(w 17.run2)"
   now=$(ids)
   [ "$now" = $((IDS0 + 1)) ] || differ "the login keychain holds $now identities, expected $((IDS0 + 1)): one identity for the key"
@@ -800,10 +849,15 @@ s_18() {
   if [ "$TRUSTED" = 1 ]; then
     see "the root was trusted already: the refusal is not shown"
   else
-    run "$(wv 18.run)"
-    if is_connected; then differ "the service connected while the root was not trusted for the VPN: $(said)"; fi
-    see "what macOS says of the refused connection: $(sed -n '2,6p' "$WORK/out" | tr '\n' ' ')"
-    run "$(wv 18.stop)"
+    if tunnel_clear "$(w 18.run)"; then
+      say "In System Settings, VPN, switch on the service \"$SITE $SEGA\". It is expected to fail: the site's root is not trusted for the VPN yet."
+      ready "Switch it on now, and go on once System Settings shows that it failed."
+      if wait_tunnel "$(w 18.run)" up "$REFUSE_WAIT"; then differ "a tunnel came up ($(shown)) while the root was not trusted for the VPN"; fi
+      tell "what System Settings says of the refused connection."
+      undial "$(w 18.run)" "$SEGA"
+    else
+      differ "the refusal was not read: $WHY"
+    fi
   fi
   finish
 }
@@ -843,20 +897,20 @@ gateway() {
     tell "whether the gateway names ML_KEM_768 as the additional key exchange of the IKE SA (V2): it does where its responder takes ML-KEM. Where it does not, the service must not have connected."
   fi
 }
-# connect START STOP SEGMENT: starts the service of the segment, waits, and where it is connected asks what the gateway shows.
+# connect COMMAND SEGMENT: the person switches the service of the segment on; where a tunnel comes up it asks what the gateway shows.
 connect() {
-  run "$1"
-  if is_connected; then
+  dial "$1" "$2"
+  if [ "$CONNECTED" = 1 ]; then
     say "as expected: connected"
-    gateway "$3"
+    gateway "$2"
   else
-    differ "the service $SITE $3 is not connected: $(said)"
+    differ "the service $SITE $2 is not connected: $WHY"
     see "the gateway's log of the refused session: the proposals it holds and macOS sent"
   fi
-  run "$2"
+  undial "$1" "$2"
 }
-s_21() { begin 21; connect "$(w 21.run)" "$(w 21.stop)" "$SEGA"; finish; }
-s_22() { begin 22; connect "$(w 22.run)" "$(w 22.stop)" "$SEGB"; finish; }
+s_21() { begin 21; connect "$(w 21.run)" "$SEGA"; finish; }
+s_22() { begin 22; connect "$(w 22.run)" "$SEGB"; finish; }
 s_23() {
   begin 23
   if [ -z "$BUNDLE2" ]; then
@@ -905,15 +959,14 @@ s_25() {
     see "no second bundle: M5 is not run"
   else
     ready "Install the new profile $SITE VPN in System Settings now: it replaces the earlier one."
-    run "$(w 25.run)"
-    expect "\"$SITE $SEGA\""
-    has "\"$SITE $SEGB\"" && differ "the service of $SEGB is still there: the replaced profile did not take it away"
+    profile_here "$(w 25.run)" || differ "profiles list does not list $(wv 14.identifier)"
+    was "System Settings, VPN, lists the service \"$SITE $SEGA\" and no service of $SEGB."
     run "$(w 25.run2)"
     now=$(ids)
     [ "$now" = $((IDS0 + 1)) ] || differ "the login keychain holds $now identities, expected $((IDS0 + 1)): one identity for the key"
-    run "$(wv 25.connect)"
-    if is_connected; then say "as expected: the service of $SEGA connects"; else differ "the service $SITE $SEGA is not connected: $(said)"; fi
-    run "$(wv 25.stop)"
+    dial "$(w 25.connect)" "$SEGA"
+    if [ "$CONNECTED" = 1 ]; then say "as expected: the service of $SEGA connects"; else differ "the service $SITE $SEGA is not connected: $WHY"; fi
+    undial "$(w 25.connect)" "$SEGA"
   fi
   finish
 }
@@ -963,10 +1016,10 @@ s_27() {
       say "(the old certificate is out of the keychain if this exited 0)"
       run "$(w 27.import)"
       see "importing the renewed certificate alone: $(said)"
-      run "$(wv 27.connect)"
-      if is_connected; then see "RECORDED FOR LATER: the service connects with the renewed certificate alone: the profile need not be written after a renewal"
-      else see "RECORDED FOR LATER: the service does not connect with the renewed certificate alone: the profile must be written after a renewal: $(said)"; fi
-      run "$(wv 27.stop)"
+      dial "$(w 27.connect)" "$SEGA"
+      if [ "$CONNECTED" = 1 ]; then see "RECORDED FOR LATER: the service connects with the renewed certificate alone: the profile need not be written after a renewal"
+      else see "RECORDED FOR LATER: the service does not connect with the renewed certificate alone: the profile must be written after a renewal: $WHY"; fi
+      undial "$(w 27.connect)" "$SEGA"
     else
       differ "the renewed certificate is the old one: nothing to compare"
     fi
@@ -1002,8 +1055,11 @@ s_29() {
     now=$(ids)
   fi
   [ "$now" = "$IDS0" ] || differ "the login keychain holds $now identities, expected $IDS0: the profile's removal left an identity"
-  run "$(w 29.run2)"
-  ! services_left || differ "a VPN service of the profile is still listed: $(said)"
+  profile_here "$(w 29.run2)"
+  case $? in
+    0) differ "profiles list still lists $(wv 14.identifier): the profile is not removed" ;;
+    2) differ "profiles list cannot be read: whether the profile is removed is not shown" ;;
+  esac
   finish
 }
 s_30() {
@@ -1193,16 +1249,24 @@ undo() {
     distrust
   fi
   # A profile that is still installed is the person's to remove: pledge cannot, and its identity is a key of the keychain.
-  if [ -n "$SITE" ] && [ -n "$SEGA" ] && { services_left || [ "$INSTALLED" = 1 ]; }; then
-    say "The profile $SITE VPN is still installed. Remove it in System Settings (Privacy & Security, Profiles, or General, Device Management)."
-    again=0
-    while [ "$again" -lt 3 ]; do
-      put "Press return once it is removed."
-      services_left || break
-      again=$((again + 1))
-      say "A service of the profile $SITE VPN is still listed."
-    done
-    if services_left; then LEFT=1; say "STILL THERE: the profile $SITE VPN in System Settings"; fi
+  # Only a profile this run wrote is its to ask about: before the certificate is taken (SEGA) any profile of the identifier is the person's.
+  if [ -n "$SITE" ] && { [ -n "$SEGA" ] || [ "$INSTALLED" = 1 ]; }; then
+    profile_here "$(w 7.list)"
+    there=$?
+    if [ "$there" = 0 ] || { [ "$there" = 2 ] && [ "$INSTALLED" = 1 ]; }; then
+      say "The profile $SITE VPN is still installed. Remove it in System Settings (Privacy & Security, Profiles, or General, Device Management)."
+      again=0
+      while [ "$again" -lt 3 ]; do
+        put "Press return once it is removed."
+        profile_here "$(w 7.list)"
+        there=$?
+        [ "$there" = 0 ] || break
+        again=$((again + 1))
+        say "The profile $SITE VPN is still listed."
+      done
+      [ "$there" != 2 ] || say "profiles list cannot be read: your word is taken that it is removed."
+      if [ "$there" = 0 ]; then LEFT=1; say "STILL THERE: the profile $SITE VPN in System Settings"; fi
+    fi
   fi
   if [ "$LEFT" = 0 ] && [ -n "$R" ] && [ -d "$R" ]; then rm -rf "$R" && R=''; fi
   if [ "$LEFT" = 0 ] && [ -z "$R" ]; then rm -f "$STATE"; else save; say "STILL THERE: in $R; sh crates/p-ledge/mac/hand-test/vpn-run.sh --undo"; fi

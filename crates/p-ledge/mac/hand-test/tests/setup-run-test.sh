@@ -147,8 +147,8 @@ case "$1" in
     echo "profile: written"
     echo "identity: $person@admins.$domain"
     case "$3" in
-      */in2/*) echo '"'"$site"' admins"' > "$STUBS/services" ;;
-      *) echo "identity: $person@users.$domain"; printf '"%s admins"\n"%s users"\n' "$site" "$site" > "$STUBS/services" ;;
+      */in2/*) ;;
+      *) echo "identity: $person@users.$domain" ;;
     esac
     echo "trusted: no"
     echo "pledge: the profile waits in System Settings"
@@ -220,15 +220,34 @@ case "$1" in
     [ ! -e "$STUBS/installed" ] || echo "  2) 1111111111111111111111111111111111111111 \"this run's\"" ;;
   verify-cert) [ -e "$STUBS/trusted" ] ;;
   # The export of M8 is denied; the person then removes the profile (step 29).
-  export) rm -f "$STUBS/installed" "$STUBS/services"; exit 1 ;;
+  export) rm -f "$STUBS/installed"; exit 1 ;;
 esac
 STUB
-cat > "$T/stubs/scutil" <<'STUB'
+# What `profiles list` and `ifconfig` print on macOS 27.3 is not known to this test: the lines below are modelled, after the
+# form of the tool's manual page and what a Mac showed on 2026-12-22 (the profile is listed, and the tunnel is ipsec0 with an
+# address). Other profiles and other interfaces, among them one of another VPN, stand beside them and are to be left alone.
+# `scutil` is not here: it lists no service of a profile there, and a run that asked it would not find it.
+cat > "$T/stubs/profiles" <<'STUB'
 #!/bin/sh
-case "$2" in
-  list) [ ! -e "$STUBS/services" ] || cat "$STUBS/services" ;;
-  status) if [ -e "$STUBS/trusted" ]; then echo Connected; else echo Disconnected; fi ;;
-esac
+[ "$1" = list ] || exit 2
+if [ -e "$STUBS/profiles-fail" ]; then echo "profiles: the list cannot be read"; exit 1; fi
+echo "_computerlevel[1] attribute: profileIdentifier: com.example.corp.wifi"
+echo "_computerlevel[2] attribute: profileIdentifier: pledge.vpn.laboratory"
+if [ -e "$STUBS/installed" ] || [ -e "$STUBS/own-profile" ]; then
+  echo "_computerlevel[3] attribute: profileIdentifier: pledge.vpn.lab"
+fi
+STUB
+# The person switches a service on at the second reading and off at the third, once the root is trusted: a tunnel is read
+# three times for each dial (none before it, up after the switch, none after the switch off). Before the trust none comes.
+cat > "$T/stubs/ifconfig" <<'STUB'
+#!/bin/sh
+printf 'lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n\tinet 127.0.0.1 netmask 0xff000000\n'
+printf 'utun3: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380\n\tinet 10.9.0.2 --> 10.9.0.2 netmask 0xffffffff\n'
+[ -e "$STUBS/trusted" ] || exit 0
+n=$(($(cat "$STUBS/reads" 2> /dev/null || echo 0) + 1))
+echo "$n" > "$STUBS/reads"
+[ $((n % 3)) = 2 ] || exit 0
+printf 'ipsec0: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1400\n\tinet 192.168.63.13 --> 192.168.63.13 netmask 0xffffffff\n'
 STUB
 cat > "$T/stubs/plutil" <<'STUB'
 #!/bin/sh
@@ -252,7 +271,7 @@ chmod +x "$T/stubs"/*
 # fresh: a person's home with nothing of an earlier run.
 fresh() {
   rm -rf "$T/home" "$T/tmp"
-  rm -f "$T/stubs/ask" "$T/stubs/chosen" "$T/stubs/trusted" "$T/stubs/installed" "$T/stubs/services" "$T/stubs/signer" "$T/stubs/refuse"
+  rm -f "$T/stubs/ask" "$T/stubs/chosen" "$T/stubs/trusted" "$T/stubs/installed" "$T/stubs/reads" "$T/stubs/signer" "$T/stubs/refuse" "$T/stubs/own-profile" "$T/stubs/profiles-fail"
   mkdir -p "$T/home/Downloads" "$T/tmp"
   echo "$C12" > "$T/stubs/commit"
   awk '/BEGIN CERTIFICATE/,/END CERTIFICATE/' "$CRATE/testdata/tls_root.pem" > "$T/stubs/root.pem" 2> /dev/null
@@ -401,11 +420,13 @@ perl -MJSON::PP -MMIME::Base64 -0e '
 {
   printf 'y\ny\ny\n'                                           # step 9: title, labels, the touch came
   printf '\n'                                                  # 11: the signer's file is there
-  printf '\ny\nGeneral, Device Management\n'                   # 17
+  printf '\ny\nGeneral, Device Management\ny\n'                 # 17: the install, no password, the panes, the services listed
+  printf '\nthe connection failed\n'                          # 18: the person switched it on; what System Settings said
   printf 'eva@admins.vpn.lab.example\nadmins-connection\nAES_GCM_16_256 PRF_HMAC_SHA2_256 CURVE_25519\n' # 21
   printf 'eva@users.vpn.lab.example\nusers-connection\nAES_GCM_16_256 PRF_HMAC_SHA2_256 CURVE_25519\n'   # 22
   printf 'y\ny\ny\n'                                           # 23
-  printf '\n\n'                                                # 24, 25
+  printf '\n'                                                  # 24
+  printf '\ny\n'                                               # 25: the new profile installed, its one service listed
   printf '\ny\ny\nthe VPN key\n'                               # 28
   printf '\n'                                                  # 29
 } > "$T/answers"
@@ -437,6 +458,25 @@ check "a_part_that_needs_the_administrator_can_be_left_owed: no file at step 11 
   '[ "$RC" = 1 ] && said "STOP: step 11: the administrator has no file to hand over today" && said "NOT DONE (steps): 12" && ! said "== step 12"'
 check "a_part_that_needs_the_administrator_can_be_left_owed: nothing was sent and nothing is left" \
   'said "No enrolment file was handed to the administrator: nothing is left at the site." && nothing_left'
+show_on_failure "$before"
+
+echo "== vpn: hand_test_never_replaces_the_persons_own_profile (the person's profile of the site is installed already)"
+before=$FAILS
+fresh
+cp "$CRATE/contrib/eva-lab.pledge" "$T/home/Downloads/eva-lab.pledge"
+: > "$T/stubs/own-profile"
+: > "$T/answers"
+go vpn-run.sh "$T/answers" < /dev/null
+check "hand_test_never_replaces_the_persons_own_profile: an installed profile of the site stops the run before any setup" \
+  '[ "$RC" = 1 ] && said "STOP: remove the profile lab VPN in System Settings first: this run would replace it" && ! said "== step 8"'
+check "hand_test_never_replaces_the_persons_own_profile: the person's profile is not asked about nor left to remove, and nothing is left" \
+  '! said "Press return once it is removed" && ! said "STILL THERE" && nothing_left'
+fresh
+cp "$CRATE/contrib/eva-lab.pledge" "$T/home/Downloads/eva-lab.pledge"
+: > "$T/stubs/profiles-fail"
+go vpn-run.sh "$T/answers" < /dev/null
+check "hand_test_never_replaces_the_persons_own_profile: where profiles list cannot be read the run stops too" \
+  '[ "$RC" = 1 ] && said "STOP: profiles list cannot be read" && ! said "== step 8" && nothing_left'
 show_on_failure "$before"
 
 if [ "$FAILS" = 0 ]; then echo "all as expected"; exit 0; fi
